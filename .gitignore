@@ -1,0 +1,20 @@
+# macOS
+.DS_Store
+
+# C++ / CMake build
+build/
+cmake-build-*/
+csd2csb/build/
+*.o
+*.a
+*.dylib
+
+# Node / Electron
+node_modules/
+dist/
+out/
+*.log
+
+# Temp / test outputs
+tmp/
+.tmp/
