@@ -1,0 +1,18 @@
+{
+  "name": "@csdstudio/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "csdstudio 核心：CSD XML 原位读写引擎（In-place XML Patcher）与 Undo/Redo 命令栈",
+  "scripts": {
+    "test": "node --test test/",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "typescript": "^5.8.3"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}
