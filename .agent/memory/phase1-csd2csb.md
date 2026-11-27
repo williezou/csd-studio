@@ -18,25 +18,18 @@ metadata:
 
 ## 关键路径
 
-- 可执行：`csd2csb/build/csd2csb`（macOS，-O2，~284 KB）
-- 源码：`csd2csb/src/csd2csb.cpp`（单文件自包含，port 引擎序列化）
-- 回归：`csd2csb/tests/batch_verify.cjs`（用 `engine/src/bridge/BinaryLoader.js` 的 `Bridge.CSB2Json` 解码，与 res 同路径 csb 深层 diff）
+- 可执行：`csd2csb/build/csd2csb`（macOS，Release）
+- 源码：`csd2csb/include/csd2csb/` + `csd2csb/src/`（按面向对象职责拆分为 `CsdSerializer`、`TimelineSerializer`、`CsdLinter` 及 `IOptionsReader -> NodeOptionsReader -> WidgetOptionsReader -> LayoutOptionsReader` 继承体系）
+- 回归：`csd2csb/tests/batch_verify.cjs`（用 `../engine/src/bridge/BinaryLoader.js` 的 `Bridge.CSB2Json` 解码，与 res 同路径 csb 深层 diff）
 - 文档：`docs/csd2csb-verification.md`
-- 引擎依赖：`engine/frameworks/cocos2d-x/` 的 `cocos/editor-support/cocostudio/`（头文件 + 生成的 `CSParseBinary_generated.h` + external 的 tinyxml2/flatbuffers）
+- 引擎依赖：`../engine/frameworks/cocos2d-x/` 的 `cocos/editor-support/cocostudio/`（头文件 + 生成的 `CSParseBinary_generated.h` + external 的 tinyxml2/flatbuffers）
 
 ## 构建命令
 
 ```bash
-cd csdstudio/csd2csb
-clang++ -std=c++11 -O2 -Wall -Wextra -Wno-unused-parameter \
-  -I$COCOS2DX_ROOT/cocos \
-  -I$COCOS2DX_ROOT/cocos/editor-support/cocostudio \
-  -I$COCOS2DX_ROOT/external \
-  -I$COCOS2DX_ROOT/external/tinyxml2 \
-  src/csd2csb.cpp $COCOS2DX_ROOT/external/tinyxml2/tinyxml2.cpp \
-  -o build/csd2csb
+cmake -S csd2csb -B csd2csb/build && cmake --build csd2csb/build -j
 # 回归
-node tests/batch_verify.cjs [refRoot]  # 默认 studioWorkspace/res；可传 engine/res 对比另一分支
+node csd2csb/tests/batch_verify.cjs [refRoot]  # 默认 ../studioWorkspace/res；可传 ../engine/res 对比另一分支
 ```
 
 `CMakeLists.txt` 已配套（`ENGINE_ROOT` 可 CACHE 覆盖）。

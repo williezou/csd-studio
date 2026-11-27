@@ -1,0 +1,46 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build csd2csb",
+            "type": "shell",
+            "command": "cmake -S csd2csb -B csd2csb/build && cmake --build csd2csb/build",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$gcc"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "Run csd2csb Batch Verify (N CSDs)",
+            "type": "shell",
+            "command": "node",
+            "args": [
+                "csd2csb/tests/batch_verify.cjs"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [],
+            "group": "test"
+        },
+        {
+            "label": "Check Current CSD (--check)",
+            "type": "shell",
+            "command": "./csd2csb/build/csd2csb",
+            "args": [
+                "--check",
+                "${relativeFile}"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        }
+    ]
+}

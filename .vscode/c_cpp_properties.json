@@ -1,0 +1,21 @@
+{
+    "configurations": [
+        {
+            "name": "Mac",
+            "includePath": [
+                "${workspaceFolder}/csd2csb/include",
+                "${workspaceFolder}/csd2csb/src",
+                "${workspaceFolder}/../engine/frameworks/cocos2d-x/cocos",
+                "${workspaceFolder}/../engine/frameworks/cocos2d-x/cocos/editor-support/cocostudio",
+                "${workspaceFolder}/../engine/frameworks/cocos2d-x/external",
+                "${workspaceFolder}/../engine/frameworks/cocos2d-x/external/tinyxml2"
+            ],
+            "defines": [],
+            "compilerPath": "/usr/bin/clang++",
+            "cStandard": "c11",
+            "cppStandard": "c++11",
+            "intelliSenseMode": "macos-clang-arm64"
+        }
+    ],
+    "version": 4
+}

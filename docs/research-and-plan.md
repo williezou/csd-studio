@@ -2,9 +2,9 @@
 
 > 创建日期：2026-11-27
 > 关联仓库：
-> - 运行时与引擎工程：`engine`
-> - Cocos Studio 源资源工程：`studioWorkspace`
-> - AI UI 重建 Skill：`skills/cocos-ui-rebuild/SKILL.md`
+> - 运行时与引擎工程：`../engine`
+> - Cocos Studio 源资源工程：`../studioWorkspace`
+> - AI UI 重建 Skill：`skills/cocos-ui-rebuild/SKILL.md`（或 `skills/cocos-ui-rebuild/SKILL.md`）
 
 ---
 

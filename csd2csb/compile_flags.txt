@@ -1,0 +1,11 @@
+-xc++
+-std=c++11
+-Wall
+-Wextra
+-Wstrict-aliasing
+-Wno-unused-parameter
+-Iinclude
+-I../../engine/frameworks/cocos2d-x/cocos
+-I../../engine/frameworks/cocos2d-x/cocos/editor-support/cocostudio
+-I../../engine/frameworks/cocos2d-x/external
+-I../../engine/frameworks/cocos2d-x/external/tinyxml2

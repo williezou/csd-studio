@@ -4,10 +4,17 @@ const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const os = require('node:os');
 
-const ENGINE_ROOT = 'engine';
-const STUDIO_WORKSPACE_ROOT = 'studioWorkspace/cocosstudio';
-// 参考产物根目录：默认 studioWorkspace/res（与母体同一仓库/分支，避免分支 patch 误报）；传参可换成 engine/res
-const REF_ROOT = process.argv[2] || 'studioWorkspace/res';
+const WORKSPACE_PARENT = path.resolve(__dirname, '../../..');
+const ENGINE_ROOT = process.env.ENGINE_ROOT
+    ? path.resolve(process.env.ENGINE_ROOT)
+    : path.join(WORKSPACE_PARENT, 'engine');
+const STUDIO_WORKSPACE_ROOT = process.env.STUDIO_WORKSPACE_ROOT
+    ? path.resolve(process.env.STUDIO_WORKSPACE_ROOT)
+    : path.join(WORKSPACE_PARENT, 'studioWorkspace/cocosstudio');
+// 参考产物根目录：默认 ../studioWorkspace/res（与母体同一仓库/分支，避免分支 patch 误报）；传参可换成 ../engine/res
+const REF_ROOT = process.argv[2]
+    ? path.resolve(process.argv[2])
+    : path.join(WORKSPACE_PARENT, 'studioWorkspace/res');
 const CSD2CSB_BIN = path.resolve(__dirname, '../build/csd2csb');
 
 // Prepare BinaryLoader context

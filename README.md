@@ -18,11 +18,13 @@
 ## csd2csb 快速用法
 
 ```bash
+# 构建编译器（默认查找同级目录 ../engine）
+cmake -S csd2csb -B csd2csb/build && cmake --build csd2csb/build
 # 编译单个文件（输出即通过 FlatBuffers 校验）
-build/csd2csb input.csd out.csb
+csd2csb/build/csd2csb input.csd out.csb
 # 静态防呆检查（不产生产物）
-build/csd2csb --check input.csd
-# 全量回归：编译 studioWorkspace/cocosstudio 全部 csd 并与 res 同路径 csb 深层 diff
+csd2csb/build/csd2csb --check input.csd
+# 全量回归：编译 ../studioWorkspace/cocosstudio 全部 csd 并与 ../studioWorkspace/res 同路径 csb 深层 diff
 node csd2csb/tests/batch_verify.cjs [refRoot]
 ```
 

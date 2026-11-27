@@ -1,0 +1,26 @@
+{
+    "cmake.sourceDirectory": "${workspaceFolder}/csd2csb",
+    "cmake.buildDirectory": "${workspaceFolder}/csd2csb/build",
+    "cmake.exportCompileCommandsFile": true,
+    "clangd.arguments": [
+        "--compile-commands-dir=${workspaceFolder}/csd2csb/build"
+    ],
+    "files.associations": {
+        "*.csd": "xml",
+        "*.csi": "xml",
+        "*.udf": "xml"
+    },
+    "files.exclude": {
+        "**/.DS_Store": true,
+        "**/tmp": true,
+        "**/.tmp": true
+    },
+    "search.exclude": {
+        "**/build": true,
+        "**/csd2csb/build": true,
+        "**/node_modules": true,
+        "**/dist": true,
+        "**/out": true,
+        "**/tmp": true
+    }
+}
