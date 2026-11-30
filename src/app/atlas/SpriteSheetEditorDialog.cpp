@@ -48,6 +48,8 @@ public:
     explicit AtlasImageTable(QWidget* parent = nullptr) : QTableWidget(parent) {
         setAcceptDrops(true);
         viewport()->setAcceptDrops(true);
+        setDragDropMode(QAbstractItemView::DropOnly);
+        setDefaultDropAction(Qt::CopyAction);
         setDropIndicatorShown(true);
         setDragDropOverwriteMode(false);
     }
@@ -89,6 +91,20 @@ QString resolvedPath(const core::WorkspacePaths& paths, const QString& relativeP
     return resolved.empty() ? QString() : QString::fromStdString(resolved.string());
 }
 
+QStringList droppedAtlasImages(const QMimeData* mime) {
+    QStringList images;
+    for (const QString& path : localResourcePathsFromMime(mime)) {
+        const QFileInfo info(path);
+        if (!info.isFile()) continue;
+        const QString suffix = info.suffix().toLower();
+        if (suffix == QLatin1String("png") || suffix == QLatin1String("jpg") ||
+            suffix == QLatin1String("jpeg")) {
+            images.push_back(path);
+        }
+    }
+    return images;
+}
+
 QIcon thumbnailIcon(const QString& absolutePath, QSize* imageSize) {
     QImageReader reader(absolutePath);
     reader.setAutoTransform(true);
@@ -113,6 +129,7 @@ SpriteSheetEditorDialog::SpriteSheetEditorDialog(const core::WorkspacePaths& pat
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowModality(Qt::NonModal);
     setWindowTitle(QStringLiteral("图集编辑器"));
+    setAcceptDrops(true);
     resize(1120, 720);
 
     buildUi();
@@ -151,7 +168,7 @@ void SpriteSheetEditorDialog::buildUi() {
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->setSpacing(8);
 
-    auto* propertyGroup = new QGroupBox(QStringLiteral("图集属性"), left);
+    auto* propertyGroup = new QGroupBox(QStringLiteral("图集属性"), this);
     auto* propertyForm = new QFormLayout(propertyGroup);
     propertyForm->setContentsMargins(10, 12, 10, 10);
     propertyForm->setSpacing(6);
@@ -215,8 +232,6 @@ void SpriteSheetEditorDialog::buildUi() {
     versionLabel_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
     propertyForm->addRow(QStringLiteral("格式版本"), versionLabel_);
 
-    leftLayout->addWidget(propertyGroup);
-
     auto* imageGroup = new QGroupBox(QStringLiteral("子图 (ImageFiles)"), left);
     auto* imageLayout = new QVBoxLayout(imageGroup);
     imageLayout->setContentsMargins(10, 12, 10, 10);
@@ -253,7 +268,7 @@ void SpriteSheetEditorDialog::buildUi() {
     imageLayout->addLayout(buttonRow);
 
     auto* hint = new QLabel(
-        QStringLiteral("可从左侧资源树把 PNG/JPG 直接拖入此表；双击资源树中的 .csi 可再次打开。"), imageGroup);
+        QStringLiteral("可从左侧资源树或 Finder 把 PNG/JPG 拖入子图列表（也可拖到窗口任意位置）；双击资源树中的 .csi 可再次打开。"), imageGroup);
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color: #8b909b; font-size: 11px;"));
     imageLayout->addWidget(hint);
@@ -267,9 +282,21 @@ void SpriteSheetEditorDialog::buildUi() {
     preview_ = new AtlasPreviewWidget(paths_, previewGroup);
     previewLayout->addWidget(preview_, 1);
     splitter->addWidget(previewGroup);
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({500, 600});
+
+    // Atlas properties live in a dedicated right-hand column; the subimage list stays
+    // on the left with the live preview in the middle.
+    auto* right = new QWidget(splitter);
+    auto* rightLayout = new QVBoxLayout(right);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(8);
+    rightLayout->addWidget(propertyGroup);
+    rightLayout->addStretch(1);
+    splitter->addWidget(right);
+
+    splitter->setStretchFactor(0, 1); // subimage list
+    splitter->setStretchFactor(1, 1); // preview
+    splitter->setStretchFactor(2, 0); // properties
+    splitter->setSizes({430, 420, 290});
     root->addWidget(splitter, 1);
 
     auto* footer = new QHBoxLayout();
@@ -312,6 +339,39 @@ void SpriteSheetEditorDialog::buildUi() {
         preview_->setSelectedRows(selectedRows());
         updateButtons();
     });
+    preview_->imageClicked = [this](int row, Qt::KeyboardModifiers modifiers) {
+        if (!imageTable_ || !imageTable_->selectionModel() || imageTable_->rowCount() == 0) return;
+        QItemSelectionModel* selection = imageTable_->selectionModel();
+        auto* model = imageTable_->model();
+        const int lastColumn = imageTable_->columnCount() - 1;
+
+        if (row < 0) {
+            if (!(modifiers & (Qt::ControlModifier | Qt::MetaModifier | Qt::ShiftModifier))) {
+                selection->clearSelection();
+                imageTable_->setCurrentCell(-1, -1);
+            }
+            return;
+        }
+        if (row >= imageTable_->rowCount()) return;
+
+        if (modifiers & Qt::ShiftModifier) {
+            const int anchor = imageTable_->currentRow() >= 0 ? imageTable_->currentRow() : row;
+            const int lo = std::min(anchor, row);
+            const int hi = std::max(anchor, row);
+            const QItemSelection range(model->index(lo, 0), model->index(hi, lastColumn));
+            selection->select(range, QItemSelectionModel::ClearAndSelect |
+                                         QItemSelectionModel::Rows);
+        } else if (modifiers & (Qt::ControlModifier | Qt::MetaModifier)) {
+            const QItemSelection item(model->index(row, 0), model->index(row, lastColumn));
+            selection->select(item, QItemSelectionModel::Toggle | QItemSelectionModel::Rows);
+        } else {
+            const QItemSelection item(model->index(row, 0), model->index(row, lastColumn));
+            selection->select(item, QItemSelectionModel::ClearAndSelect |
+                                         QItemSelectionModel::Rows);
+        }
+        imageTable_->setCurrentCell(row, 0);
+        if (QTableWidgetItem* item = imageTable_->item(row, 0)) imageTable_->scrollToItem(item);
+    };
     imageTable_->filesDropped = [this](const QStringList& paths) { addPaths(paths); };
 
     connect(nameEdit_, &QLineEdit::textEdited, this, [this](const QString& text) {
@@ -659,6 +719,7 @@ bool SpriteSheetEditorDialog::saveDocument(bool showErrors) {
                                 .arg(QDir::toNativeSeparators(document_.filePath()));
     statusLabel_->setText(message);
     emit statusMessage(message);
+    emit atlasChanged(document_.filePath());
     return true;
 }
 
@@ -674,6 +735,32 @@ bool SpriteSheetEditorDialog::maybeSave() {
     if (result == QMessageBox::Save) return saveDocument(true);
     if (result == QMessageBox::Discard) return true;
     return false;
+}
+
+void SpriteSheetEditorDialog::dragEnterEvent(QDragEnterEvent* event) {
+    if (!droppedAtlasImages(event->mimeData()).isEmpty()) {
+        event->acceptProposedAction();
+        return;
+    }
+    QDialog::dragEnterEvent(event);
+}
+
+void SpriteSheetEditorDialog::dragMoveEvent(QDragMoveEvent* event) {
+    if (!droppedAtlasImages(event->mimeData()).isEmpty()) {
+        event->acceptProposedAction();
+        return;
+    }
+    QDialog::dragMoveEvent(event);
+}
+
+void SpriteSheetEditorDialog::dropEvent(QDropEvent* event) {
+    const QStringList images = droppedAtlasImages(event->mimeData());
+    if (!images.isEmpty()) {
+        addPaths(images);
+        event->acceptProposedAction();
+        return;
+    }
+    QDialog::dropEvent(event);
 }
 
 void SpriteSheetEditorDialog::closeEvent(QCloseEvent* event) {

@@ -55,4 +55,8 @@ QString resourceIssueKindLabel(ResourceIssueKind kind);
 // because publishing exports them to .csb separately.
 QStringList collectReferencedAssets(const core::WorkspacePaths& paths);
 
+// Absolute canonical paths of the source images referenced by every `.csi` sprite-sheet
+// project under `csdRootPath`. These are the frames packed into atlases.
+QStringList collectAtlasSourceFiles(const QString& csdRootPath);
+
 } // namespace csdstudio::app

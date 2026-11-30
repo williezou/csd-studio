@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QMouseEvent>
 #include <QStringList>
 #include <QTimer>
 #include <cstdio>
@@ -8,6 +9,7 @@
 
 #include "app/MainWindow.h"
 #include "app/ResourceAudit.h"
+#include "app/atlas/AtlasPreviewWidget.h"
 #include "app/atlas/PlistFramePickerDialog.h"
 #include "app/Theme.h"
 #include "core/workspace/WorkspacePaths.h"
@@ -81,6 +83,7 @@ int main(int argc, char* argv[]) {
     bool smokeSkewSet = false;
     double smokeSkewX = 0.0;
     double smokeSkewY = 0.0;
+    int smokeAtlasClickRow = -1;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == QLatin1String("--smoke-screenshot") && i + 1 < argc) {
@@ -117,6 +120,8 @@ int main(int argc, char* argv[]) {
             }
             i += 2;
             smokeSkewSet = true;
+        } else if (arg == QLatin1String("--smoke-atlas-click-row") && i + 1 < argc) {
+            smokeAtlasClickRow = QString::fromLocal8Bit(argv[++i]).toInt();
         } else if (arg == QLatin1String("--smoke-context-menu")) {
             smokeContextMenu = true;
         } else if (arg == QLatin1String("--smoke-help-menu")) {
@@ -149,7 +154,7 @@ int main(int argc, char* argv[]) {
     if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || smokeHelpMenu ||
         !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() ||
         !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty() ||
-        !smokeAtlasPlist.isEmpty()) {
+        !smokeAtlasPlist.isEmpty() || smokeAtlasClickRow >= 0) {
         app.setProperty("csdstudioSmoke", true);
     }
 
@@ -174,6 +179,35 @@ int main(int argc, char* argv[]) {
                 paths, smokeAtlasPlist, smokeAtlasFrame, &win);
             picker->setAttribute(Qt::WA_DeleteOnClose);
             picker->show();
+        });
+    }
+
+    if (smokeAtlasClickRow >= 0) {
+        QTimer::singleShot(300, &win, [&win, smokeAtlasClickRow]() {
+            csdstudio::app::AtlasPreviewWidget* preview = nullptr;
+            for (QWidget* widget : win.findChildren<QWidget*>()) {
+                if (auto* candidate = dynamic_cast<csdstudio::app::AtlasPreviewWidget*>(widget)) {
+                    preview = candidate;
+                    break;
+                }
+            }
+            if (!preview) {
+                qCritical("--smoke-atlas-click-row failed: no atlas preview widget");
+                return;
+            }
+            const QPointF local = preview->placementCenterForSmoke(smokeAtlasClickRow);
+            if (local.isNull()) {
+                qCritical("--smoke-atlas-click-row failed: row %d is not packed",
+                          smokeAtlasClickRow);
+                return;
+            }
+            const QPointF global = preview->mapToGlobal(local);
+            QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+                              Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton,
+                                Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(preview, &press);
+            QApplication::sendEvent(preview, &release);
         });
     }
 

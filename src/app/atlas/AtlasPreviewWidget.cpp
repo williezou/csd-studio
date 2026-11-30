@@ -5,6 +5,7 @@
 #include "core/workspace/WorkspacePaths.h"
 
 #include <QImageReader>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPixmap>
@@ -32,6 +33,7 @@ AtlasPreviewWidget::AtlasPreviewWidget(const core::WorkspacePaths& paths, QWidge
     : QWidget(parent), paths_(paths) {
     setMinimumSize(320, 300);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    setMouseTracking(true);
 }
 
 void AtlasPreviewWidget::setDocument(const SpriteSheetDocument& document) {
@@ -126,6 +128,78 @@ QSize AtlasPreviewWidget::minimumSizeHint() const {
     return QSize(320, 300);
 }
 
+QRectF AtlasPreviewWidget::atlasRect(double* scale) const {
+    if (!document_ || entries_.isEmpty()) return {};
+    constexpr int margin = 16;
+    const QRect canvasArea = rect().adjusted(margin, 40, -margin, -margin);
+    const CsiProperties& properties = document_->properties();
+    const int atlasWidth = std::max(1, properties.maxWidth);
+    const int atlasHeight = std::max(1, properties.maxHeight);
+    const double s = std::min(
+        static_cast<double>(canvasArea.width()) / atlasWidth,
+        static_cast<double>(canvasArea.height()) / atlasHeight);
+    if (s <= 0.0) return {};
+    if (scale) *scale = s;
+    const QSizeF size(atlasWidth * s, atlasHeight * s);
+    return QRectF(canvasArea.x() + (canvasArea.width() - size.width()) / 2.0,
+                  canvasArea.y() + (canvasArea.height() - size.height()) / 2.0,
+                  size.width(), size.height());
+}
+
+int AtlasPreviewWidget::rowAt(const QPointF& pos) const {
+    double scale = 0.0;
+    const QRectF base = atlasRect(&scale);
+    if (base.isNull() || scale <= 0.0) return -1;
+    for (auto it = pack_.placements.rbegin(); it != pack_.placements.rend(); ++it) {
+        if (it->sourceIndex < 0 || it->sourceIndex >= entries_.size()) continue;
+        const QRectF target(base.x() + it->rect.x() * scale,
+                            base.y() + it->rect.y() * scale,
+                            it->rect.width() * scale, it->rect.height() * scale);
+        if (target.contains(pos)) return it->sourceIndex;
+    }
+    return -1;
+}
+
+void AtlasPreviewWidget::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        if (imageClicked) imageClicked(rowAt(event->position()), event->modifiers());
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void AtlasPreviewWidget::mouseMoveEvent(QMouseEvent* event) {
+    const int row = rowAt(event->position());
+    if (row != hoveredRow_) {
+        hoveredRow_ = row;
+        setCursor(row >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void AtlasPreviewWidget::leaveEvent(QEvent* event) {
+    if (hoveredRow_ != -1) {
+        hoveredRow_ = -1;
+        unsetCursor();
+        update();
+    }
+    QWidget::leaveEvent(event);
+}
+
+QPointF AtlasPreviewWidget::placementCenterForSmoke(int row) const {
+    double scale = 0.0;
+    const QRectF base = atlasRect(&scale);
+    if (base.isNull() || scale <= 0.0) return {};
+    for (const AtlasPackPlacement& placement : pack_.placements) {
+        if (placement.sourceIndex != row) continue;
+        return QPointF(base.x() + (placement.rect.x() + placement.rect.width() / 2.0) * scale,
+                       base.y() + (placement.rect.y() + placement.rect.height() / 2.0) * scale);
+    }
+    return {};
+}
+
 void AtlasPreviewWidget::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event);
 
@@ -155,18 +229,9 @@ void AtlasPreviewWidget::paintEvent(QPaintEvent* event) {
     }
 
     const CsiProperties& properties = document_->properties();
-    const int atlasWidth = std::max(1, properties.maxWidth);
-    const int atlasHeight = std::max(1, properties.maxHeight);
-    const double scale = std::min(
-        static_cast<double>(canvasArea.width()) / atlasWidth,
-        static_cast<double>(canvasArea.height()) / atlasHeight);
-    if (scale <= 0.0) return;
-
-    const QSizeF atlasSize(atlasWidth * scale, atlasHeight * scale);
-    const QRectF atlasRect(
-        canvasArea.x() + (canvasArea.width() - atlasSize.width()) / 2.0,
-        canvasArea.y() + (canvasArea.height() - atlasSize.height()) / 2.0,
-        atlasSize.width(), atlasSize.height());
+    double scale = 0.0;
+    const QRectF atlasRect = this->atlasRect(&scale);
+    if (atlasRect.isNull() || scale <= 0.0) return;
 
     painter.fillRect(atlasRect, QBrush(checkerTexture()));
     painter.setPen(QPen(QColor(QStringLiteral("#4a4d57")), 1.0));
@@ -207,9 +272,18 @@ void AtlasPreviewWidget::paintEvent(QPaintEvent* event) {
         painter.restore();
 
         const bool isSelected = selected.contains(placement.sourceIndex);
-        painter.setPen(QPen(isSelected ? QColor(QStringLiteral("#ffb454"))
-                                      : QColor(255, 255, 255, 58),
-                            isSelected ? 2.0 : 0.8));
+        const bool isHovered = placement.sourceIndex == hoveredRow_;
+        QColor outline(255, 255, 255, 58);
+        qreal outlineWidth = 0.8;
+        if (isSelected) {
+            outline = QColor(QStringLiteral("#ffb454"));
+            outlineWidth = 2.0;
+        } else if (isHovered) {
+            outline = QColor(QStringLiteral("#ffb454"));
+            outline.setAlpha(150);
+            outlineWidth = 1.2;
+        }
+        painter.setPen(QPen(outline, outlineWidth));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(target.adjusted(0.5, 0.5, -0.5, -0.5));
     }

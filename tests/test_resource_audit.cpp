@@ -157,6 +157,12 @@ int main() {
         findReferencesTo(paths, resRoot + QStringLiteral("/atlas/foo.plist"));
     CHECK(plistRefs.size() == 2);
 
+    // Atlas source images (referenced from .csi) are reported for the resource tree badge.
+    const QStringList atlasSources = collectAtlasSourceFiles(csdRoot);
+    CHECK(atlasSources.size() == 2);
+    CHECK(atlasSources.contains(
+        QFileInfo(csdRoot + QStringLiteral("/img/a.png")).canonicalFilePath()));
+
     std::printf("test_resource_audit passed\n");
     return 0;
 }

@@ -19,6 +19,8 @@ public:
     void setRootPath(const QString& rootDir);
     QString rootPath() const { return rootPath_; }
     void refresh();
+    // Re-scans .csi atlas projects and repaints the orange "atlas source" badges.
+    void refreshAtlasMarkers();
 
 signals:
     void csdFileActivated(const QString& csdFilePath);

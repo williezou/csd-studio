@@ -9,6 +9,9 @@
 
 class QCheckBox;
 class QComboBox;
+class QDragEnterEvent;
+class QDragMoveEvent;
+class QDropEvent;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -41,10 +44,16 @@ public:
 signals:
     void statusMessage(const QString& text);
     void atlasGenerated(const QString& plistPath);
+    // Emitted after the .csi is saved or regenerated, so the resource tree can refresh
+    // its "atlas source image" badges.
+    void atlasChanged(const QString& csiPath);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
     void reject() override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
 
 private:
     void buildUi();

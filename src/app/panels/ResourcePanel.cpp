@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -12,22 +13,82 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSet>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <utility>
 
 #include "app/DragDrop.h"
+#include "app/ResourceAudit.h"
 
 namespace csdstudio::app {
 
 namespace {
+
+QString normalizedFilePath(const QString& path) {
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    return canonical.isEmpty() ? QDir::cleanPath(QFileInfo(path).absoluteFilePath()) : canonical;
+}
+
+// File icon with an orange dot in its top-left corner, marking images that are packed
+// into a .csi atlas.
+QIcon iconWithAtlasDot(const QIcon& base) {
+    constexpr int kLogicalSize = 16;
+    constexpr qreal kDpr = 2.0;
+    QPixmap pm = base.pixmap(QSize(kLogicalSize * 2, kLogicalSize * 2));
+    if (pm.isNull()) {
+        pm = QPixmap(static_cast<int>(kLogicalSize * kDpr),
+                     static_cast<int>(kLogicalSize * kDpr));
+        pm.fill(Qt::transparent);
+    } else if (pm.width() != static_cast<int>(kLogicalSize * kDpr) ||
+               pm.height() != static_cast<int>(kLogicalSize * kDpr)) {
+        pm = pm.scaled(static_cast<int>(kLogicalSize * kDpr),
+                       static_cast<int>(kLogicalSize * kDpr), Qt::KeepAspectRatio,
+                       Qt::SmoothTransformation);
+    }
+    pm.setDevicePixelRatio(kDpr);
+
+    QPainter painter(&pm);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(QColor(28, 30, 34), 0.6 * kDpr));
+    painter.setBrush(QColor(255, 149, 0)); // orange
+    painter.drawEllipse(QPointF(2.5 * kDpr, 2.5 * kDpr), 1.6 * kDpr, 1.6 * kDpr);
+    painter.end();
+
+    QIcon icon = base;
+    icon.addPixmap(pm);
+    return icon;
+}
 
 // QFileSystemModel only needs to hand out file URLs here. The custom payload lets
 // InspectorPanel identify drops that came from this tree without guessing.
 class ResourceFileSystemModel : public QFileSystemModel {
 public:
     using QFileSystemModel::QFileSystemModel;
+
+    void setAtlasSourceFiles(QSet<QString> files) {
+        atlasSourceFiles_ = std::move(files);
+        atlasIconCache_.clear();
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override {
+        if (role == Qt::DecorationRole && index.isValid() && !isDir(index)) {
+            const QString key = normalizedFilePath(filePath(index));
+            if (atlasSourceFiles_.contains(key)) {
+                auto it = atlasIconCache_.constFind(key);
+                if (it == atlasIconCache_.constEnd()) {
+                    it = atlasIconCache_.insert(
+                        key, iconWithAtlasDot(
+                                 QFileSystemModel::data(index, role).value<QIcon>()));
+                }
+                return it.value();
+            }
+        }
+        return QFileSystemModel::data(index, role);
+    }
 
     Qt::ItemFlags flags(const QModelIndex& index) const override {
         Qt::ItemFlags result = QFileSystemModel::flags(index);
@@ -58,6 +119,10 @@ public:
     }
 
     Qt::DropActions supportedDragActions() const override { return Qt::CopyAction; }
+
+private:
+    QSet<QString> atlasSourceFiles_;
+    mutable QHash<QString, QIcon> atlasIconCache_;
 };
 
 // Sorts folders before files, then by name. QFileSystemModel interleaves both kinds in
@@ -310,7 +375,19 @@ void ResourcePanel::refresh() {
     fsModel_->setRootPath(QString());
     const QModelIndex srcRoot = fsModel_->setRootPath(root);
     treeView_->setRootIndex(proxyModel_->mapFromSource(srcRoot));
+    refreshAtlasMarkers();
     emit statusMessage(QStringLiteral("已刷新资源目录：%1").arg(QDir::toNativeSeparators(root)));
+}
+
+void ResourcePanel::refreshAtlasMarkers() {
+    QSet<QString> files;
+    if (!rootPath_.isEmpty()) {
+        for (const QString& path : collectAtlasSourceFiles(rootPath_)) {
+            files.insert(normalizedFilePath(path));
+        }
+    }
+    static_cast<ResourceFileSystemModel*>(fsModel_)->setAtlasSourceFiles(std::move(files));
+    treeView_->viewport()->update();
 }
 
 void ResourcePanel::setRootPath(const QString& rootDir) {
@@ -325,6 +402,7 @@ void ResourcePanel::setRootPath(const QString& rootDir) {
 
     const QModelIndex srcRoot = fsModel_->setRootPath(rootDir);
     treeView_->setRootIndex(proxyModel_->mapFromSource(srcRoot));
+    refreshAtlasMarkers();
 }
 
 void ResourcePanel::updatePreviewForPath(const QString& filePath) {

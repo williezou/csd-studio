@@ -361,4 +361,34 @@ QStringList collectReferencedAssets(const core::WorkspacePaths& paths) {
     return result;
 }
 
+QStringList collectAtlasSourceFiles(const QString& csdRootPath) {
+    QStringList result;
+    if (csdRootPath.isEmpty()) return result;
+    const QDir root(csdRootPath);
+    if (!root.exists()) return result;
+
+    QSet<QString> seen;
+    QDirIterator it(csdRootPath, {QStringLiteral("*.csi")}, QDir::Files,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        QFile file(it.next());
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+        QXmlStreamReader xml(&file);
+        while (!xml.atEnd()) {
+            xml.readNext();
+            if (!xml.isStartElement() || xml.name() != QLatin1String("FilePathData")) continue;
+            const QString rel = xml.attributes().value(QLatin1String("Path")).toString();
+            if (rel.isEmpty()) continue;
+            const QString abs =
+                QDir::isAbsolutePath(rel) ? rel : root.absoluteFilePath(rel);
+            const QString key = canonicalOrClean(abs);
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+            result.push_back(key);
+        }
+    }
+    result.sort(Qt::CaseInsensitive);
+    return result;
+}
+
 } // namespace csdstudio::app

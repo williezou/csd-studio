@@ -733,6 +733,8 @@ bool MainWindow::openCsiFile(const QString& filePath) {
     }
     connect(dialog, &SpriteSheetEditorDialog::statusMessage, this,
             [this](const QString& message) { outputPanel_->appendLog(message); });
+    connect(dialog, &SpriteSheetEditorDialog::atlasChanged, this,
+            [this](const QString&) { resourcePanel_->refreshAtlasMarkers(); });
     connect(dialog, &SpriteSheetEditorDialog::atlasGenerated, this,
             [this](const QString& plistPath) {
                 // Drop cached plist/atlas images so any open CSD previews use the new texture.
