@@ -51,6 +51,7 @@ add_executable(CSDStudio
     src/app/main.cpp
     src/app/EditorDocument.h
     src/app/EditorDocument.cpp
+    src/app/DragDrop.h
     src/app/Theme.h
     src/app/WidgetTypes.h
     src/app/MainWindow.h

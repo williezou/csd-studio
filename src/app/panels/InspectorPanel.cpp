@@ -4,7 +4,11 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
@@ -13,12 +17,16 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <functional>
+
+#include "app/DragDrop.h"
 
 namespace csdstudio::app {
 
@@ -67,6 +75,69 @@ QGroupBox* makeSectionBox(const QString& title, QFormLayout*& outForm, QWidget* 
     outForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     return box;
 }
+
+bool resourceFilterAccepts(const QString& filter, const QString& path) {
+    const QFileInfo info(path);
+    if (!info.isFile()) return false;
+    const QString suffix = info.suffix().toLower();
+    if (suffix.isEmpty()) return false;
+
+    static const QRegularExpression wildcard(QStringLiteral("\\*\\.([A-Za-z0-9_]+)"));
+    bool constrained = false;
+    auto matches = wildcard.globalMatch(filter);
+    while (matches.hasNext()) {
+        constrained = true;
+        if (matches.next().captured(1).toLower() == suffix) return true;
+    }
+    return !constrained;
+}
+
+// QLineEdit subclass that accepts a local file dragged from the resource tree (or Finder)
+// and maps it to the resource reference field it belongs to.
+class ResourceDropLineEdit : public QLineEdit {
+public:
+    explicit ResourceDropLineEdit(QWidget* parent = nullptr) : QLineEdit(parent) {
+        setAcceptDrops(true);
+    }
+
+    std::function<bool(const QString&)> acceptsPath;
+    std::function<void(const QString&)> applyPath;
+
+protected:
+    bool canAccept(const QMimeData* mime) const {
+        const QString path = localResourcePathFromMime(mime);
+        return !path.isEmpty() && acceptsPath && acceptsPath(path);
+    }
+
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (!canAccept(event->mimeData())) {
+            event->ignore();
+            return;
+        }
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (!canAccept(event->mimeData())) {
+            event->ignore();
+            return;
+        }
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        if (!canAccept(event->mimeData()) || !applyPath) {
+            event->ignore();
+            return;
+        }
+        const QString path = localResourcePathFromMime(event->mimeData());
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        applyPath(path);
+    }
+};
 
 } // namespace
 
@@ -553,12 +624,14 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         h->setContentsMargins(0, 0, 0, 0);
         h->setSpacing(4);
 
-        auto* edit = new QLineEdit(QString::fromStdString(spec.path), row);
-        edit->setPlaceholderText(QStringLiteral("相对路径..."));
-        edit->setToolTip(spec.plist.empty()
-                             ? QString::fromStdString(spec.path)
-                             : QStringLiteral("Path: %1\nPlist: %2")
-                                   .arg(QString::fromStdString(spec.path), QString::fromStdString(spec.plist)));
+        auto* edit = new ResourceDropLineEdit(row);
+        edit->setText(QString::fromStdString(spec.path));
+        edit->setPlaceholderText(QStringLiteral("相对路径（可从左侧资源树拖入）..."));
+        edit->setToolTip((spec.plist.empty()
+                              ? QString::fromStdString(spec.path)
+                              : QStringLiteral("Path: %1\nPlist: %2")
+                                    .arg(QString::fromStdString(spec.path), QString::fromStdString(spec.plist))) +
+                         QStringLiteral("\n可直接从左侧资源目录拖入文件"));
         connect(edit, &QLineEdit::editingFinished, this, [this, path, xmlTag, spec, edit]() {
             if (!doc_) return;
             csdstudio::core::ResourceSpec next = spec;
@@ -569,9 +642,27 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         });
 
+        auto applyChosenResource = [this, path, xmlTag, spec, edit](const QString& chosen) {
+            if (!doc_ || chosen.isEmpty()) return;
+            csdstudio::core::ResourceSpec next = spec;
+            next.path = paths_.toRelativeAssetPath(chosen.toStdString());
+            next.type = "Normal";
+            next.plist.clear();
+            if (doc_->session().setNodeResource(path, xmlTag, next)) {
+                edit->setText(QString::fromStdString(next.path));
+                emit propertyEdited();
+                scheduleInspectorRebuild();
+            }
+        };
+
+        edit->acceptsPath = [fileFilter](const QString& filePath) {
+            return resourceFilterAccepts(fileFilter, filePath);
+        };
+        edit->applyPath = applyChosenResource;
+
         auto* btnBrowse = new QPushButton(QStringLiteral("…"), row);
         btnBrowse->setFixedWidth(26);
-        connect(btnBrowse, &QPushButton::clicked, this, [this, path, xmlTag, spec, fileFilter]() {
+        connect(btnBrowse, &QPushButton::clicked, this, [this, fileFilter, applyChosenResource]() {
             if (!doc_) return;
             const QString chosen = QFileDialog::getOpenFileName(
                 this,
@@ -579,14 +670,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 QString::fromStdString(paths_.csdRoot().string()),
                 fileFilter);
             if (chosen.isEmpty()) return;
-            csdstudio::core::ResourceSpec next = spec;
-            next.path = paths_.toRelativeAssetPath(chosen.toStdString());
-            next.type = "Normal";
-            next.plist.clear();
-            if (doc_->session().setNodeResource(path, xmlTag, next)) {
-                emit propertyEdited();
-                scheduleInspectorRebuild();
-            }
+            applyChosenResource(chosen);
         });
 
         h->addWidget(edit, 1);
@@ -650,7 +734,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     }
 
     // ==================== 5. 控件专属特性 (Widget Specific) ====================
-    const QString imgFilter = QStringLiteral("Images (*.png *.jpg)");
+    const QString imgFilter = QStringLiteral("Images (*.png *.jpg *.jpeg)");
     const QString fontFilter = QStringLiteral("Fonts (*.ttf *.otf)");
 
     if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {

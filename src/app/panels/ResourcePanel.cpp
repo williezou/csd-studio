@@ -11,12 +11,56 @@
 #include <QImageReader>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPixmap>
 #include <QPushButton>
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include "app/DragDrop.h"
+
 namespace csdstudio::app {
+
+namespace {
+
+// QFileSystemModel only needs to hand out file URLs here. The custom payload lets
+// InspectorPanel identify drops that came from this tree without guessing.
+class ResourceFileSystemModel : public QFileSystemModel {
+public:
+    using QFileSystemModel::QFileSystemModel;
+
+    Qt::ItemFlags flags(const QModelIndex& index) const override {
+        Qt::ItemFlags result = QFileSystemModel::flags(index);
+        result &= ~(Qt::ItemIsEditable | Qt::ItemIsDropEnabled);
+        if (QFileInfo(filePath(index)).isFile()) {
+            result |= Qt::ItemIsDragEnabled;
+        } else {
+            result &= ~Qt::ItemIsDragEnabled;
+        }
+        return result;
+    }
+
+    QStringList mimeTypes() const override {
+        return {QString::fromLatin1(kResourcePathMimeType), QStringLiteral("text/uri-list")};
+    }
+
+    QMimeData* mimeData(const QModelIndexList& indexes) const override {
+        auto* mime = new QMimeData;
+        for (const QModelIndex& index : indexes) {
+            const QString path = filePath(index);
+            if (!QFileInfo(path).isFile()) continue;
+            mime->setData(kResourcePathMimeType, path.toUtf8());
+            mime->setUrls({QUrl::fromLocalFile(path)});
+            mime->setText(path);
+            break;
+        }
+        return mime;
+    }
+
+    Qt::DropActions supportedDragActions() const override { return Qt::CopyAction; }
+};
+
+} // namespace
 
 ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
@@ -42,7 +86,7 @@ ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
     filterEdit_->setClearButtonEnabled(true);
     layout->addWidget(filterEdit_);
 
-    fsModel_ = new QFileSystemModel(this);
+    fsModel_ = new ResourceFileSystemModel(this);
     fsModel_->setNameFilters({
         QStringLiteral("*.csd"),
         QStringLiteral("*.csi"),
@@ -66,6 +110,9 @@ ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
     treeView_->setUniformRowHeights(true);
     treeView_->setIndentation(14);
     treeView_->setAnimated(false);
+    treeView_->setDragEnabled(true);
+    treeView_->setDragDropMode(QAbstractItemView::DragOnly);
+    treeView_->setDefaultDropAction(Qt::CopyAction);
     for (int col = 1; col < 4; ++col) {
         treeView_->setColumnHidden(col, true);
     }
