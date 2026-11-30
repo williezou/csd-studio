@@ -1,13 +1,15 @@
 # macOS
 .DS_Store
 
-# C++ / CMake build
+# C++ / CMake / Qt build
 build/
+build-debug/
 cmake-build-*/
 csd2csb/build/
 *.o
 *.a
 *.dylib
+*.app/
 
 # Node / Electron
 node_modules/

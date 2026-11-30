@@ -1,0 +1,1380 @@
+#include "app/viewport/SceneViewport.h"
+
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QKeyEvent>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPolygon>
+#include <QTextOption>
+#include <QWheelEvent>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+
+#include "app/WidgetTypes.h"
+
+namespace csdstudio::app {
+
+namespace {
+
+constexpr int kRulerSize = 22;
+constexpr double kMinZoom = 0.10;
+constexpr double kMaxZoom = 8.00;
+constexpr double kHandleHalfSize = 4.5;
+
+double degToRad(double deg) {
+    return deg * 3.14159265358979323846 / 180.0;
+}
+
+// Local handle normalized coordinates around [0..W, 0..H] in Cocos local Y-up space:
+// 0:BL, 1:BC, 2:BR, 3:MR, 4:TR, 5:TC, 6:TL, 7:ML
+QPointF handleNormCoord(int idx) {
+    switch (idx) {
+        case 0: return {0.0, 0.0};
+        case 1: return {0.5, 0.0};
+        case 2: return {1.0, 0.0};
+        case 3: return {1.0, 0.5};
+        case 4: return {1.0, 1.0};
+        case 5: return {0.5, 1.0};
+        case 6: return {0.0, 1.0};
+        case 7: return {0.0, 0.5};
+        default: return {0.5, 0.5};
+    }
+}
+
+} // namespace
+
+SceneViewport::SceneViewport(std::shared_ptr<csdstudio::renderer::AssetCache> assetCache,
+                             QWidget* parent)
+    : QWidget(parent), assetCache_(std::move(assetCache)) {
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+    setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+    setAcceptDrops(true); // widgets dragged from the 控件 panel are created here
+}
+
+void SceneViewport::setDocument(EditorDocument* doc) {
+    doc_ = doc;
+    dragMode_ = DragMode::None;
+    ensureCameraInitialized();
+    emit zoomChanged(zoom());
+    update();
+}
+
+void SceneViewport::setActiveTool(ViewportTool tool) {
+    activeTool_ = tool;
+    update();
+}
+
+void SceneViewport::setDesignResolution(QSize res) {
+    designRes_ = res;
+    update();
+}
+
+void SceneViewport::setShowGrid(bool show) {
+    showGrid_ = show;
+    update();
+}
+
+void SceneViewport::setShowRulers(bool show) {
+    showRulers_ = show;
+    update();
+}
+
+void SceneViewport::ensureCameraInitialized() {
+    if (!doc_ || doc_->cameraInitialized() || width() <= 40 || height() <= 40) {
+        return;
+    }
+    zoomToFit();
+    doc_->setCameraInitialized(true);
+}
+
+void SceneViewport::setZoomLevel(double z) {
+    if (!doc_) return;
+    const double clamped = std::clamp(z, kMinZoom, kMaxZoom);
+    const QPointF centerScreen(width() * 0.5, height() * 0.5);
+    const QPointF worldBefore = screenToWorld(centerScreen);
+    doc_->setZoom(clamped);
+    doc_->setPanOffset(QPointF(centerScreen.x() - worldBefore.x() * clamped,
+                               centerScreen.y() + worldBefore.y() * clamped));
+    emit zoomChanged(clamped);
+    update();
+}
+
+void SceneViewport::zoomReset100() {
+    setZoomLevel(1.0);
+}
+
+void SceneViewport::zoomToFit() {
+    if (!doc_) return;
+    const double availW = std::max(100.0, static_cast<double>(width() - (showRulers_ ? kRulerSize : 0) - 80));
+    const double availH = std::max(100.0, static_cast<double>(height() - (showRulers_ ? kRulerSize : 0) - 80));
+
+    // Determine bounding target: root node size if > 0, else designRes_, centered around scene content
+    double targetW = designRes_.width();
+    double targetH = designRes_.height();
+    double centerX = targetW * 0.5;
+    double centerY = targetH * 0.5;
+
+    if (const auto* root = doc_->session().sceneRoot()) {
+        if (root->size.x > 1.0f && root->size.y > 1.0f) {
+            targetW = root->size.x;
+            targetH = root->size.y;
+            centerX = targetW * 0.5;
+            centerY = targetH * 0.5;
+        } else if (!root->children.empty()) {
+            // Compute world bounding box of visible scene nodes so Node-type CSDs frame their content!
+            QRectF bounds;
+            bool hasBounds = false;
+            std::function<void(const csdstudio::core::SceneNode&, const QTransform&)> walkBounds =
+                [&](const csdstudio::core::SceneNode& n, const QTransform& parentXf) {
+                    if (!n.isSceneRoot && !n.visibleForFrame) return;
+                    const QSizeF sz = computeEffectiveNodeSize(n);
+                    const QTransform worldXf = computeNodeToParent(n, sz) * parentXf;
+                    if (!n.isSceneRoot && (sz.width() > 0.5 || sz.height() > 0.5)) {
+                        const QRectF wb = worldXf.mapRect(QRectF(0, 0, sz.width(), sz.height()));
+                        bounds = hasBounds ? bounds.united(wb) : wb;
+                        hasBounds = true;
+                    }
+                    for (const auto& ch : n.children) {
+                        walkBounds(*ch, worldXf);
+                    }
+                };
+            walkBounds(*root, QTransform());
+            if (hasBounds && bounds.width() > 1.0 && bounds.height() > 1.0) {
+                centerX = bounds.center().x();
+                centerY = bounds.center().y();
+                targetW = std::max(320.0, bounds.width() * 1.35);
+                targetH = std::max(240.0, bounds.height() * 1.35);
+            } else {
+                centerX = 0.0;
+                centerY = 0.0;
+            }
+        }
+    }
+
+    const double z = std::clamp(std::min(availW / targetW, availH / targetH), kMinZoom, 2.0);
+    doc_->setZoom(z);
+
+    const double viewCenterX = (showRulers_ ? kRulerSize : 0) + (width() - (showRulers_ ? kRulerSize : 0)) * 0.5;
+    const double viewCenterY = (showRulers_ ? kRulerSize : 0) + (height() - (showRulers_ ? kRulerSize : 0)) * 0.5;
+    doc_->setPanOffset(QPointF(viewCenterX - centerX * z, viewCenterY + centerY * z));
+    doc_->setCameraInitialized(true);
+    emit zoomChanged(z);
+    update();
+}
+
+QTransform SceneViewport::worldToScreenTransform() const {
+    const double z = doc_ ? doc_->zoom() : 1.0;
+    const QPointF pan = doc_ ? doc_->panOffset() : QPointF(width() * 0.5, height() * 0.5);
+    QTransform t;
+    t.translate(pan.x(), pan.y());
+    t.scale(z, -z);
+    return t;
+}
+
+QPointF SceneViewport::screenToWorld(QPointF screenPt) const {
+    const double z = doc_ ? doc_->zoom() : 1.0;
+    const QPointF pan = doc_ ? doc_->panOffset() : QPointF(width() * 0.5, height() * 0.5);
+    return QPointF((screenPt.x() - pan.x()) / z, (pan.y() - screenPt.y()) / z);
+}
+
+QPointF SceneViewport::worldToScreen(QPointF worldPt) const {
+    const double z = doc_ ? doc_->zoom() : 1.0;
+    const QPointF pan = doc_ ? doc_->panOffset() : QPointF(width() * 0.5, height() * 0.5);
+    return QPointF(pan.x() + worldPt.x() * z, pan.y() - worldPt.y() * z);
+}
+
+QSizeF SceneViewport::computeEffectiveNodeSize(const csdstudio::core::SceneNode& node) {
+    if (node.size.x > 0.0f || node.size.y > 0.0f) {
+        return QSizeF(node.size.x, node.size.y);
+    }
+    if (node.ctype == "SpriteObjectData" || node.ctype == "ImageViewObjectData") {
+        QImage img = assetCache_->getSpriteImage(node.fileData);
+        if (!img.isNull()) return QSizeF(img.width(), img.height());
+    } else if (node.ctype == "ButtonObjectData") {
+        QImage img = assetCache_->getSpriteImage(node.normalFileData);
+        if (!img.isNull()) return QSizeF(img.width(), img.height());
+    } else if (node.ctype == "LoadingBarObjectData") {
+        QImage img = assetCache_->getSpriteImage(node.imageFileData);
+        if (!img.isNull()) return QSizeF(img.width(), img.height());
+    }
+    return QSizeF(0.0, 0.0);
+}
+
+QTransform SceneViewport::computeNodeToParent(const csdstudio::core::SceneNode& node, QSizeF nodeSize) const {
+    if (node.isSceneRoot) {
+        return QTransform(); // Root ObjectData sits at world (0,0)
+    }
+    const double ax = node.anchorPoint.x * nodeSize.width();
+    const double ay = node.anchorPoint.y * nodeSize.height();
+    const double radX = -degToRad(node.rotationSkew.x);
+    const double radY = -degToRad(node.rotationSkew.y);
+    const double cx = std::cos(radX);
+    const double sx = std::sin(radX);
+    const double cy = std::cos(radY);
+    const double sy = std::sin(radY);
+
+    const double m11 = cy * node.scale.x;
+    const double m12 = sy * node.scale.x;
+    const double m21 = -sx * node.scale.y;
+    const double m22 = cx * node.scale.y;
+    const double dx = node.position.x - m11 * ax - m21 * ay;
+    const double dy = node.position.y - m12 * ax - m22 * ay;
+    return QTransform(m11, m12, m21, m22, dx, dy);
+}
+
+void SceneViewport::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    ensureCameraInitialized();
+}
+
+void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+
+    drawStageBackdrop(painter);
+
+    pickItems_.clear();
+    if (doc_ && doc_->session().sceneRoot()) {
+        const auto* root = doc_->session().sceneRoot();
+        drawNodeRecursive(painter,
+                          *root,
+                          QTransform(),
+                          csdstudio::core::ColorRGBA{255, 255, 255, 255},
+                          1.0f,
+                          true,
+                          0);
+        drawSelectionGizmo(painter);
+        drawDropPreview(painter);
+    } else {
+        painter.setPen(QColor(135, 140, 150));
+        QFont f = painter.font();
+        f.setPixelSize(14);
+        painter.setFont(f);
+        painter.drawText(rect(), Qt::AlignCenter,
+                         QStringLiteral("在左下角「资源」面板双击任意 .csd 文件打开场景画布\n(空格+左键拖拽平移，滚轮缩放，点击/拖拽节点实时精调)"));
+    }
+
+    if (showRulers_) {
+        drawRulers(painter);
+    }
+}
+
+void SceneViewport::drawStageBackdrop(QPainter& p) {
+    p.fillRect(rect(), QColor(33, 35, 39));
+    if (!doc_) return;
+
+    const double z = doc_->zoom();
+    if (showGrid_) {
+        // Adaptive grid step in Cocos world pixels
+        double step = 50.0;
+        if (z < 0.35) step = 200.0;
+        else if (z < 0.75) step = 100.0;
+        else if (z > 2.5) step = 20.0;
+
+        const QPointF wTL = screenToWorld(QPointF(0, 0));
+        const QPointF wBR = screenToWorld(QPointF(width(), height()));
+        const double minX = std::floor(std::min(wTL.x(), wBR.x()) / step) * step;
+        const double maxX = std::ceil(std::max(wTL.x(), wBR.x()) / step) * step;
+        const double minY = std::floor(std::min(wTL.y(), wBR.y()) / step) * step;
+        const double maxY = std::ceil(std::max(wTL.y(), wBR.y()) / step) * step;
+
+        p.setPen(QPen(QColor(46, 49, 55), 1.0));
+        for (double wx = minX; wx <= maxX; wx += step) {
+            const double sx = worldToScreen(QPointF(wx, 0)).x();
+            p.drawLine(QPointF(sx, 0), QPointF(sx, height()));
+        }
+        for (double wy = minY; wy <= maxY; wy += step) {
+            const double sy = worldToScreen(QPointF(0, wy)).y();
+            p.drawLine(QPointF(0, sy), QPointF(width(), sy));
+        }
+    }
+
+    // Design resolution frame: if root has explicit Size > 0 use root Size, else dashed reference frame
+    QSizeF frameSz(designRes_.width(), designRes_.height());
+    bool isNodeCsd = false;
+    if (const auto* root = doc_->session().sceneRoot()) {
+        if (root->size.x > 1.0f && root->size.y > 1.0f) {
+            frameSz = QSizeF(root->size.x, root->size.y);
+        } else {
+            isNodeCsd = true;
+        }
+    }
+
+    if (!isNodeCsd) {
+        const QPointF tl = worldToScreen(QPointF(0, frameSz.height()));
+        const QPointF br = worldToScreen(QPointF(frameSz.width(), 0));
+        QRectF stageRect(tl, br);
+        p.fillRect(stageRect, QColor(24, 26, 30, 180));
+        p.setPen(QPen(QColor(75, 135, 215, 190), 1.2));
+        p.drawRect(stageRect);
+    } else {
+        // Subtle centered reference frame around (0,0) for Node-type CSDs
+        const QPointF tl = worldToScreen(QPointF(-frameSz.width() * 0.5, frameSz.height() * 0.5));
+        const QPointF br = worldToScreen(QPointF(frameSz.width() * 0.5, -frameSz.height() * 0.5));
+        QPen dashPen(QColor(70, 90, 120, 110), 1.0, Qt::DashLine);
+        p.setPen(dashPen);
+        p.drawRect(QRectF(tl, br));
+    }
+
+    // World origin (0, 0) X (red) and Y (green) axes matching Cocos Studio
+    const QPointF originScreen = worldToScreen(QPointF(0, 0));
+    p.setPen(QPen(QColor(185, 65, 65, 180), 1.2));
+    p.drawLine(QPointF(0, originScreen.y()), QPointF(width(), originScreen.y()));
+    p.setPen(QPen(QColor(65, 165, 85, 180), 1.2));
+    p.drawLine(QPointF(originScreen.x(), 0), QPointF(originScreen.x(), height()));
+}
+
+void SceneViewport::drawNodeRecursive(QPainter& p,
+                                      const csdstudio::core::SceneNode& node,
+                                      const QTransform& parentWorld,
+                                      csdstudio::core::ColorRGBA parentColor,
+                                      float parentOpacity,
+                                      bool collectPickList,
+                                      int projectNodeDepth) {
+    if (!node.isSceneRoot && !node.visibleForFrame) {
+        return;
+    }
+
+    const QSizeF sz = computeEffectiveNodeSize(node);
+    const QTransform nodeToParent = computeNodeToParent(node, sz);
+    const QTransform nodeWorld = nodeToParent * parentWorld;
+
+    csdstudio::core::ColorRGBA effectiveColor = node.color;
+    if (parentColor.r != 255 || parentColor.g != 255 || parentColor.b != 255) {
+        effectiveColor.r = static_cast<uint8_t>((effectiveColor.r * parentColor.r) / 255);
+        effectiveColor.g = static_cast<uint8_t>((effectiveColor.g * parentColor.g) / 255);
+        effectiveColor.b = static_cast<uint8_t>((effectiveColor.b * parentColor.b) / 255);
+    }
+    const float effectiveOpacity = parentOpacity * (static_cast<float>(node.alpha) / 255.0f);
+
+    if (collectPickList && !node.isSceneRoot) {
+        pickItems_.push_back(RenderedItem{node.scenePath, sz, nodeWorld});
+    }
+
+    const bool shouldClip = node.clipAble && sz.width() > 0.0 && sz.height() > 0.0;
+    if (shouldClip) {
+        p.save();
+        const QTransform fullToScreen = nodeWorld * worldToScreenTransform();
+        QPainterPath clipPath;
+        clipPath.addPolygon(fullToScreen.map(QPolygonF(QRectF(0, 0, sz.width(), sz.height()))));
+        p.setClipPath(clipPath, Qt::IntersectClip);
+    }
+
+    if (!node.isSceneRoot) {
+        drawNodeVisual(p, node, sz, nodeWorld, effectiveColor, effectiveOpacity, projectNodeDepth);
+    }
+
+    // Sort children by ZOrder (stable order matching Cocos2d-x)
+    std::vector<const csdstudio::core::SceneNode*> orderedChildren;
+    orderedChildren.reserve(node.children.size());
+    for (const auto& ch : node.children) {
+        orderedChildren.push_back(ch.get());
+    }
+    std::stable_sort(orderedChildren.begin(), orderedChildren.end(),
+                     [](const csdstudio::core::SceneNode* a, const csdstudio::core::SceneNode* b) {
+                         return a->zOrder < b->zOrder;
+                     });
+
+    const csdstudio::core::ColorRGBA childCascadeColor =
+        node.cascadeColor ? effectiveColor : csdstudio::core::ColorRGBA{255, 255, 255, 255};
+    const float childCascadeOpacity = node.cascadeOpacity ? effectiveOpacity : 1.0f;
+
+    for (const auto* ch : orderedChildren) {
+        drawNodeRecursive(p, *ch, nodeWorld, childCascadeColor, childCascadeOpacity, collectPickList, projectNodeDepth);
+    }
+
+    if (shouldClip) {
+        p.restore();
+    }
+}
+
+void SceneViewport::drawSpriteOrNinePatch(QPainter& p,
+                                          const QImage& img,
+                                          QSizeF destSize,
+                                          const csdstudio::core::SceneNode& node,
+                                          bool allowScale9) {
+    if (img.isNull() || destSize.width() <= 0.0 || destSize.height() <= 0.0) return;
+
+    const double dw = destSize.width();
+    const double dh = destSize.height();
+    const int sw = img.width();
+    const int sh = img.height();
+
+    if (!allowScale9 || !node.scale9Enabled || sw <= 2 || sh <= 2) {
+        p.drawImage(QRectF(0, 0, dw, dh), img);
+        return;
+    }
+
+    double l = node.scale9OriginX > 0.0f ? node.scale9OriginX : node.leftEdge;
+    double t = node.scale9OriginY > 0.0f ? node.scale9OriginY : node.topEdge;
+    double cw = node.scale9Width > 0.0f ? node.scale9Width : (sw - l - node.rightEdge);
+    double ch = node.scale9Height > 0.0f ? node.scale9Height : (sh - t - node.bottomEdge);
+    double r = sw - l - cw;
+    double b = sh - t - ch;
+
+    l = std::clamp(l, 0.0, static_cast<double>(sw));
+    r = std::clamp(r, 0.0, static_cast<double>(sw) - l);
+    t = std::clamp(t, 0.0, static_cast<double>(sh));
+    b = std::clamp(b, 0.0, static_cast<double>(sh) - t);
+    cw = std::max(0.0, static_cast<double>(sw) - l - r);
+    ch = std::max(0.0, static_cast<double>(sh) - t - b);
+
+    double dl = l, dr = r, dt = t, db = b;
+    if (dl + dr > dw && (dl + dr) > 0.0) {
+        const double ratio = dw / (dl + dr);
+        dl *= ratio;
+        dr *= ratio;
+    }
+    if (dt + db > dh && (dt + db) > 0.0) {
+        const double ratio = dh / (dt + db);
+        dt *= ratio;
+        db *= ratio;
+    }
+    const double dcw = std::max(0.0, dw - dl - dr);
+    const double dch = std::max(0.0, dh - dt - db);
+
+    const double sx[4] = {0.0, l, l + cw, static_cast<double>(sw)};
+    const double sy[4] = {0.0, t, t + ch, static_cast<double>(sh)};
+    const double dx[4] = {0.0, dl, dl + dcw, dw};
+    const double dy[4] = {0.0, dt, dt + dch, dh};
+
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            const double srcW = sx[col + 1] - sx[col];
+            const double srcH = sy[row + 1] - sy[row];
+            const double dstW = dx[col + 1] - dx[col];
+            const double dstH = dy[row + 1] - dy[row];
+            if (srcW > 0.0 && srcH > 0.0 && dstW > 0.0 && dstH > 0.0) {
+                p.drawImage(QRectF(dx[col], dy[row], dstW, dstH),
+                            img,
+                            QRectF(sx[col], sy[row], srcW, srcH));
+            }
+        }
+    }
+}
+
+void SceneViewport::drawNodeVisual(QPainter& p,
+                                   const csdstudio::core::SceneNode& node,
+                                   QSizeF sz,
+                                   const QTransform& nodeWorld,
+                                   csdstudio::core::ColorRGBA tintColor,
+                                   float effectiveOpacity,
+                                   int projectNodeDepth) {
+    // Nested ProjectNode renders its sub-CSD in Cocos world space before Y-down flip
+    if (node.ctype == "ProjectNodeObjectData" && projectNodeDepth < 6 && !node.fileData.path.empty()) {
+        if (const auto* subSession = assetCache_->getProjectNodeCsd(node.fileData.path)) {
+            if (const auto* subRoot = subSession->sceneRoot()) {
+                drawNodeRecursive(p, *subRoot, nodeWorld, tintColor, effectiveOpacity, false, projectNodeDepth + 1);
+                return;
+            }
+        }
+    }
+
+    p.save();
+    p.setOpacity(std::clamp(static_cast<double>(effectiveOpacity), 0.0, 1.0));
+
+    // Set transform so (0,0) is top-left and (W,H) is bottom-right of the node's upright visual space
+    QTransform drawXf = QTransform::fromScale(1.0, -1.0);
+    drawXf.translate(0.0, -sz.height());
+    if (node.flipX) {
+        QTransform fx;
+        fx.translate(sz.width(), 0.0);
+        fx.scale(-1.0, 1.0);
+        drawXf = fx * drawXf;
+    }
+    if (node.flipY) {
+        QTransform fy;
+        fy.translate(0.0, sz.height());
+        fy.scale(1.0, -1.0);
+        drawXf = fy * drawXf;
+    }
+    p.setTransform(drawXf * nodeWorld * worldToScreenTransform());
+
+    const std::string& ct = node.ctype;
+
+    // Dashed placeholder so newly created / resource-less nodes stay visible & interactive.
+    auto dashedPlaceholder = [&p, &sz]() {
+        if (sz.width() > 1.0 && sz.height() > 1.0) {
+            p.setBrush(QColor(150, 165, 195, 26));
+            p.setPen(QPen(QColor(130, 155, 200, 170), 1.0, Qt::DashLine));
+            p.drawRect(QRectF(0, 0, sz.width(), sz.height()));
+        }
+    };
+
+    // 1. Panel / ScrollView / ListView / PageView background
+    if (ct == "PanelObjectData" || ct == "ScrollViewObjectData" ||
+        ct == "ListViewObjectData" || ct == "PageViewObjectData") {
+        const QRectF r(0, 0, sz.width(), sz.height());
+        if (node.comboBoxIndex == 1 && node.backColorAlpha > 0) {
+            QColor bg(node.singleColor.r, node.singleColor.g, node.singleColor.b, node.backColorAlpha);
+            p.fillRect(r, bg);
+        } else if (node.comboBoxIndex == 2 && node.backColorAlpha > 0) {
+            QLinearGradient grad(r.center().x() - node.colorVector.x * r.width() * 0.5,
+                                 r.center().y() + node.colorVector.y * r.height() * 0.5,
+                                 r.center().x() + node.colorVector.x * r.width() * 0.5,
+                                 r.center().y() - node.colorVector.y * r.height() * 0.5);
+            grad.setColorAt(0.0, QColor(node.firstColor.r, node.firstColor.g, node.firstColor.b, node.backColorAlpha));
+            grad.setColorAt(1.0, QColor(node.endColor.r, node.endColor.g, node.endColor.b, node.backColorAlpha));
+            p.fillRect(r, grad);
+        }
+        if (!node.fileData.path.empty()) {
+            QImage bgImg = assetCache_->getTintedImage(node.fileData, tintColor);
+            drawSpriteOrNinePatch(p, bgImg, sz, node, true);
+        }
+    }
+    // 2. Sprite & ImageView
+    else if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {
+        QImage img = assetCache_->getTintedImage(node.fileData, tintColor);
+        if (!img.isNull()) {
+            drawSpriteOrNinePatch(p, img, sz, node, ct == "ImageViewObjectData");
+        } else if (sz.width() > 0 && sz.height() > 0) {
+            p.fillRect(QRectF(0, 0, sz.width(), sz.height()), QColor(180, 70, 70, 80));
+            p.setPen(QPen(QColor(220, 90, 90), 1.0, Qt::DashLine));
+            p.drawRect(QRectF(0, 0, sz.width(), sz.height()));
+        }
+    }
+    // 3. Button
+    else if (ct == "ButtonObjectData") {
+        const auto& res = !node.normalFileData.path.empty() ? node.normalFileData : node.pressedFileData;
+        QImage img = assetCache_->getTintedImage(res, tintColor);
+        if (!img.isNull()) {
+            drawSpriteOrNinePatch(p, img, sz, node, true);
+        } else if (node.buttonText.empty()) {
+            dashedPlaceholder();
+        }
+        if (!node.buttonText.empty()) {
+            QFont f = assetCache_->getFont(node.fontResource, node.fontName, node.fontSize);
+            p.setFont(f);
+            p.setPen(QColor(node.textColor.r, node.textColor.g, node.textColor.b));
+            p.drawText(QRectF(0, 0, sz.width(), sz.height()),
+                       Qt::AlignCenter,
+                       QString::fromStdString(node.buttonText));
+        }
+    }
+    // 4. LoadingBar
+    else if (ct == "LoadingBarObjectData") {
+        QImage img = assetCache_->getTintedImage(node.imageFileData, tintColor);
+        if (img.isNull()) dashedPlaceholder();
+        if (!img.isNull() && sz.width() > 0 && sz.height() > 0) {
+            const double ratio = std::clamp(node.progressInfo / 100.0, 0.0, 1.0);
+            const double visW = sz.width() * ratio;
+            if (visW > 0.0) {
+                if (node.loadingBarDirection == "Right_To_Left") {
+                    p.drawImage(QRectF(sz.width() - visW, 0, visW, sz.height()),
+                                img,
+                                QRectF(img.width() * (1.0 - ratio), 0, img.width() * ratio, img.height()));
+                } else {
+                    p.drawImage(QRectF(0, 0, visW, sz.height()),
+                                img,
+                                QRectF(0, 0, img.width() * ratio, img.height()));
+                }
+            }
+        }
+    }
+    // 5. CheckBox
+    else if (ct == "CheckBoxObjectData") {
+        QImage bg = assetCache_->getTintedImage(node.normalBackFileData, tintColor);
+        if (!bg.isNull()) p.drawImage(QRectF(0, 0, sz.width(), sz.height()), bg);
+        else dashedPlaceholder();
+        if (node.checkedState) {
+            QImage cross = assetCache_->getTintedImage(node.nodeNormalFileData, tintColor);
+            if (!cross.isNull()) {
+                QRectF cr((sz.width() - cross.width()) * 0.5,
+                          (sz.height() - cross.height()) * 0.5,
+                          cross.width(), cross.height());
+                p.drawImage(cr, cross);
+            }
+        }
+    }
+    // 6. Slider
+    else if (ct == "SliderObjectData") {
+        QImage bar = assetCache_->getTintedImage(node.barFileData, tintColor);
+        if (!bar.isNull()) p.drawImage(QRectF(0, 0, sz.width(), sz.height()), bar);
+        else dashedPlaceholder();
+        const double ratio = std::clamp(node.percentInfo / 100.0, 0.0, 1.0);
+        QImage prog = assetCache_->getTintedImage(node.progressBarData, tintColor);
+        if (!prog.isNull() && ratio > 0.0) {
+            p.drawImage(QRectF(0, 0, sz.width() * ratio, sz.height()),
+                        prog,
+                        QRectF(0, 0, prog.width() * ratio, prog.height()));
+        }
+        QImage ball = assetCache_->getTintedImage(node.ballNormalData, tintColor);
+        if (!ball.isNull()) {
+            p.drawImage(QPointF(sz.width() * ratio - ball.width() * 0.5,
+                                sz.height() * 0.5 - ball.height() * 0.5),
+                        ball);
+        }
+    }
+    // 7. Text & TextField
+    else if (ct == "TextObjectData" || ct == "TextFieldObjectData") {
+        const std::string displayStr = (ct == "TextFieldObjectData" && node.labelText.empty())
+                                           ? node.placeHolderText
+                                           : node.labelText;
+        if (!displayStr.empty()) {
+            QFont f = assetCache_->getFont(node.fontResource, node.fontName, node.fontSize);
+            p.setFont(f);
+
+            int flags = 0;
+            if (node.hAlign == "HT_Center") flags |= Qt::AlignHCenter;
+            else if (node.hAlign == "HT_Right") flags |= Qt::AlignRight;
+            else flags |= Qt::AlignLeft;
+
+            if (node.vAlign == "VT_Center") flags |= Qt::AlignVCenter;
+            else if (node.vAlign == "VT_Bottom") flags |= Qt::AlignBottom;
+            else flags |= Qt::AlignTop;
+
+            if (node.isCustomSize) flags |= Qt::TextWordWrap;
+
+            const QString qtext = QString::fromStdString(displayStr);
+            const QRectF box = (sz.width() > 1.0 && sz.height() > 1.0)
+                                   ? QRectF(0, 0, sz.width(), sz.height())
+                                   : QRectF(-500, -200, 1000, 400);
+
+            const QColor mainCol(tintColor.r, tintColor.g, tintColor.b);
+            if (node.shadowEnabled) {
+                p.setPen(QColor(node.shadowColor.r, node.shadowColor.g, node.shadowColor.b, node.shadowColor.a));
+                p.drawText(box.translated(node.shadowOffset.x, -node.shadowOffset.y), flags, qtext);
+            }
+            if (node.outlineEnabled && node.outlineSize > 0) {
+                const QColor outCol(node.outlineColor.r, node.outlineColor.g, node.outlineColor.b, node.outlineColor.a);
+                p.setPen(outCol);
+                const double o = node.outlineSize;
+                for (int ox = -1; ox <= 1; ++ox) {
+                    for (int oy = -1; oy <= 1; ++oy) {
+                        if (ox == 0 && oy == 0) continue;
+                        p.drawText(box.translated(ox * o, oy * o), flags, qtext);
+                    }
+                }
+            }
+            p.setPen(mainCol);
+            p.drawText(box, flags, qtext);
+        }
+    }
+    // 7.5 Project / Particle nodes without a resource
+    else if (ct == "ProjectNodeObjectData" || ct == "ParticleObjectData") {
+        if (node.fileData.path.empty()) dashedPlaceholder();
+    }
+    // 8. TextBMFont
+    else if (ct == "TextBMFontObjectData") {
+        const auto* atlas = assetCache_->getBmFont(node.bmFontFileData);
+        const QString qtext = QString::fromStdString(node.labelText);
+        if (atlas && !atlas->pageImage.isNull()) {
+            double penX = 0.0;
+            for (uint ucs4 : qtext.toUcs4()) {
+                auto git = atlas->glyphs.find(ucs4);
+                if (git == atlas->glyphs.end()) {
+                    penX += atlas->lineHeight * 0.4;
+                    continue;
+                }
+                const auto& g = git->second;
+                if (g.width > 0 && g.height > 0) {
+                    p.drawImage(QRectF(penX + g.xoffset, g.yoffset, g.width, g.height),
+                                atlas->pageImage,
+                                QRectF(g.x, g.y, g.width, g.height));
+                }
+                penX += g.xadvance;
+            }
+        } else if (!qtext.isEmpty()) {
+            QFont f(QStringLiteral("PingFang SC"));
+            f.setPixelSize(std::max(12, static_cast<int>(sz.height() > 4 ? sz.height() * 0.75 : 20)));
+            f.setBold(true);
+            p.setFont(f);
+            p.setPen(QColor(tintColor.r, tintColor.g, tintColor.b));
+            p.drawText(QRectF(0, 0, std::max(200.0, sz.width()), std::max(32.0, sz.height())),
+                       Qt::AlignLeft | Qt::AlignVCenter,
+                       qtext);
+        }
+    }
+
+    p.restore();
+}
+
+void SceneViewport::drawSelectionGizmo(QPainter& p) {
+    if (!doc_ || !doc_->hasSelection()) return;
+
+    // Draw smart alignment snap lines while dragging
+    if (dragMode_ == DragMode::MoveNode) {
+        p.save();
+        p.setPen(QPen(QColor(255, 80, 200, 210), 1.0, Qt::DashLine));
+        if (hasSnapGuideX_) {
+            const double sx = worldToScreen(QPointF(snapWorldX_, 0)).x();
+            p.drawLine(QPointF(sx, 0), QPointF(sx, height()));
+        }
+        if (hasSnapGuideY_) {
+            const double sy = worldToScreen(QPointF(0, snapWorldY_)).y();
+            p.drawLine(QPointF(0, sy), QPointF(width(), sy));
+        }
+        p.restore();
+    }
+
+    const auto* selNode = doc_->selectedNode();
+    if (!selNode) return;
+
+    // Find rendered item for selected node (or compute on the fly if root/hidden)
+    RenderedItem targetItem;
+    bool found = false;
+    for (const auto& item : pickItems_) {
+        if (item.scenePath == doc_->selectedPath()) {
+            targetItem = item;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        if (selNode->isSceneRoot) {
+            targetItem.scenePath = {};
+            targetItem.effectiveSize = QSizeF(selNode->size.x, selNode->size.y);
+            targetItem.localToWorld = QTransform();
+            found = true;
+        } else {
+            return;
+        }
+    }
+
+    const QTransform toScreen = targetItem.localToWorld * worldToScreenTransform();
+    const double w = targetItem.effectiveSize.width();
+    const double h = targetItem.effectiveSize.height();
+
+    p.save();
+    // Bounding polygon in screen space
+    if (w > 0.5 || h > 0.5) {
+        QPolygonF poly;
+        poly << toScreen.map(QPointF(0, 0))
+             << toScreen.map(QPointF(w, 0))
+             << toScreen.map(QPointF(w, h))
+             << toScreen.map(QPointF(0, h));
+
+        p.setPen(QPen(QColor(79, 156, 255), 1.5));
+        p.drawPolygon(poly);
+
+        // 8 resize handles
+        p.setBrush(QColor(255, 255, 255));
+        p.setPen(QPen(QColor(40, 110, 220), 1.2));
+        for (int i = 0; i < 8; ++i) {
+            const QPointF npt = handleNormCoord(i);
+            const QPointF spt = toScreen.map(QPointF(npt.x() * w, npt.y() * h));
+            p.drawRect(QRectF(spt.x() - kHandleHalfSize,
+                              spt.y() - kHandleHalfSize,
+                              kHandleHalfSize * 2.0,
+                              kHandleHalfSize * 2.0));
+        }
+    }
+
+    // Anchor point crosshair ring (Cocos Studio signature white/cyan target circle)
+    const QPointF anchorLocal(selNode->anchorPoint.x * w, selNode->anchorPoint.y * h);
+    const QPointF anchorScreen = toScreen.map(anchorLocal);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(255, 195, 50), 1.5));
+    p.drawEllipse(anchorScreen, 5.5, 5.5);
+    p.drawLine(QPointF(anchorScreen.x() - 8.5, anchorScreen.y()),
+               QPointF(anchorScreen.x() + 8.5, anchorScreen.y()));
+    p.drawLine(QPointF(anchorScreen.x(), anchorScreen.y() - 8.5),
+               QPointF(anchorScreen.x(), anchorScreen.y() + 8.5));
+    p.restore();
+}
+
+void SceneViewport::drawRulers(QPainter& p) {
+    p.save();
+    const QColor rulerBg(42, 44, 49);
+    const QColor rulerBorder(62, 65, 72);
+    const QColor tickColor(145, 150, 160);
+
+    // Top horizontal ruler
+    p.fillRect(QRect(kRulerSize, 0, width() - kRulerSize, kRulerSize), rulerBg);
+    // Left vertical ruler
+    p.fillRect(QRect(0, kRulerSize, kRulerSize, height() - kRulerSize), rulerBg);
+    // Corner box
+    p.fillRect(QRect(0, 0, kRulerSize, kRulerSize), QColor(36, 38, 43));
+
+    p.setPen(rulerBorder);
+    p.drawLine(0, kRulerSize, width(), kRulerSize);
+    p.drawLine(kRulerSize, 0, kRulerSize, height());
+
+    const double z = zoom();
+    double majorStep = 100.0;
+    if (z < 0.3) majorStep = 500.0;
+    else if (z < 0.7) majorStep = 200.0;
+    else if (z > 2.5) majorStep = 50.0;
+    const double minorStep = majorStep / 5.0;
+
+    QFont f = p.font();
+    f.setPixelSize(9);
+    p.setFont(f);
+    p.setPen(tickColor);
+
+    const QPointF wTL = screenToWorld(QPointF(kRulerSize, kRulerSize));
+    const QPointF wBR = screenToWorld(QPointF(width(), height()));
+
+    // Horizontal ticks
+    const double startX = std::floor(std::min(wTL.x(), wBR.x()) / minorStep) * minorStep;
+    const double endX = std::ceil(std::max(wTL.x(), wBR.x()) / minorStep) * minorStep;
+    for (double wx = startX; wx <= endX; wx += minorStep) {
+        const double sx = worldToScreen(QPointF(wx, 0)).x();
+        if (sx < kRulerSize) continue;
+        const bool isMajor = std::fabs( std::remainder(wx, majorStep) ) < 0.01;
+        p.drawLine(QPointF(sx, isMajor ? 8 : 15), QPointF(sx, kRulerSize));
+        if (isMajor) {
+            p.drawText(QPointF(sx + 3, 11), QString::number(static_cast<int>(std::round(wx))));
+        }
+    }
+
+    // Vertical ticks
+    const double startY = std::floor(std::min(wTL.y(), wBR.y()) / minorStep) * minorStep;
+    const double endY = std::ceil(std::max(wTL.y(), wBR.y()) / minorStep) * minorStep;
+    for (double wy = startY; wy <= endY; wy += minorStep) {
+        const double sy = worldToScreen(QPointF(0, wy)).y();
+        if (sy < kRulerSize) continue;
+        const bool isMajor = std::fabs( std::remainder(wy, majorStep) ) < 0.01;
+        p.drawLine(QPointF(isMajor ? 8 : 15, sy), QPointF(kRulerSize, sy));
+        if (isMajor) {
+            p.save();
+            p.translate(10, sy - 2);
+            p.rotate(-90);
+            p.drawText(0, 0, QString::number(static_cast<int>(std::round(wy))));
+            p.restore();
+        }
+    }
+
+    // Cursor tracking lines on rulers
+    if (cursorInside_) {
+        p.setPen(QPen(QColor(79, 156, 255), 1.2));
+        if (lastCursorScreen_.x() >= kRulerSize) {
+            p.drawLine(QPointF(lastCursorScreen_.x(), 0), QPointF(lastCursorScreen_.x(), kRulerSize));
+        }
+        if (lastCursorScreen_.y() >= kRulerSize) {
+            p.drawLine(QPointF(0, lastCursorScreen_.y()), QPointF(kRulerSize, lastCursorScreen_.y()));
+        }
+    }
+    p.restore();
+}
+
+int SceneViewport::hitTestResizeHandle(QPointF screenPt, const RenderedItem& selItem) const {
+    const double w = selItem.effectiveSize.width();
+    const double h = selItem.effectiveSize.height();
+    if (w <= 0.5 && h <= 0.5) return -1;
+    const QTransform toScreen = selItem.localToWorld * worldToScreenTransform();
+    for (int i = 0; i < 8; ++i) {
+        const QPointF npt = handleNormCoord(i);
+        const QPointF spt = toScreen.map(QPointF(npt.x() * w, npt.y() * h));
+        if (std::fabs(screenPt.x() - spt.x()) <= kHandleHalfSize + 3.0 &&
+            std::fabs(screenPt.y() - spt.y()) <= kHandleHalfSize + 3.0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+std::optional<std::vector<int>> SceneViewport::pickTopmostNode(QPointF screenPt) const {
+    if (!doc_) return std::nullopt;
+    const QTransform screenToWorldXf = worldToScreenTransform().inverted();
+    const QPointF worldPt = screenToWorldXf.map(screenPt);
+
+    // Traverse in reverse draw order (topmost drawn node first)
+    for (auto it = pickItems_.rbegin(); it != pickItems_.rend(); ++it) {
+        if (doc_->isNodeLocked(it->scenePath)) continue;
+        bool invertible = false;
+        const QTransform inv = it->localToWorld.inverted(&invertible);
+        if (!invertible) continue;
+
+        const QPointF localPt = inv.map(worldPt);
+        const double w = it->effectiveSize.width();
+        const double h = it->effectiveSize.height();
+        if (w > 0.5 && h > 0.5) {
+            if (localPt.x() >= 0.0 && localPt.x() <= w &&
+                localPt.y() >= 0.0 && localPt.y() <= h) {
+                return it->scenePath;
+            }
+        } else {
+            // Point/empty container node: small 10px radius around origin in screen space
+            const QPointF nodeOriginScreen = worldToScreen(it->localToWorld.map(QPointF(0, 0)));
+            if (QLineF(screenPt, nodeOriginScreen).length() <= 10.0) {
+                return it->scenePath;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+void SceneViewport::mousePressEvent(QMouseEvent* event) {
+    setFocus();
+    if (!doc_) return;
+
+    const QPointF spt = event->position();
+    dragStartScreen_ = spt;
+
+    // Middle mouse, right mouse, or Space + Left mouse => Pan canvas
+    if (event->button() == Qt::MiddleButton ||
+        event->button() == Qt::RightButton ||
+        (event->button() == Qt::LeftButton && spacePressed_)) {
+        dragMode_ = DragMode::PanCanvas;
+        dragStartPan_ = doc_->panOffset();
+        setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+
+    if (event->button() != Qt::LeftButton) return;
+
+    // 1. Check resize handles on currently selected node first
+    if (doc_->hasSelection() && activeTool_ != ViewportTool::MoveOnly) {
+        for (const auto& item : pickItems_) {
+            if (item.scenePath == doc_->selectedPath() && !doc_->isNodeLocked(item.scenePath)) {
+                int hIdx = hitTestResizeHandle(spt, item);
+                if (hIdx >= 0) {
+                    const auto* selNode = doc_->selectedNode();
+                    if (selNode && !selNode->isSceneRoot) {
+                        dragMode_ = DragMode::ResizeHandle;
+                        activeResizeHandle_ = hIdx;
+                        dragStartNodePos_ = selNode->position;
+                        dragStartNodeSize_ = {static_cast<float>(item.effectiveSize.width()),
+                                              static_cast<float>(item.effectiveSize.height())};
+                        // Compute parent world inverse
+                        QTransform parentWorld;
+                        if (item.scenePath.size() > 1) {
+                            std::vector<int> ppath(item.scenePath.begin(), item.scenePath.end() - 1);
+                            for (const auto& pi : pickItems_) {
+                                if (pi.scenePath == ppath) {
+                                    parentWorld = pi.localToWorld;
+                                    break;
+                                }
+                            }
+                        }
+                        dragParentWorldInv_ = parentWorld.inverted();
+                        return;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    // 2. Pick node under cursor (unless ResizeOnly mode)
+    auto picked = pickTopmostNode(spt);
+    if (picked) {
+        if (!doc_->hasSelection() || doc_->selectedPath() != *picked) {
+            doc_->setSelection(*picked);
+            emit nodePicked(*picked);
+        }
+        const auto* selNode = doc_->selectedNode();
+        if (selNode && !selNode->isSceneRoot && !doc_->isNodeLocked(*picked) &&
+            activeTool_ != ViewportTool::ResizeOnly) {
+            dragMode_ = DragMode::MoveNode;
+            dragStartNodePos_ = selNode->position;
+            QTransform parentWorld;
+            if (picked->size() > 1) {
+                std::vector<int> ppath(picked->begin(), picked->end() - 1);
+                for (const auto& pi : pickItems_) {
+                    if (pi.scenePath == ppath) {
+                        parentWorld = pi.localToWorld;
+                        break;
+                    }
+                }
+            }
+            dragParentWorldInv_ = parentWorld.inverted();
+        }
+        update();
+    } else {
+        doc_->clearSelection();
+        emit nodePicked({});
+        update();
+    }
+}
+
+void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
+    lastCursorScreen_ = event->position();
+    cursorInside_ = true;
+    const QPointF worldCursor = screenToWorld(lastCursorScreen_);
+    emit cursorWorldMoved(worldCursor.x(), worldCursor.y());
+
+    if (!doc_) {
+        if (showRulers_) update();
+        return;
+    }
+
+    if (dragMode_ == DragMode::PanCanvas) {
+        const QPointF delta = lastCursorScreen_ - dragStartScreen_;
+        doc_->setPanOffset(dragStartPan_ + delta);
+        update();
+        return;
+    }
+
+    if (dragMode_ == DragMode::MoveNode && doc_->hasSelection()) {
+        const QPointF w0 = dragParentWorldInv_.map(screenToWorld(dragStartScreen_));
+        const QPointF w1 = dragParentWorldInv_.map(screenToWorld(lastCursorScreen_));
+        double nx = dragStartNodePos_.x + (w1.x() - w0.x());
+        double ny = dragStartNodePos_.y + (w1.y() - w0.y());
+
+        if (event->modifiers() & Qt::ShiftModifier) {
+            if (std::fabs(w1.x() - w0.x()) >= std::fabs(w1.y() - w0.y())) {
+                ny = dragStartNodePos_.y;
+            } else {
+                nx = dragStartNodePos_.x;
+            }
+        }
+
+        // Smart snap to parent origin (0,0) and parent center
+        hasSnapGuideX_ = false;
+        hasSnapGuideY_ = false;
+        const double snapTol = 5.0 / std::max(0.2, doc_->zoom());
+        std::vector<double> snapXs = {0.0};
+        std::vector<double> snapYs = {0.0};
+        if (const auto* parent = doc_->session().parentOf(doc_->selectedPath())) {
+            if (parent->size.x > 1.0f) snapXs.push_back(parent->size.x * 0.5);
+            if (parent->size.y > 1.0f) snapYs.push_back(parent->size.y * 0.5);
+        }
+        if (!(event->modifiers() & Qt::AltModifier)) {
+            for (double sx : snapXs) {
+                if (std::fabs(nx - sx) <= snapTol) {
+                    nx = sx;
+                    hasSnapGuideX_ = true;
+                    snapWorldX_ = dragParentWorldInv_.inverted().map(QPointF(sx, 0)).x();
+                    break;
+                }
+            }
+            for (double sy : snapYs) {
+                if (std::fabs(ny - sy) <= snapTol) {
+                    ny = sy;
+                    hasSnapGuideY_ = true;
+                    snapWorldY_ = dragParentWorldInv_.inverted().map(QPointF(0, sy)).y();
+                    break;
+                }
+            }
+        }
+
+        if (doc_->session().setNodePosition(doc_->selectedPath(),
+                                            static_cast<float>(nx),
+                                            static_cast<float>(ny),
+                                            "viewport-move")) {
+            emit documentMutated();
+        }
+        update();
+        return;
+    }
+
+    if (dragMode_ == DragMode::ResizeHandle && doc_->hasSelection()) {
+        const QPointF w0 = dragParentWorldInv_.map(screenToWorld(dragStartScreen_));
+        const QPointF w1 = dragParentWorldInv_.map(screenToWorld(lastCursorScreen_));
+        const double dx = w1.x() - w0.x();
+        const double dy = w1.y() - w0.y();
+
+        double newW = dragStartNodeSize_.x;
+        double newH = dragStartNodeSize_.y;
+        switch (activeResizeHandle_) {
+            case 2: case 3: case 4: newW = std::max(1.0, dragStartNodeSize_.x + dx); break;
+            case 0: case 6: case 7: newW = std::max(1.0, dragStartNodeSize_.x - dx); break;
+            default: break;
+        }
+        switch (activeResizeHandle_) {
+            case 4: case 5: case 6: newH = std::max(1.0, dragStartNodeSize_.y + dy); break;
+            case 0: case 1: case 2: newH = std::max(1.0, dragStartNodeSize_.y - dy); break;
+            default: break;
+        }
+
+        const double newX = dragStartNodePos_.x;
+        const double newY = dragStartNodePos_.y;
+        double adjustedX = newX;
+        double adjustedY = newY;
+        const auto* selNode = doc_->selectedNode();
+        if (selNode) {
+            // Keep the opposite edge (and the anchor-relative layout) fixed while resizing;
+            // Position stores the anchor point, so moving the dragged edge also moves the
+            // anchor by half the size change when anchor != 0.
+            const double ax = selNode->anchorPoint.x;
+            const double ay = selNode->anchorPoint.y;
+            const double left = dragStartNodePos_.x - ax * dragStartNodeSize_.x;
+            const double right = dragStartNodePos_.x + (1.0 - ax) * dragStartNodeSize_.x;
+            const double bottom = dragStartNodePos_.y - ay * dragStartNodeSize_.y;
+            const double top = dragStartNodePos_.y + (1.0 - ay) * dragStartNodeSize_.y;
+            switch (activeResizeHandle_) {
+                case 2: case 3: case 4: adjustedX = left + ax * newW; break;
+                case 0: case 6: case 7: adjustedX = right - (1.0 - ax) * newW; break;
+                default: break;
+            }
+            switch (activeResizeHandle_) {
+                case 4: case 5: case 6: adjustedY = bottom + ay * newH; break;
+                case 0: case 1: case 2: adjustedY = top - (1.0 - ay) * newH; break;
+                default: break;
+            }
+        }
+
+        bool changed = doc_->session().setNodeSize(doc_->selectedPath(),
+                                                   static_cast<float>(newW),
+                                                   static_cast<float>(newH),
+                                                   "viewport-resize");
+        if (adjustedX != newX || adjustedY != newY) {
+            changed = doc_->session().setNodePosition(doc_->selectedPath(),
+                                                      static_cast<float>(adjustedX),
+                                                      static_cast<float>(adjustedY),
+                                                      "viewport-resize") ||
+                      changed;
+        }
+        if (changed) {
+            emit documentMutated();
+        }
+        update();
+        return;
+    }
+
+    if (showRulers_) {
+        update();
+    }
+}
+
+void SceneViewport::mouseReleaseEvent(QMouseEvent* /*event*/) {
+    if (dragMode_ != DragMode::None) {
+        if (doc_) doc_->session().sealMergeGroup();
+        dragMode_ = DragMode::None;
+        activeResizeHandle_ = -1;
+        hasSnapGuideX_ = false;
+        hasSnapGuideY_ = false;
+        setCursor(spacePressed_ ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        update();
+    }
+}
+
+void SceneViewport::wheelEvent(QWheelEvent* event) {
+    if (!doc_) return;
+
+    // Trackpad pinch/Cmd+wheel OR mouse wheel zooms; two-finger trackpad pan pans smoothly
+    const bool isTrackpadPan = (event->deviceType() == QInputDevice::DeviceType::TouchPad) &&
+                               !(event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier));
+    if (isTrackpadPan && !event->pixelDelta().isNull()) {
+        doc_->setPanOffset(doc_->panOffset() + QPointF(event->pixelDelta()));
+        update();
+        event->accept();
+        return;
+    }
+
+    const double angleY = event->angleDelta().y();
+    if (std::fabs(angleY) < 0.01) return;
+
+    const double factor = std::pow(1.0015, angleY);
+    const double oldZ = doc_->zoom();
+    const double newZ = std::clamp(oldZ * factor, kMinZoom, kMaxZoom);
+    const QPointF cursorScreen = event->position();
+    const QPointF worldAtCursor = screenToWorld(cursorScreen);
+
+    doc_->setZoom(newZ);
+    doc_->setPanOffset(QPointF(cursorScreen.x() - worldAtCursor.x() * newZ,
+                               cursorScreen.y() + worldAtCursor.y() * newZ));
+    emit zoomChanged(newZ);
+    update();
+    event->accept();
+}
+
+void SceneViewport::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        spacePressed_ = true;
+        if (dragMode_ == DragMode::None) setCursor(Qt::OpenHandCursor);
+        event->accept();
+        return;
+    }
+    // Arrow keys nudge selected node by 1px (or 10px with Shift), matching Cocos Studio!
+    if (doc_ && doc_->hasSelection()) {
+        const auto* selNode = doc_->selectedNode();
+        if (selNode && !selNode->isSceneRoot && !doc_->isNodeLocked(doc_->selectedPath())) {
+            const float step = (event->modifiers() & Qt::ShiftModifier) ? 10.0f : 1.0f;
+            float dx = 0.0f, dy = 0.0f;
+            if (event->key() == Qt::Key_Left) dx = -step;
+            else if (event->key() == Qt::Key_Right) dx = step;
+            else if (event->key() == Qt::Key_Up) dy = step;
+            else if (event->key() == Qt::Key_Down) dy = -step;
+            if (dx != 0.0f || dy != 0.0f) {
+                if (doc_->session().setNodePosition(doc_->selectedPath(),
+                                                    selNode->position.x + dx,
+                                                    selNode->position.y + dy,
+                                                    "key-nudge")) {
+                    emit documentMutated();
+                    update();
+                }
+                event->accept();
+                return;
+            }
+        }
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void SceneViewport::keyReleaseEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        spacePressed_ = false;
+        if (dragMode_ == DragMode::None) setCursor(Qt::ArrowCursor);
+        event->accept();
+        return;
+    }
+    QWidget::keyReleaseEvent(event);
+}
+
+// ---------------------------------------------------------------------------
+// Widget drag & drop (控件面板 -> 画布新建节点)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+QString widgetCtypeFromMime(const QMimeData* mime) {
+    if (!mime) return {};
+    const QString format = QString::fromLatin1(kWidgetCtypeMimeType);
+    if (!mime->hasFormat(format)) return {};
+    return QString::fromUtf8(mime->data(format)).trimmed();
+}
+
+} // namespace
+
+std::vector<int> SceneViewport::dropParentPathFor(QPointF screenPt) const {
+    if (!doc_) return {};
+    const auto picked = pickTopmostNode(screenPt);
+    if (!picked || picked->empty()) return {}; // empty scene / dropped on background -> scene root
+    const auto* node = doc_->session().nodeAt(*picked);
+    if (!node || node->isSceneRoot) return {};
+    if (ctypeAcceptsChildren(node->ctype)) return *picked;
+    // Dropped on a leaf widget: create a sibling inside its parent container.
+    std::vector<int> parentPath(*picked);
+    parentPath.pop_back();
+    return parentPath;
+}
+
+QPointF SceneViewport::parentLocalPoint(const std::vector<int>& parentScenePath, QPointF screenPt) const {
+    const QPointF worldPt = screenToWorld(screenPt);
+    if (parentScenePath.empty()) return worldPt; // scene root sits at world origin
+    for (const auto& item : pickItems_) {
+        if (item.scenePath != parentScenePath) continue;
+        bool invertible = false;
+        const QTransform inv = item.localToWorld.inverted(&invertible);
+        if (invertible) return inv.map(worldPt);
+        break;
+    }
+    // Container not rendered (hidden or collapsed chain): fall back to world space,
+    // which is exact for the usual untransformed hierarchies.
+    return worldPt;
+}
+
+void SceneViewport::updateDropPreview(const QString& ctype, QPointF screenPt) {
+    if (!doc_ || ctype.isEmpty()) {
+        clearDropPreview();
+        return;
+    }
+    dropPreviewCtype_ = ctype;
+    dropPreviewParent_ = dropParentPathFor(screenPt);
+    dropPreviewLocalPos_ = parentLocalPoint(dropPreviewParent_, screenPt);
+    const auto defaultSize =
+        csdstudio::core::CsdEditorSession::defaultSizeForCtype(ctype.toStdString());
+    dropPreviewSize_ = QSizeF(defaultSize.x, defaultSize.y);
+    dropPreviewActive_ = true;
+    update();
+}
+
+void SceneViewport::clearDropPreview() {
+    if (!dropPreviewActive_) return;
+    dropPreviewActive_ = false;
+    dropPreviewCtype_.clear();
+    dropPreviewParent_.clear();
+    update();
+}
+
+void SceneViewport::drawDropPreview(QPainter& p) {
+    if (!dropPreviewActive_ || !doc_) return;
+
+    QTransform parentWorld; // scene root -> identity
+    if (!dropPreviewParent_.empty()) {
+        for (const auto& item : pickItems_) {
+            if (item.scenePath == dropPreviewParent_) {
+                parentWorld = item.localToWorld;
+                break;
+            }
+        }
+    }
+
+    const double w = dropPreviewSize_.width();
+    const double h = dropPreviewSize_.height();
+    // New nodes use anchor (0.5, 0.5): their local box is centered on the drop point.
+    const QTransform nodeToParent(1.0, 0.0, 0.0, 1.0,
+                                  dropPreviewLocalPos_.x() - w * 0.5,
+                                  dropPreviewLocalPos_.y() - h * 0.5);
+    const QTransform toScreen = nodeToParent * parentWorld * worldToScreenTransform();
+
+    const QColor accent(120, 190, 255);
+    p.save();
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(accent, 1.4, Qt::DashLine));
+    if (w > 0.5 || h > 0.5) {
+        QPolygonF poly;
+        poly << toScreen.map(QPointF(0.0, 0.0))
+             << toScreen.map(QPointF(w, 0.0))
+             << toScreen.map(QPointF(w, h))
+             << toScreen.map(QPointF(0.0, h));
+        p.setBrush(QColor(79, 156, 255, 36));
+        p.drawPolygon(poly);
+    } else {
+        // Zero-size nodes (Node/SingleNode): show a target ring at the drop point.
+        const QPointF center = toScreen.map(QPointF(0.0, 0.0));
+        p.drawEllipse(center, 12.0, 12.0);
+        p.drawLine(center + QPointF(-17.0, 0.0), center + QPointF(17.0, 0.0));
+        p.drawLine(center + QPointF(0.0, -17.0), center + QPointF(0.0, 17.0));
+    }
+    p.restore();
+}
+
+bool SceneViewport::simulateWidgetDropForSmoke(const QString& ctype, QPointF screenPt, bool commit) {
+    if (!doc_ || ctype.isEmpty()) return false;
+    if (!commit) {
+        updateDropPreview(ctype, screenPt);
+        return true;
+    }
+    const std::vector<int> parentPath = dropParentPathFor(screenPt);
+    const QPointF localPos = parentLocalPoint(parentPath, screenPt);
+    clearDropPreview();
+    emit widgetDropRequested(ctype, parentPath, localPos);
+    return true;
+}
+
+void SceneViewport::dragEnterEvent(QDragEnterEvent* event) {
+    const QString ctype = widgetCtypeFromMime(event->mimeData());
+    if (!doc_ || ctype.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    updateDropPreview(ctype, event->position());
+}
+
+void SceneViewport::dragMoveEvent(QDragMoveEvent* event) {
+    const QString ctype = widgetCtypeFromMime(event->mimeData());
+    if (!doc_ || ctype.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    updateDropPreview(ctype, event->position());
+}
+
+void SceneViewport::dragLeaveEvent(QDragLeaveEvent* event) {
+    clearDropPreview();
+    QWidget::dragLeaveEvent(event);
+}
+
+void SceneViewport::dropEvent(QDropEvent* event) {
+    const QString ctype = widgetCtypeFromMime(event->mimeData());
+    if (!doc_ || ctype.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    const QPointF dropPt = event->position();
+    const std::vector<int> parentPath = dropParentPathFor(dropPt);
+    const QPointF localPos = parentLocalPoint(parentPath, dropPt);
+    clearDropPreview();
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    emit widgetDropRequested(ctype, parentPath, localPos);
+}
+
+} // namespace csdstudio::app

@@ -1,19 +1,25 @@
 {
     "configurations": [
         {
-            "name": "Mac",
+            "name": "Mac (clangd preferred)",
+            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
             "includePath": [
+                "${workspaceFolder}/src",
                 "${workspaceFolder}/csd2csb/include",
                 "${workspaceFolder}/csd2csb/src",
                 "${workspaceFolder}/../engine/frameworks/cocos2d-x/cocos",
                 "${workspaceFolder}/../engine/frameworks/cocos2d-x/cocos/editor-support/cocostudio",
                 "${workspaceFolder}/../engine/frameworks/cocos2d-x/external",
-                "${workspaceFolder}/../engine/frameworks/cocos2d-x/external/tinyxml2"
+                "${workspaceFolder}/../engine/frameworks/cocos2d-x/external/tinyxml2",
+                "/opt/homebrew/opt/qt/include",
+                "/opt/homebrew/opt/qt/include/QtCore",
+                "/opt/homebrew/opt/qt/include/QtGui",
+                "/opt/homebrew/opt/qt/include/QtWidgets"
             ],
-            "defines": [],
+            "defines": ["QT_CORE_LIB", "QT_GUI_LIB", "QT_WIDGETS_LIB"],
             "compilerPath": "/usr/bin/clang++",
             "cStandard": "c11",
-            "cppStandard": "c++11",
+            "cppStandard": "c++17",
             "intelliSenseMode": "macos-clang-arm64"
         }
     ],

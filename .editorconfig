@@ -6,7 +6,12 @@ end_of_line = lf
 insert_final_newline = true
 trim_trailing_whitespace = true
 
-# 生成的 TS 代码统一用空格缩进（不是 Tab）
+# C/C++ 代码统一用 4 空格缩进（绝不用 Tab）
+[*.{h,hpp,c,cpp,cc}]
+indent_style = space
+indent_size = 4
+
+# 生成的 TS/JS 代码统一用 2 空格缩进（不是 Tab）
 [*.{ts,tsx,js,jsx,mjs,cjs,json,jsonc}]
 indent_style = space
 indent_size = 2

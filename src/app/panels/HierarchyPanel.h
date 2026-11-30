@@ -1,0 +1,62 @@
+#pragma once
+
+#include <QHash>
+#include <QLineEdit>
+#include <QTreeWidget>
+#include <QWidget>
+#include <string>
+#include <vector>
+
+#include "app/EditorDocument.h"
+
+namespace csdstudio::app {
+
+class HierarchyPanel : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit HierarchyPanel(QWidget* parent = nullptr);
+
+    void setDocument(EditorDocument* doc);
+    void refreshTree();
+    void syncSelectionFromDocument();
+
+    // Debug/automation helper: pops the node context menu at the current item.
+    void showContextMenuAtSelectionForSmoke();
+
+signals:
+    void nodeSelected(const std::vector<int>& scenePath);
+    void visibilityToggled();
+    void lockToggled();
+    void createNodeRequested(const std::vector<int>& parentScenePath, const QString& ctype);
+    void deleteNodeRequested(const std::vector<int>& scenePath);
+    void duplicateNodeRequested(const std::vector<int>& scenePath);
+    void renameNodeRequested(const std::vector<int>& scenePath, const QString& newName);
+    void moveNodeRequested(const std::vector<int>& scenePath,
+                           const std::vector<int>& newParentScenePath,
+                           int insertIndex);
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    void showContextMenu(const QPoint& viewportPos);
+    bool handleEditShortcut(QKeyEvent* event);
+    void beginInlineRename();
+    std::vector<int> currentScenePath() const;
+    void populateItemRecursive(QTreeWidgetItem* parentItem, const csdstudio::core::SceneNode& node);
+    void applyFilter(const QString& keyword);
+    bool filterItemRecursive(QTreeWidgetItem* item, const QString& kw);
+    static QIcon makeTypeBadgeIcon(const std::string& ctype);
+    static QIcon makeEyeIcon(bool visible);
+    static QIcon makeLockIcon(bool locked);
+
+    EditorDocument* doc_ = nullptr;
+    QLineEdit* searchEdit_ = nullptr;
+    QTreeWidget* tree_ = nullptr;
+    bool updatingUi_ = false;
+    bool hasBuiltTree_ = false;
+};
+
+} // namespace csdstudio::app

@@ -1,0 +1,929 @@
+#include "app/MainWindow.h"
+
+#include "app/WidgetTypes.h"
+
+#include <QActionGroup>
+#include <QCloseEvent>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMenuBar>
+#include <QCheckBox>
+#include <QMessageBox>
+#include <QSettings>
+#include <QStatusBar>
+#include <QTimer>
+#include <QToolBar>
+#include <QVBoxLayout>
+#include <filesystem>
+
+namespace csdstudio::app {
+
+namespace {
+
+constexpr int kDockLayoutVersion = 1;
+const char* const kSettingsGeometryKey = "ui/windowGeometry";
+const char* const kSettingsLayoutKey = "ui/windowLayout";
+
+} // namespace
+
+MainWindow::MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths, QWidget* parent)
+    : QMainWindow(parent),
+      paths_(workspacePaths),
+      assetCache_(std::make_shared<csdstudio::renderer::AssetCache>(workspacePaths)),
+      csdSerializer_(false),
+      csdLinter_(csdSerializer_) {
+    setWindowTitle(QStringLiteral("CSD Studio — Cocos Studio v3.10 Native Workbench"));
+    resize(1520, 920);
+
+    setDockNestingEnabled(true);
+    setDockOptions(QMainWindow::AllowNestedDocks |
+                   QMainWindow::AllowTabbedDocks |
+                   QMainWindow::AnimatedDocks);
+
+    setupCenterWorkspace();
+    setupDockPanels();
+    setupMenusAndToolbar();
+    if (!restoreSavedLayout()) {
+        applyRecommendedLayout();
+    }
+
+    // Status bar widgets
+    cursorCoordLabel_ = new QLabel(QStringLiteral("X: 0  Y: 0"), this);
+    cursorCoordLabel_->setMinimumWidth(140);
+    zoomStatusLabel_ = new QLabel(QStringLiteral("缩放: 100%"), this);
+    zoomStatusLabel_->setMinimumWidth(95);
+    nodeSummaryLabel_ = new QLabel(QStringLiteral("就绪"), this);
+
+    statusBar()->addWidget(nodeSummaryLabel_, 1);
+    statusBar()->addPermanentWidget(cursorCoordLabel_);
+    statusBar()->addPermanentWidget(zoomStatusLabel_);
+
+    // Mount workspace directory in Resource panel
+    const QString csdRootStr = QString::fromStdString(paths_.csdRoot().string());
+    resourcePanel_->setRootPath(csdRootStr);
+    outputPanel_->appendLog(QStringLiteral("工程已挂载：%1").arg(csdRootStr));
+
+    syncAllViewsForActiveDocument(true, true);
+}
+
+void MainWindow::setupCenterWorkspace() {
+    auto* centerContainer = new QWidget(this);
+    auto* vLayout = new QVBoxLayout(centerContainer);
+    vLayout->setContentsMargins(0, 0, 0, 0);
+    vLayout->setSpacing(0);
+
+    docTabBar_ = new QTabBar(centerContainer);
+    docTabBar_->setTabsClosable(true);
+    docTabBar_->setMovable(false);
+    docTabBar_->setExpanding(false);
+    docTabBar_->setDocumentMode(true);
+    vLayout->addWidget(docTabBar_);
+
+    viewport_ = new SceneViewport(assetCache_, centerContainer);
+    vLayout->addWidget(viewport_, 1);
+
+    setCentralWidget(centerContainer);
+
+    connect(docTabBar_, &QTabBar::currentChanged, this, &MainWindow::switchActiveTab);
+    connect(docTabBar_, &QTabBar::tabCloseRequested, this, &MainWindow::closeTabAt);
+
+    connect(viewport_, &SceneViewport::nodePicked, this, [this](const std::vector<int>&) {
+        hierarchyPanel_->syncSelectionFromDocument();
+        inspectorPanel_->refreshInspector(true);
+    });
+    connect(viewport_, &SceneViewport::documentMutated, this, [this]() {
+        inspectorPanel_->refreshInspector(false);
+        updateWindowAndTabTitles();
+    });
+    connect(viewport_, &SceneViewport::widgetDropRequested, this,
+            [this](const QString& ctype, const std::vector<int>& parentPath, QPointF localPos) {
+                createNodeFromWidgetDrop(ctype, parentPath, localPos);
+            });
+    connect(viewport_, &SceneViewport::zoomChanged, this, [this](double z) {
+        if (zoomStatusLabel_) {
+            zoomStatusLabel_->setText(QStringLiteral("缩放: %1%").arg(static_cast<int>(std::round(z * 100.0))));
+        }
+    });
+    connect(viewport_, &SceneViewport::cursorWorldMoved, this, [this](double wx, double wy) {
+        if (cursorCoordLabel_) {
+            cursorCoordLabel_->setText(QStringLiteral("X: %1   Y: %2")
+                                           .arg(wx, 0, 'f', 1)
+                                           .arg(wy, 0, 'f', 1));
+        }
+    });
+}
+
+void MainWindow::setupDockPanels() {
+    // 1. Left-Top: 对象结构 (Hierarchy) + 控件库 (Widgets)
+    hierarchyDock_ = new QDockWidget(QStringLiteral("对象结构"), this);
+    hierarchyDock_->setObjectName(QStringLiteral("Dock_Hierarchy"));
+    hierarchyPanel_ = new HierarchyPanel(hierarchyDock_);
+    hierarchyDock_->setWidget(hierarchyPanel_);
+
+    widgetBoxDock_ = new QDockWidget(QStringLiteral("控件"), this);
+    widgetBoxDock_->setObjectName(QStringLiteral("Dock_Widgets"));
+    widgetBoxPanel_ = new WidgetBoxPanel(widgetBoxDock_);
+    widgetBoxDock_->setWidget(widgetBoxPanel_);
+
+    // 2. Left-Bottom: 资源 (Project Browser)
+    resourceDock_ = new QDockWidget(QStringLiteral("资源"), this);
+    resourceDock_->setObjectName(QStringLiteral("Dock_Resources"));
+    resourcePanel_ = new ResourcePanel(resourceDock_);
+    resourceDock_->setWidget(resourcePanel_);
+
+    // 3. Right: 属性 (Inspector)
+    inspectorDock_ = new QDockWidget(QStringLiteral("属性"), this);
+    inspectorDock_->setObjectName(QStringLiteral("Dock_Inspector"));
+    inspectorPanel_ = new InspectorPanel(paths_, inspectorDock_);
+    inspectorDock_->setWidget(inspectorPanel_);
+    // Keep the property form readable instead of clipping its fields when the dock
+    // is squeezed by a preset layout.
+    inspectorDock_->setMinimumWidth(340);
+
+    // 4. Bottom: 输出与静态检查 (Output / Lint)
+    outputDock_ = new QDockWidget(QStringLiteral("输出与静态检查"), this);
+    outputDock_->setObjectName(QStringLiteral("Dock_Output"));
+    outputPanel_ = new OutputPanel(outputDock_);
+    outputDock_->setWidget(outputPanel_);
+
+    // Wire panel signals
+    connect(resourcePanel_, &ResourcePanel::csdFileActivated, this, &MainWindow::openCsdFile);
+    connect(resourcePanel_, &ResourcePanel::changeWorkspaceRequested, this, &MainWindow::onChangeWorkspaceDir);
+
+    connect(hierarchyPanel_, &HierarchyPanel::nodeSelected, this, [this](const std::vector<int>&) {
+        inspectorPanel_->refreshInspector(true);
+        viewport_->update();
+    });
+    connect(hierarchyPanel_, &HierarchyPanel::visibilityToggled, this, [this]() {
+        viewport_->update();
+        updateWindowAndTabTitles();
+    });
+    connect(hierarchyPanel_, &HierarchyPanel::lockToggled, this, [this]() {
+        viewport_->update();
+    });
+
+    connect(hierarchyPanel_, &HierarchyPanel::createNodeRequested, this,
+            [this](const std::vector<int>& parentPath, const QString& ctype) {
+                createNodeUnder(parentPath, ctype);
+            });
+    connect(hierarchyPanel_, &HierarchyPanel::deleteNodeRequested, this,
+            [this](const std::vector<int>&) { deleteSelectedNode(); });
+    connect(hierarchyPanel_, &HierarchyPanel::duplicateNodeRequested, this,
+            [this](const std::vector<int>&) { duplicateSelectedNode(); });
+    connect(hierarchyPanel_, &HierarchyPanel::renameNodeRequested, this,
+            [this](const std::vector<int>& path, const QString& newName) {
+                auto* doc = activeDocument();
+                if (!doc) return;
+                if (!doc->session().renameNode(path, newName.toStdString())) {
+                    hierarchyPanel_->refreshTree();
+                }
+                inspectorPanel_->refreshInspector(true);
+                viewport_->update();
+                updateWindowAndTabTitles();
+            });
+
+    connect(hierarchyPanel_, &HierarchyPanel::moveNodeRequested, this,
+            [this](const std::vector<int>& path,
+                   const std::vector<int>& newParentPath,
+                   int insertIndex) {
+                auto* doc = activeDocument();
+                if (!doc) return;
+                std::vector<int> newPath;
+                if (!doc->session().moveNode(path, newParentPath, insertIndex, &newPath)) {
+                    hierarchyPanel_->refreshTree();
+                    outputPanel_->appendLog(QStringLiteral("移动节点失败（不能移动到自身子节点内）"), true);
+                    return;
+                }
+                refreshAfterStructuralChange(newPath);
+                outputPanel_->appendLog(QStringLiteral("已移动节点"));
+            });
+
+    connect(widgetBoxPanel_, &WidgetBoxPanel::widgetRequested, this,
+            [this](const QString& ctype, const QString& displayName) {
+                auto* doc = activeDocument();
+                if (!doc) {
+                    outputPanel_->appendLog(
+                        QStringLiteral("请先打开一个 .csd 文件，再双击控件创建节点"), true);
+                    return;
+                }
+                createNodeUnder(activeInsertionParent(), ctype);
+                outputPanel_->appendLog(
+                    QStringLiteral("已从「控件」面板创建：%1").arg(displayName));
+            });
+
+    connect(inspectorPanel_, &InspectorPanel::propertyEdited, this, [this]() {
+        hierarchyPanel_->refreshTree();
+        viewport_->update();
+        updateWindowAndTabTitles();
+    });
+    connect(inspectorPanel_, &InspectorPanel::openSubCsdRequested, this, &MainWindow::openCsdFile);
+
+    connect(outputPanel_, &OutputPanel::jumpToNodeByName, this, [this](const QString& nodeName) {
+        auto* doc = activeDocument();
+        if (!doc) return;
+        if (const auto* target = doc->session().findByName(nodeName.toStdString())) {
+            doc->setSelection(target->scenePath);
+            hierarchyPanel_->syncSelectionFromDocument();
+            inspectorPanel_->refreshInspector(true);
+            viewport_->update();
+        }
+    });
+}
+
+void MainWindow::detachAllDocks() {
+    for (QDockWidget* dock : {hierarchyDock_, widgetBoxDock_, resourceDock_, inspectorDock_, outputDock_}) {
+        if (!dock) continue;
+        dock->setFloating(false);
+        removeDockWidget(dock); // hides + unparents from the layout; re-added below
+    }
+}
+
+void MainWindow::applyRecommendedLayout() {
+    // Recommended arrangement (控件常显):
+    //   Left column : 控件 (top) + 资源 (bottom)
+    //   Bottom      : 对象结构 beside 输出与静态检查
+    //   Right       : 属性    Center: Viewport
+    // Everything stays dockable, draggable, tabbable and floatable like any QDockWidget.
+    detachAllDocks();
+
+    setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+
+    addDockWidget(Qt::LeftDockWidgetArea, widgetBoxDock_);
+    splitDockWidget(widgetBoxDock_, resourceDock_, Qt::Vertical);
+
+    addDockWidget(Qt::BottomDockWidgetArea, hierarchyDock_);
+    splitDockWidget(hierarchyDock_, outputDock_, Qt::Horizontal);
+
+    addDockWidget(Qt::RightDockWidgetArea, inspectorDock_);
+
+    hierarchyDock_->show();
+    widgetBoxDock_->show();
+    resourceDock_->show();
+    inspectorDock_->show();
+    outputDock_->show();
+
+    auto applySizes = [this]() {
+        resizeDocks({widgetBoxDock_, inspectorDock_}, {275, 385}, Qt::Horizontal);
+        resizeDocks({widgetBoxDock_, resourceDock_}, {430, 390}, Qt::Vertical);
+        resizeDocks({outputDock_}, {300}, Qt::Vertical);
+        // Applied last: an earlier horizontal re-layout resets the bottom split.
+        // 对象结构 / 输出与静态检查 share the bottom strip 50/50.
+        resizeDocks({hierarchyDock_, outputDock_}, {330, 330}, Qt::Horizontal);
+    };
+    applySizes();
+    // Dock sizes requested before the first show() are only advisory; re-apply once
+    // the window has been laid out so the presets come out as intended.
+    QTimer::singleShot(0, this, applySizes);
+}
+
+void MainWindow::applyDefaultCocosStudioLayout() {
+    // Authentic Cocos Studio v3.10 5-zone dock arrangement:
+    // Left column: Top [对象结构 | 控件], Bottom [资源]; Center: Viewport; Bottom-Center: Output; Right: Inspector!
+    detachAllDocks();
+
+    setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+
+    addDockWidget(Qt::LeftDockWidgetArea, hierarchyDock_);
+    addDockWidget(Qt::LeftDockWidgetArea, widgetBoxDock_);
+    splitDockWidget(hierarchyDock_, resourceDock_, Qt::Vertical);
+    tabifyDockWidget(hierarchyDock_, widgetBoxDock_);
+    hierarchyDock_->raise();
+
+    addDockWidget(Qt::RightDockWidgetArea, inspectorDock_);
+    addDockWidget(Qt::BottomDockWidgetArea, outputDock_);
+
+    hierarchyDock_->show();
+    widgetBoxDock_->show();
+    resourceDock_->show();
+    inspectorDock_->show();
+    outputDock_->show();
+
+    resizeDocks({hierarchyDock_, inspectorDock_}, {275, 385}, Qt::Horizontal);
+    resizeDocks({hierarchyDock_, resourceDock_}, {430, 390}, Qt::Vertical);
+    resizeDocks({outputDock_}, {140}, Qt::Vertical);
+}
+
+bool MainWindow::restoreSavedLayout() {
+    QSettings settings;
+    const QByteArray geometry = settings.value(QLatin1String(kSettingsGeometryKey)).toByteArray();
+    const QByteArray state = settings.value(QLatin1String(kSettingsLayoutKey)).toByteArray();
+    if (state.isEmpty()) return false; // never customised yet -> use the recommended preset
+    if (!geometry.isEmpty()) restoreGeometry(geometry);
+    return restoreState(state, kDockLayoutVersion);
+}
+
+void MainWindow::saveLayoutToSettings() {
+    if (QCoreApplication::instance() &&
+        QCoreApplication::instance()->property("csdstudioSmoke").toBool()) {
+        return; // --smoke-* automation runs must not clobber the user's layout
+    }
+    QSettings settings;
+    settings.setValue(QLatin1String(kSettingsGeometryKey), saveGeometry());
+    settings.setValue(QLatin1String(kSettingsLayoutKey), saveState(kDockLayoutVersion));
+}
+
+void MainWindow::setupMenusAndToolbar() {
+    // ---- Menus ----
+    QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("文件(&F)"));
+    QAction* actOpen = fileMenu->addAction(QStringLiteral("打开 CSD 文件…"), QKeySequence::Open,
+                                           this, &MainWindow::onOpenCsdDialog);
+    fileMenu->addAction(QStringLiteral("切换工程 cocosstudio 目录…"), this, &MainWindow::onChangeWorkspaceDir);
+    fileMenu->addSeparator();
+    actSave_ = fileMenu->addAction(QStringLiteral("保存 CSD"), QKeySequence::Save,
+                                   this, &MainWindow::onSaveCurrent);
+    fileMenu->addAction(QStringLiteral("全部保存"), QKeySequence(QStringLiteral("Ctrl+Alt+S")),
+                        this, &MainWindow::onSaveAll);
+    actExport_ = fileMenu->addAction(QStringLiteral("导出当前 CSB"), QKeySequence(QStringLiteral("Ctrl+E")),
+                                     this, &MainWindow::onExportCurrentCsb);
+    fileMenu->addSeparator();
+    fileMenu->addAction(QStringLiteral("关闭当前标签"), QKeySequence::Close, this, [this]() {
+        if (activeTabIndex_ >= 0) closeTabAt(activeTabIndex_);
+    });
+
+    QMenu* editMenu = menuBar()->addMenu(QStringLiteral("编辑(&E)"));
+    actUndo_ = editMenu->addAction(QStringLiteral("撤销"), QKeySequence::Undo, this, &MainWindow::onUndo);
+    actRedo_ = editMenu->addAction(QStringLiteral("重做"), QKeySequence::Redo, this, &MainWindow::onRedo);
+    editMenu->addSeparator();
+    actDuplicateNode_ = editMenu->addAction(QStringLiteral("复制选中节点"), QKeySequence(QStringLiteral("Ctrl+D")),
+                                            this, &MainWindow::duplicateSelectedNode);
+    actDeleteNode_ = editMenu->addAction(QStringLiteral("删除选中节点"), QKeySequence(Qt::Key_Delete),
+                                         this, &MainWindow::deleteSelectedNode);
+
+    QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("视图(&V)"));
+    viewMenu->addAction(hierarchyDock_->toggleViewAction());
+    viewMenu->addAction(widgetBoxDock_->toggleViewAction());
+    viewMenu->addAction(resourceDock_->toggleViewAction());
+    viewMenu->addAction(inspectorDock_->toggleViewAction());
+    viewMenu->addAction(outputDock_->toggleViewAction());
+    viewMenu->addSeparator();
+    viewMenu->addAction(QStringLiteral("适配画布窗口"), QKeySequence(QStringLiteral("Ctrl+0")),
+                        viewport_, &SceneViewport::zoomToFit);
+    viewMenu->addAction(QStringLiteral("实际像素 100%"), QKeySequence(QStringLiteral("Ctrl+1")),
+                        viewport_, &SceneViewport::zoomReset100);
+    viewMenu->addSeparator();
+    QMenu* layoutMenu = viewMenu->addMenu(QStringLiteral("窗口布局"));
+    layoutMenu->addAction(QStringLiteral("推荐布局（控件/资源常显）"), this, [this]() {
+        applyRecommendedLayout();
+        saveLayoutToSettings();
+    });
+    layoutMenu->addAction(QStringLiteral("经典 Cocos Studio 布局"), this, [this]() {
+        applyDefaultCocosStudioLayout();
+        saveLayoutToSettings();
+    });
+    layoutMenu->addSeparator();
+    layoutMenu->addAction(QStringLiteral("清除记忆并恢复推荐布局"), this, [this]() {
+        QSettings settings;
+        settings.remove(QLatin1String(kSettingsLayoutKey));
+        settings.remove(QLatin1String(kSettingsGeometryKey));
+        applyRecommendedLayout();
+        saveLayoutToSettings();
+    });
+
+    QMenu* toolMenu = menuBar()->addMenu(QStringLiteral("工具(&T)"));
+    toolMenu->addAction(QStringLiteral("运行 CSD 静态检查 (--check)"),
+                        QKeySequence(QStringLiteral("Ctrl+Shift+C")),
+                        this, &MainWindow::onRunCheckCurrent);
+
+    // ---- Top Toolbar (Cocos Studio v3.10 style) ----
+    QToolBar* tb = addToolBar(QStringLiteral("主工具栏"));
+    tb->setObjectName(QStringLiteral("ToolBar_Main")); // required by QMainWindow::saveState()
+    tb->setMovable(false);
+    tb->addAction(actOpen);
+    tb->addAction(actSave_);
+    tb->addAction(actExport_);
+    tb->addSeparator();
+    tb->addAction(actUndo_);
+    tb->addAction(actRedo_);
+    tb->addSeparator();
+
+    auto* toolGroup = new QActionGroup(this);
+    QAction* actSelectMove = tb->addAction(QStringLiteral("选择/移动 (V)"));
+    actSelectMove->setCheckable(true);
+    actSelectMove->setChecked(true);
+    actSelectMove->setShortcut(QKeySequence(Qt::Key_V));
+    QAction* actResizeTool = tb->addAction(QStringLiteral("尺寸缩放 (E)"));
+    actResizeTool->setCheckable(true);
+    actResizeTool->setShortcut(QKeySequence(Qt::Key_E));
+    toolGroup->addAction(actSelectMove);
+    toolGroup->addAction(actResizeTool);
+
+    connect(actSelectMove, &QAction::triggered, this, [this]() {
+        viewport_->setActiveTool(ViewportTool::SelectMove);
+    });
+    connect(actResizeTool, &QAction::triggered, this, [this]() {
+        viewport_->setActiveTool(ViewportTool::ResizeOnly);
+    });
+
+    tb->addSeparator();
+    tb->addAction(QStringLiteral("水平居中"), this, [this]() { alignSelectedInParent(true, 0.5); });
+    tb->addAction(QStringLiteral("垂直居中"), this, [this]() { alignSelectedInParent(false, 0.5); });
+    tb->addSeparator();
+
+    // Design resolution selector
+    tb->addWidget(new QLabel(QStringLiteral(" 画布参考框: "), tb));
+    auto* resCombo = new QComboBox(tb);
+    resCombo->addItem(QStringLiteral("1334 × 750 (横屏)"), QSize(1334, 750));
+    resCombo->addItem(QStringLiteral("750 × 1334 (竖屏)"), QSize(750, 1334));
+    resCombo->addItem(QStringLiteral("1280 × 720 (HD)"), QSize(1280, 720));
+    resCombo->addItem(QStringLiteral("960 × 640"), QSize(960, 640));
+    connect(resCombo, &QComboBox::currentIndexChanged, this, [this, resCombo](int) {
+        viewport_->setDesignResolution(resCombo->currentData().toSize());
+    });
+    tb->addWidget(resCombo);
+
+    QAction* actGrid = tb->addAction(QStringLiteral("网格"));
+    actGrid->setCheckable(true);
+    actGrid->setChecked(true);
+    connect(actGrid, &QAction::toggled, viewport_, &SceneViewport::setShowGrid);
+
+    QAction* actRulers = tb->addAction(QStringLiteral("标尺"));
+    actRulers->setCheckable(true);
+    actRulers->setChecked(true);
+    connect(actRulers, &QAction::toggled, viewport_, &SceneViewport::setShowRulers);
+
+    tb->addAction(QStringLiteral("适配"), viewport_, &SceneViewport::zoomToFit);
+    tb->addAction(QStringLiteral("100%"), viewport_, &SceneViewport::zoomReset100);
+    tb->addSeparator();
+    tb->addAction(QStringLiteral("静态检查"), this, &MainWindow::onRunCheckCurrent);
+}
+
+EditorDocument* MainWindow::activeDocument() const {
+    if (activeTabIndex_ < 0 || static_cast<size_t>(activeTabIndex_) >= documents_.size()) {
+        return nullptr;
+    }
+    return documents_[static_cast<size_t>(activeTabIndex_)].get();
+}
+
+bool MainWindow::clickInspectorCheckboxForSmoke(const QString& textFragment) {
+    for (auto* box : inspectorPanel_->findChildren<QCheckBox*>()) {
+        if (box->text().contains(textFragment)) {
+            box->click();
+            return true;
+        }
+    }
+    return false;
+}
+
+void MainWindow::openHierarchyContextMenuForSmoke() {
+    hierarchyPanel_->showContextMenuAtSelectionForSmoke();
+}
+
+void MainWindow::applyLayoutPresetForSmoke(const QString& presetName) {
+    if (presetName.compare(QLatin1String("classic"), Qt::CaseInsensitive) == 0) {
+        applyDefaultCocosStudioLayout();
+    } else {
+        applyRecommendedLayout();
+    }
+}
+
+bool MainWindow::simulateWidgetDropForSmoke(const QString& ctype, double viewportX, double viewportY,
+                                            bool commit) {
+    return viewport_->simulateWidgetDropForSmoke(ctype, QPointF(viewportX, viewportY), commit);
+}
+
+bool MainWindow::createNodeForSmoke(const QString& ctype) {
+    auto* doc = activeDocument();
+    if (!doc) return false;
+    const size_t before = doc->session().sceneNodeCount();
+    createNodeUnder(activeInsertionParent(), ctype);
+    return doc->session().sceneNodeCount() > before;
+}
+
+bool MainWindow::selectNodeByName(const QString& nodeName) {
+    auto* doc = activeDocument();
+    if (!doc) return false;
+    const auto* target = doc->session().findByName(nodeName.toStdString());
+    if (!target) return false;
+    doc->setSelection(target->scenePath);
+    hierarchyPanel_->syncSelectionFromDocument();
+    inspectorPanel_->refreshInspector(true);
+    viewport_->update();
+    return true;
+}
+
+bool MainWindow::openCsdFile(const QString& filePath) {
+    const QString cleanPath = QFileInfo(filePath).canonicalFilePath().isEmpty()
+                                  ? filePath
+                                  : QFileInfo(filePath).canonicalFilePath();
+
+    // Switch to existing tab if already open
+    for (size_t i = 0; i < documents_.size(); ++i) {
+        if (QFileInfo(documents_[i]->filePath()).canonicalFilePath() == cleanPath) {
+            docTabBar_->setCurrentIndex(static_cast<int>(i));
+            return true;
+        }
+    }
+
+    auto doc = std::make_unique<EditorDocument>();
+    QString err;
+    if (!doc->openFile(cleanPath, &err)) {
+        outputPanel_->appendLog(QStringLiteral("打开失败 %1：%2").arg(cleanPath, err), true);
+        QMessageBox::warning(this, QStringLiteral("无法打开 CSD"), err);
+        return false;
+    }
+    doc->runLint(csdLinter_);
+
+    // Select first child of root (or root itself) by default for immediate inspection
+    if (const auto* root = doc->session().sceneRoot()) {
+        if (!root->children.empty()) {
+            doc->setSelection({0});
+        } else {
+            doc->setSelection({});
+        }
+    }
+
+    const QString title = doc->displayTitle();
+    const auto issues = doc->lintIssues();
+    documents_.push_back(std::move(doc));
+
+    const int newTabIdx = docTabBar_->addTab(title);
+    docTabBar_->setTabToolTip(newTabIdx, cleanPath);
+    docTabBar_->setCurrentIndex(newTabIdx);
+
+    outputPanel_->setLintIssues(QFileInfo(cleanPath).fileName(), issues);
+    return true;
+}
+
+void MainWindow::switchActiveTab(int index) {
+    activeTabIndex_ = index;
+    syncAllViewsForActiveDocument(true, true);
+}
+
+void MainWindow::closeTabAt(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return;
+    EditorDocument* doc = documents_[static_cast<size_t>(index)].get();
+    if (doc->session().isDirty()) {
+        const auto choice = QMessageBox::question(
+            this,
+            QStringLiteral("未保存修改"),
+            QStringLiteral("文件 %1 有未保存的修改，是否在关闭前保存？").arg(doc->displayTitle()),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+            QMessageBox::Save);
+        if (choice == QMessageBox::Cancel) return;
+        if (choice == QMessageBox::Save) {
+            QString err;
+            if (!doc->save(&err)) {
+                QMessageBox::critical(this, QStringLiteral("保存失败"), err);
+                return;
+            }
+        }
+    }
+
+    documents_.erase(documents_.begin() + index);
+    docTabBar_->removeTab(index);
+    activeTabIndex_ = docTabBar_->currentIndex();
+    syncAllViewsForActiveDocument(true, true);
+}
+
+void MainWindow::syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebuildInspector) {
+    EditorDocument* doc = activeDocument();
+    viewport_->setDocument(doc);
+    if (rebuildTree) {
+        hierarchyPanel_->setDocument(doc);
+    } else {
+        hierarchyPanel_->syncSelectionFromDocument();
+    }
+    inspectorPanel_->setDocument(doc);
+    if (forceRebuildInspector) {
+        inspectorPanel_->refreshInspector(true);
+    }
+    // Keep 输出与静态检查 showing the active document's issues when switching/closing tabs.
+    if (doc) {
+        outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(), doc->lintIssues(), false);
+    } else {
+        outputPanel_->clearLintIssues();
+    }
+    updateWindowAndTabTitles();
+}
+
+void MainWindow::updateWindowAndTabTitles() {
+    EditorDocument* doc = activeDocument();
+    const bool hasDoc = (doc != nullptr);
+    if (actSave_) actSave_->setEnabled(hasDoc);
+    if (actExport_) actExport_->setEnabled(hasDoc);
+    if (actUndo_) actUndo_->setEnabled(hasDoc && doc->session().canUndo());
+    if (actRedo_) actRedo_->setEnabled(hasDoc && doc->session().canRedo());
+    const bool canEditSelection = hasDoc && doc->hasSelection() && !doc->selectedPath().empty();
+    if (actDeleteNode_) actDeleteNode_->setEnabled(canEditSelection);
+    if (actDuplicateNode_) actDuplicateNode_->setEnabled(canEditSelection);
+
+    if (hasDoc && activeTabIndex_ >= 0) {
+        docTabBar_->setTabText(activeTabIndex_, doc->displayTitle());
+        setWindowTitle(QStringLiteral("%1 — CSD Studio").arg(doc->displayTitle()));
+        if (nodeSummaryLabel_) {
+            nodeSummaryLabel_->setText(
+                QStringLiteral("%1  |  纯净控件节点数: %2  |  类型: %3")
+                    .arg(QString::fromStdString(paths_.toRelativeAssetPath(doc->filePath().toStdString())))
+                    .arg(doc->session().sceneNodeCount())
+                    .arg(QString::fromStdString(doc->session().header().docType)));
+        }
+    } else {
+        setWindowTitle(QStringLiteral("CSD Studio — Cocos Studio v3.10 Native Workbench"));
+        if (nodeSummaryLabel_) {
+            nodeSummaryLabel_->setText(QStringLiteral("未打开文档 — 在左下角「资源」面板双击 .csd 开始编辑"));
+        }
+    }
+}
+
+std::vector<int> MainWindow::activeInsertionParent() const {
+    auto* doc = activeDocument();
+    if (!doc || !doc->hasSelection()) return {};
+    const auto* node = doc->selectedNode();
+    if (!node) return {};
+    if (node->isSceneRoot || ctypeAcceptsChildren(node->ctype)) {
+        return doc->selectedPath();
+    }
+    // Leaf widgets (Text/Sprite/...) fall back to their parent container.
+    std::vector<int> parentPath = doc->selectedPath();
+    if (parentPath.empty()) return {};
+    parentPath.pop_back();
+    return parentPath;
+}
+
+void MainWindow::refreshAfterStructuralChange(const std::vector<int>& selection) {
+    auto* doc = activeDocument();
+    if (!doc) return;
+    doc->pruneNodeLocks();
+    if (!selection.empty() || doc->session().sceneRoot()) {
+        doc->setSelection(selection);
+    }
+    hierarchyPanel_->refreshTree();
+    hierarchyPanel_->syncSelectionFromDocument();
+    inspectorPanel_->refreshInspector(true);
+    viewport_->update();
+    updateWindowAndTabTitles();
+}
+
+void MainWindow::createNodeUnder(const std::vector<int>& parentScenePath, const QString& ctype) {
+    auto* doc = activeDocument();
+    if (!doc) return;
+
+    std::vector<int> newPath;
+    csdstudio::core::CsdEditorSession::AddNodeOptions options;
+    if (!doc->session().addNode(parentScenePath, ctype.toStdString(), options, &newPath)) {
+        outputPanel_->appendLog(QStringLiteral("新建节点失败：%1").arg(ctype), true);
+        return;
+    }
+
+    refreshAfterStructuralChange(newPath);
+    if (const auto* created = doc->session().nodeAt(newPath)) {
+        outputPanel_->appendLog(QStringLiteral("已新建节点 %1 [%2]")
+                                    .arg(QString::fromStdString(created->name),
+                                         QString::fromStdString(created->ctype)));
+    }
+}
+
+void MainWindow::createNodeFromWidgetDrop(const QString& ctype,
+                                          const std::vector<int>& parentScenePath,
+                                          QPointF parentLocalPos) {
+    auto* doc = activeDocument();
+    if (!doc) return;
+
+    csdstudio::core::CsdEditorSession::AddNodeOptions options;
+    options.hasPosition = true;
+    options.position = {static_cast<float>(parentLocalPos.x()),
+                        static_cast<float>(parentLocalPos.y())};
+
+    std::vector<int> newPath;
+    if (!doc->session().addNode(parentScenePath, ctype.toStdString(), options, &newPath)) {
+        // The resolved container may not be extendable (e.g. a hidden/foreign XML element):
+        // fall back to the nearest valid insertion parent with its default position.
+        csdstudio::core::CsdEditorSession::AddNodeOptions fallback;
+        if (!doc->session().addNode(activeInsertionParent(), ctype.toStdString(), fallback, &newPath)) {
+            outputPanel_->appendLog(QStringLiteral("从控件拖拽新建失败：%1").arg(ctype), true);
+            return;
+        }
+    }
+
+    refreshAfterStructuralChange(newPath);
+    if (const auto* created = doc->session().nodeAt(newPath)) {
+        outputPanel_->appendLog(QStringLiteral("已在画布落点新建节点 %1 [%2]")
+                                    .arg(QString::fromStdString(created->name),
+                                         QString::fromStdString(created->ctype)));
+    }
+}
+
+void MainWindow::deleteSelectedNode() {
+    auto* doc = activeDocument();
+    if (!doc || !doc->hasSelection()) return;
+    const std::vector<int> path = doc->selectedPath();
+    if (path.empty()) return;
+    const auto* node = doc->session().nodeAt(path);
+    const QString nodeName = node ? QString::fromStdString(node->name) : QString();
+
+    if (!doc->session().removeNode(path)) {
+        outputPanel_->appendLog(QStringLiteral("删除节点失败（根节点不可删除）"), true);
+        return;
+    }
+
+    std::vector<int> parentPath(path.begin(), path.end() - 1);
+    if (!doc->session().nodeAt(parentPath)) {
+        parentPath.clear();
+    }
+    refreshAfterStructuralChange(parentPath);
+    outputPanel_->appendLog(QStringLiteral("已删除节点 %1（⌘Z 可撤销）").arg(nodeName));
+}
+
+void MainWindow::duplicateSelectedNode() {
+    auto* doc = activeDocument();
+    if (!doc || !doc->hasSelection()) return;
+    const std::vector<int> path = doc->selectedPath();
+    if (path.empty()) return;
+
+    std::vector<int> newPath;
+    if (!doc->session().duplicateNode(path, &newPath)) {
+        outputPanel_->appendLog(QStringLiteral("复制节点失败"), true);
+        return;
+    }
+    refreshAfterStructuralChange(newPath);
+    if (const auto* created = doc->session().nodeAt(newPath)) {
+        outputPanel_->appendLog(QStringLiteral("已复制节点为 %1")
+                                    .arg(QString::fromStdString(created->name)));
+    }
+}
+
+void MainWindow::onOpenCsdDialog() {
+    const QString startDir = QString::fromStdString(paths_.csdRoot().string());
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("打开 CSD 文件"), startDir, QStringLiteral("Cocos Studio CSD (*.csd)"));
+    for (const QString& f : files) {
+        openCsdFile(f);
+    }
+}
+
+void MainWindow::onChangeWorkspaceDir() {
+    const QString dir = QFileDialog::getExistingDirectory(
+        this,
+        QStringLiteral("选择 cocosstudio 资源源目录"),
+        QString::fromStdString(paths_.csdRoot().string()));
+    if (dir.isEmpty()) return;
+    paths_.setCsdRoot(dir.toStdString());
+    assetCache_->setWorkspacePaths(paths_);
+    inspectorPanel_->setWorkspacePaths(paths_);
+    resourcePanel_->setRootPath(dir);
+    viewport_->update();
+    outputPanel_->appendLog(QStringLiteral("已切换工程目录至：%1").arg(dir));
+}
+
+void MainWindow::onSaveCurrent() {
+    EditorDocument* doc = activeDocument();
+    if (!doc) return;
+    QString err;
+    if (!doc->save(&err)) {
+        outputPanel_->appendLog(QStringLiteral("保存失败：%1").arg(err), true);
+        QMessageBox::critical(this, QStringLiteral("保存失败"), err);
+        return;
+    }
+    doc->runLint(csdLinter_);
+    outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(), doc->lintIssues());
+    outputPanel_->appendLog(QStringLiteral("已原位保存 CSD：%1").arg(doc->filePath()));
+    updateWindowAndTabTitles();
+}
+
+bool MainWindow::onSaveAll() {
+    bool allSaved = true;
+    for (size_t i = 0; i < documents_.size(); ++i) {
+        if (documents_[i]->session().isDirty()) {
+            QString err;
+            if (documents_[i]->save(&err)) {
+                docTabBar_->setTabText(static_cast<int>(i), documents_[i]->displayTitle());
+            } else {
+                allSaved = false;
+                outputPanel_->appendLog(QStringLiteral("保存失败：%1").arg(err), true);
+            }
+        }
+    }
+    updateWindowAndTabTitles();
+    return allSaved;
+}
+
+void MainWindow::onExportCurrentCsb() {
+    EditorDocument* doc = activeDocument();
+    if (!doc) return;
+
+    if (doc->session().isDirty()) {
+        onSaveCurrent();
+        if (doc->session().isDirty()) return;
+    }
+
+    const std::filesystem::path csdFile = doc->filePath().toStdString();
+    const std::filesystem::path csbOut = paths_.toCsbPath(csdFile);
+    std::error_code ec;
+    std::filesystem::create_directories(csbOut.parent_path(), ec);
+
+    QElapsedTimer timer;
+    timer.start();
+    const std::string err = csdSerializer_.serializeFile(csdFile.string(), csbOut.string());
+    const qint64 elapsedMs = timer.elapsed();
+
+    if (!err.empty()) {
+        const QString qerr = QString::fromStdString(err);
+        outputPanel_->appendLog(QStringLiteral("导出 CSB 失败：%1").arg(qerr), true);
+        QMessageBox::critical(this, QStringLiteral("导出 CSB 失败"), qerr);
+        return;
+    }
+
+    outputPanel_->appendLog(QStringLiteral("✓ 已导出原生 CSB (%1 ms) → %2")
+                                .arg(elapsedMs)
+                                .arg(QString::fromStdString(csbOut.string())));
+    statusBar()->showMessage(QStringLiteral("已导出 CSB：%1 (%2 ms)")
+                                 .arg(QString::fromStdString(csbOut.filename().string()))
+                                 .arg(elapsedMs),
+                             4000);
+}
+
+void MainWindow::onRunCheckCurrent() {
+    EditorDocument* doc = activeDocument();
+    if (!doc) return;
+    doc->runLint(csdLinter_);
+    outputDock_->raise();
+    outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(), doc->lintIssues());
+}
+
+void MainWindow::onUndo() {
+    EditorDocument* doc = activeDocument();
+    if (doc && doc->session().undo()) {
+        doc->pruneNodeLocks();
+        if (doc->hasSelection() && !doc->session().nodeAt(doc->selectedPath())) {
+            doc->clearSelection();
+        }
+        hierarchyPanel_->refreshTree();
+        inspectorPanel_->refreshInspector(true);
+        viewport_->update();
+        updateWindowAndTabTitles();
+    }
+}
+
+void MainWindow::onRedo() {
+    EditorDocument* doc = activeDocument();
+    if (doc && doc->session().redo()) {
+        doc->pruneNodeLocks();
+        if (doc->hasSelection() && !doc->session().nodeAt(doc->selectedPath())) {
+            doc->clearSelection();
+        }
+        hierarchyPanel_->refreshTree();
+        inspectorPanel_->refreshInspector(true);
+        viewport_->update();
+        updateWindowAndTabTitles();
+    }
+}
+
+void MainWindow::alignSelectedInParent(bool horizontal, double anchorRatio) {
+    EditorDocument* doc = activeDocument();
+    if (!doc || !doc->hasSelection()) return;
+    const auto* node = doc->selectedNode();
+    if (!node || node->isSceneRoot) return;
+    const auto* parent = doc->session().parentOf(doc->selectedPath());
+    if (!parent) return;
+
+    const double parentSpan = horizontal
+                                  ? (parent->size.x > 1.0f ? parent->size.x : 0.0)
+                                  : (parent->size.y > 1.0f ? parent->size.y : 0.0);
+    const float nextX = horizontal ? static_cast<float>(parentSpan * anchorRatio) : node->position.x;
+    const float nextY = horizontal ? node->position.y : static_cast<float>(parentSpan * anchorRatio);
+    if (doc->session().setNodePosition(doc->selectedPath(), nextX, nextY)) {
+        inspectorPanel_->refreshInspector(false);
+        viewport_->update();
+        updateWindowAndTabTitles();
+    }
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    for (size_t i = 0; i < documents_.size(); ++i) {
+        if (documents_[i]->session().isDirty()) {
+            const auto choice = QMessageBox::question(
+                this,
+                QStringLiteral("退出前确认"),
+                QStringLiteral("存在未保存的 CSD 修改，是否在退出前全部保存？"),
+                QMessageBox::SaveAll | QMessageBox::Discard | QMessageBox::Cancel,
+                QMessageBox::SaveAll);
+            if (choice == QMessageBox::Cancel) {
+                event->ignore();
+                return;
+            }
+            if (choice == QMessageBox::SaveAll) {
+                if (!onSaveAll()) {
+                    QMessageBox::critical(
+                        this,
+                        QStringLiteral("保存失败"),
+                        QStringLiteral("部分 CSD 未能写入，已取消退出。详情见「输出与静态检查」。"));
+                    event->ignore();
+                    return;
+                }
+            }
+            break;
+        }
+    }
+    event->accept();
+    saveLayoutToSettings(); // remember the user's customised dock layout for the next session
+}
+
+} // namespace csdstudio::app

@@ -122,6 +122,46 @@ void CsdLinter::checkNodeRecursive(const tinyxml2::XMLElement* node,
     }
 }
 
+int CsdLinter::checkXmlString(const std::string& xmlContent,
+                              std::vector<LintIssue>& issues,
+                              std::string* errorOut) const {
+    tinyxml2::XMLDocument doc;
+    if (doc.Parse(xmlContent.c_str(), xmlContent.size()) != tinyxml2::XML_SUCCESS) {
+        if (errorOut) *errorOut = "Failed to parse XML content";
+        return 1;
+    }
+    const tinyxml2::XMLElement* root = doc.RootElement();
+    if (!root) {
+        if (errorOut) *errorOut = "Missing root XML element";
+        return 1;
+    }
+    const tinyxml2::XMLElement* content = XmlUtils::findSerializableContent(root);
+    if (!content) {
+        if (errorOut) *errorOut = "No serializable <Content> element found";
+        return 1;
+    }
+    const tinyxml2::XMLElement* objData = content->FirstChildElement("ObjectData");
+    if (!objData) {
+        if (errorOut) *errorOut = "Missing <ObjectData> element";
+        return 1;
+    }
+
+    checkNodeRecursive(objData, issues, true);
+
+    const tinyxml2::XMLElement* anim = content->FirstChildElement("Animation");
+    if (anim) {
+        for (const auto* tl = anim->FirstChildElement("Timeline"); tl; tl = tl->NextSiblingElement("Timeline")) {
+            const char* prop = tl->Attribute("Property");
+            std::string propStr = prop ? prop : "";
+            if (!TimelineSerializer::isSupportedProperty(propStr)) {
+                issues.push_back({"<Animation>", "Timeline", "UnsupportedTimelineProperty",
+                                  "Unsupported timeline Property '" + propStr + "'"});
+            }
+        }
+    }
+    return 0;
+}
+
 int CsdLinter::checkFile(const std::string& inputPath, std::vector<LintIssue>& issues) const {
     tinyxml2::XMLDocument doc;
     if (doc.LoadFile(inputPath.c_str()) != tinyxml2::XML_SUCCESS) {

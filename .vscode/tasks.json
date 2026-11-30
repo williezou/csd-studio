@@ -2,9 +2,26 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Build csd2csb",
+            "label": "CMake: Configure (Ninja)",
             "type": "shell",
-            "command": "cmake -S csd2csb -B csd2csb/build && cmake --build csd2csb/build",
+            "command": "cmake",
+            "args": [
+                "-S",
+                ".",
+                "-B",
+                "build",
+                "-G",
+                "Ninja"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build: CSD Studio + csd2csb (all)",
+            "type": "shell",
+            "command": "cmake --build build",
             "options": {
                 "cwd": "${workspaceFolder}"
             },
@@ -15,6 +32,25 @@
                 "kind": "build",
                 "isDefault": true
             }
+        },
+        {
+            "label": "Test: ctest (csdstudio_core)",
+            "type": "shell",
+            "command": "ctest --test-dir build --output-on-failure",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [],
+            "group": "test"
+        },
+        {
+            "label": "Run: CSD Studio",
+            "type": "shell",
+            "command": "./build/CSDStudio",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
         },
         {
             "label": "Run csd2csb Batch Verify (N CSDs)",
@@ -32,7 +68,7 @@
         {
             "label": "Check Current CSD (--check)",
             "type": "shell",
-            "command": "./csd2csb/build/csd2csb",
+            "command": "./build/csd2csb/csd2csb",
             "args": [
                 "--check",
                 "${relativeFile}"
@@ -41,6 +77,40 @@
                 "cwd": "${workspaceFolder}"
             },
             "problemMatcher": []
+        },
+        {
+            "label": "CMake: Configure (Debug)",
+            "type": "shell",
+            "command": "cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build: Debug (build-debug)",
+            "type": "shell",
+            "command": "cmake --build build-debug",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "dependsOn": [
+                "CMake: Configure (Debug)"
+            ],
+            "dependsOrder": "sequence",
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Test: Debug (ctest build-debug)",
+            "type": "shell",
+            "command": "ctest --test-dir build-debug --output-on-failure",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [],
+            "group": "test"
         }
     ]
 }

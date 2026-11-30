@@ -1,0 +1,561 @@
+#include "app/panels/HierarchyPanel.h"
+
+#include <QAction>
+#include <QDropEvent>
+#include <QHeaderView>
+#include <QEvent>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QPainter>
+#include <QPixmap>
+#include <QSet>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <functional>
+
+namespace csdstudio::app {
+
+namespace {
+
+constexpr int kRoleScenePath = Qt::UserRole + 1;
+
+// QTreeWidget subclass that routes native drops back into the document model
+// (instead of letting QTreeWidget move QTreeWidgetItems around out-of-band).
+class HierarchyTree : public QTreeWidget {
+public:
+    enum class DropPos { OnViewport, OnItem, AboveItem, BelowItem };
+
+    explicit HierarchyTree(QWidget* parent = nullptr) : QTreeWidget(parent) {}
+
+    std::function<void(QTreeWidgetItem*, DropPos)> dropHandler;
+
+protected:
+    void dropEvent(QDropEvent* event) override {
+        QTreeWidgetItem* target = itemAt(event->position().toPoint());
+        DropPos position = DropPos::OnViewport;
+        switch (dropIndicatorPosition()) {
+        case QAbstractItemView::OnItem: position = DropPos::OnItem; break;
+        case QAbstractItemView::AboveItem: position = DropPos::AboveItem; break;
+        case QAbstractItemView::BelowItem: position = DropPos::BelowItem; break;
+        default: position = DropPos::OnViewport; break;
+        }
+        event->setDropAction(Qt::IgnoreAction);
+        event->accept();
+        if (dropHandler) dropHandler(target, position);
+    }
+};
+
+struct CtypeEntry {
+    const char* ctype;
+    const char* label;
+};
+
+const CtypeEntry kCreatableTypes[] = {
+    {"SingleNodeObjectData", "[N] Node 空节点"},
+    {"SpriteObjectData", "[S] Sprite 精灵"},
+    {"ImageViewObjectData", "[I] ImageView 图片"},
+    {"ButtonObjectData", "[B] Button 按钮"},
+    {"TextObjectData", "[T] Text 文本"},
+    {"TextBMFontObjectData", "[F] TextBMFont 位图字"},
+    {"TextFieldObjectData", "[E] TextField 输入框"},
+    {"LoadingBarObjectData", "[LB] LoadingBar 进度条"},
+    {"SliderObjectData", "[SL] Slider 滑动条"},
+    {"CheckBoxObjectData", "[CB] CheckBox 复选框"},
+    {"PanelObjectData", "[P] Panel 容器"},
+    {"ScrollViewObjectData", "[SV] ScrollView 滚动层"},
+    {"ListViewObjectData", "[LV] ListView 列表"},
+    {"PageViewObjectData", "[PV] PageView 翻页"},
+    {"ProjectNodeObjectData", "[↗] ProjectNode 嵌套CSD"},
+    {"ParticleObjectData", "[*] Particle 粒子"},
+    {"TextAtlasObjectData", "[TA] TextAtlas 数字图集"},
+};
+
+QVariant encodePath(const std::vector<int>& p) {
+    QList<QVariant> list;
+    list.reserve(static_cast<qsizetype>(p.size()));
+    for (int v : p) list.append(v);
+    return list;
+}
+
+std::vector<int> decodePath(const QVariant& var) {
+    const QList<QVariant> list = var.toList();
+    std::vector<int> out;
+    out.reserve(static_cast<size_t>(list.size()));
+    for (const QVariant& v : list) out.push_back(v.toInt());
+    return out;
+}
+
+struct BadgeSpec {
+    QString letter;
+    QColor bg;
+};
+
+BadgeSpec badgeForType(const std::string& ctype) {
+    if (ctype == "SpriteObjectData") return {QStringLiteral("S"), QColor(58, 134, 255)};
+    if (ctype == "ImageViewObjectData") return {QStringLiteral("I"), QColor(72, 149, 239)};
+    if (ctype == "ButtonObjectData") return {QStringLiteral("B"), QColor(247, 127, 0)};
+    if (ctype == "TextObjectData") return {QStringLiteral("T"), QColor(67, 170, 139)};
+    if (ctype == "TextBMFontObjectData") return {QStringLiteral("F"), QColor(42, 157, 143)};
+    if (ctype == "TextFieldObjectData") return {QStringLiteral("E"), QColor(82, 183, 136)};
+    if (ctype == "PanelObjectData") return {QStringLiteral("P"), QColor(155, 93, 229)};
+    if (ctype == "ScrollViewObjectData") return {QStringLiteral("SV"), QColor(131, 56, 236)};
+    if (ctype == "ListViewObjectData") return {QStringLiteral("LV"), QColor(114, 9, 183)};
+    if (ctype == "PageViewObjectData") return {QStringLiteral("PV"), QColor(140, 70, 210)};
+    if (ctype == "LoadingBarObjectData") return {QStringLiteral("LB"), QColor(230, 57, 70)};
+    if (ctype == "SliderObjectData") return {QStringLiteral("SL"), QColor(229, 107, 111)};
+    if (ctype == "CheckBoxObjectData") return {QStringLiteral("CB"), QColor(214, 140, 69)};
+    if (ctype == "ProjectNodeObjectData") return {QStringLiteral("↗"), QColor(0, 180, 216)};
+    if (ctype == "ParticleObjectData") return {QStringLiteral("*"), QColor(255, 190, 11)};
+    if (ctype == "GameNodeObjectData" || ctype == "GameLayerObjectData") {
+        return {QStringLiteral("R"), QColor(90, 125, 165)};
+    }
+    return {QStringLiteral("N"), QColor(108, 117, 125)};
+}
+
+} // namespace
+
+HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setSpacing(4);
+
+    searchEdit_ = new QLineEdit(this);
+    searchEdit_->setPlaceholderText(QStringLiteral("搜索节点名称 / Tag / 控件类型..."));
+    searchEdit_->setClearButtonEnabled(true);
+    layout->addWidget(searchEdit_);
+
+    auto* tree = new HierarchyTree(this);
+    tree_ = tree;
+    tree_->setColumnCount(3);
+    tree_->setHeaderHidden(true);
+    tree_->setUniformRowHeights(true);
+    tree_->setIndentation(15);
+    tree_->setIconSize(QSize(16, 16));
+    tree_->setAlternatingRowColors(false);
+    tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+    tree_->setContextMenuPolicy(Qt::CustomContextMenu);
+    tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    tree_->setDragEnabled(true);
+    tree_->setAcceptDrops(true);
+    tree_->setDropIndicatorShown(true);
+    tree_->setDragDropMode(QAbstractItemView::InternalMove);
+    tree_->setDefaultDropAction(Qt::MoveAction);
+    tree_->header()->setStretchLastSection(false);
+    tree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    tree_->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    tree_->header()->setSectionResizeMode(2, QHeaderView::Fixed);
+    tree_->header()->resizeSection(1, 26);
+    tree_->header()->resizeSection(2, 26);
+    layout->addWidget(tree_, 1);
+
+    connect(searchEdit_, &QLineEdit::textChanged, this, &HierarchyPanel::applyFilter);
+
+    tree_->installEventFilter(this);
+
+    tree->dropHandler = [this](QTreeWidgetItem* target, HierarchyTree::DropPos position) {
+        if (!doc_ || !tree_->currentItem()) return;
+        const auto sourcePath = decodePath(tree_->currentItem()->data(0, kRoleScenePath));
+        if (sourcePath.empty()) return; // scene root cannot be dragged
+
+        std::vector<int> newParent;
+        int insertIndex = -1;
+        if (position == HierarchyTree::DropPos::OnItem && target) {
+            newParent = decodePath(target->data(0, kRoleScenePath));
+        } else if ((position == HierarchyTree::DropPos::AboveItem ||
+                    position == HierarchyTree::DropPos::BelowItem) &&
+                   target) {
+            const auto targetPath = decodePath(target->data(0, kRoleScenePath));
+            if (!targetPath.empty()) {
+                newParent.assign(targetPath.begin(), targetPath.end() - 1);
+                insertIndex = targetPath.back() +
+                              (position == HierarchyTree::DropPos::BelowItem ? 1 : 0);
+            }
+        }
+        emit moveNodeRequested(sourcePath, newParent, insertIndex);
+        refreshTree();
+    };
+
+    connect(tree_, &QTreeWidget::customContextMenuRequested, this, &HierarchyPanel::showContextMenu);
+
+    connect(tree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int column) {
+        if (updatingUi_ || !doc_ || !item || column != 0) return;
+        const auto path = decodePath(item->data(0, kRoleScenePath));
+        const QString newName = item->text(0).trimmed();
+        if (newName.isEmpty()) {
+            refreshTree();
+            return;
+        }
+        // Defer the model refresh so QTreeWidget finishes its internal edit commit first.
+        QTimer::singleShot(0, this, [this, path, newName]() {
+            emit renameNodeRequested(path, newName);
+        });
+    });
+
+    connect(tree_, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem* current, QTreeWidgetItem* /*previous*/) {
+                if (updatingUi_ || !doc_ || !current) return;
+                const auto path = decodePath(current->data(0, kRoleScenePath));
+                doc_->setSelection(path);
+                emit nodeSelected(path);
+            });
+
+    connect(tree_, &QTreeWidget::itemClicked, this,
+            [this](QTreeWidgetItem* item, int column) {
+                if (updatingUi_ || !doc_ || !item) return;
+                const auto path = decodePath(item->data(0, kRoleScenePath));
+                const auto* node = doc_->session().nodeAt(path);
+                if (!node) return;
+
+                if (column == 1 && !node->isSceneRoot) {
+                    const bool nextVis = !node->visibleForFrame;
+                    if (doc_->session().setNodeAttr(path,
+                                                    "VisibleForFrame",
+                                                    csdstudio::core::CsdEditorSession::formatBool(nextVis),
+                                                    "Toggle Visibility")) {
+                        updatingUi_ = true;
+                        item->setIcon(1, makeEyeIcon(nextVis));
+                        item->setForeground(0, nextVis ? QColor(218, 222, 230) : QColor(120, 125, 135));
+                        updatingUi_ = false;
+                        emit visibilityToggled();
+                    }
+                } else if (column == 2 && !node->isSceneRoot) {
+                    const bool nextLock = !doc_->isNodeLocked(path);
+                    doc_->setNodeLocked(path, nextLock);
+                    updatingUi_ = true;
+                    item->setIcon(2, makeLockIcon(nextLock));
+                    updatingUi_ = false;
+                    emit lockToggled();
+                }
+            });
+}
+
+std::vector<int> HierarchyPanel::currentScenePath() const {
+    QTreeWidgetItem* item = tree_->currentItem();
+    if (!item) return {};
+    return decodePath(item->data(0, kRoleScenePath));
+}
+
+void HierarchyPanel::beginInlineRename() {
+    QTreeWidgetItem* item = tree_->currentItem();
+    if (!doc_ || !item) return;
+    const auto path = decodePath(item->data(0, kRoleScenePath));
+    const auto* node = doc_->session().nodeAt(path);
+    if (!node || node->isSceneRoot) return;
+    item->setFlags(item->flags() | Qt::ItemIsEditable);
+    tree_->editItem(item, 0);
+}
+
+void HierarchyPanel::showContextMenuAtSelectionForSmoke() {
+    QTreeWidgetItem* item = tree_->currentItem();
+    if (!item) return;
+    const QRect rect = tree_->visualItemRect(item);
+    showContextMenu(rect.center());
+}
+
+void HierarchyPanel::showContextMenu(const QPoint& viewportPos) {
+    if (!doc_) return;
+    QTreeWidgetItem* item = tree_->itemAt(viewportPos);
+    if (item) {
+        tree_->setCurrentItem(item);
+    }
+    const std::vector<int> path = item ? decodePath(item->data(0, kRoleScenePath)) : std::vector<int>{};
+    const auto* node = doc_->session().nodeAt(path);
+    const bool isRoot = (node && node->isSceneRoot) || (!node && path.empty());
+
+    // Non-blocking popup instead of QMenu::exec(): on macOS exec() runs a nested
+    // event loop inside a Qt popup, which interacts badly with the native system
+    // menu bar (AppKit owns menu tracking there) and can leave the application
+    // menu open and undismissable - especially when the process is paused (debugger)
+    // while a menu is up. A plain popup keeps the interaction entirely native.
+    auto* menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+
+    QMenu* createMenu = menu->addMenu(QStringLiteral("新建子节点"));
+    for (const auto& entry : kCreatableTypes) {
+        QAction* action = createMenu->addAction(QString::fromUtf8(entry.label));
+        const QString ctype = QString::fromUtf8(entry.ctype);
+        connect(action, &QAction::triggered, this, [this, path, ctype]() {
+            emit createNodeRequested(path, ctype);
+        });
+    }
+
+    if (!isRoot) {
+        menu->addSeparator();
+        connect(menu->addAction(QStringLiteral("重命名 (F2)")), &QAction::triggered,
+                this, &HierarchyPanel::beginInlineRename);
+        connect(menu->addAction(QStringLiteral("复制节点 (⌘D)")), &QAction::triggered,
+                this, [this, path]() { emit duplicateNodeRequested(path); });
+        connect(menu->addAction(QStringLiteral("删除节点 (Delete)")), &QAction::triggered,
+                this, [this, path]() { emit deleteNodeRequested(path); });
+    }
+
+    menu->popup(tree_->viewport()->mapToGlobal(viewportPos));
+}
+
+bool HierarchyPanel::handleEditShortcut(QKeyEvent* event) {
+    const auto path = currentScenePath();
+    const auto* node = doc_ ? doc_->session().nodeAt(path) : nullptr;
+    const bool editable = node && !node->isSceneRoot;
+
+    if (event->key() == Qt::Key_F2 && editable) {
+        beginInlineRename();
+        return true;
+    }
+    if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) && editable) {
+        emit deleteNodeRequested(path);
+        return true;
+    }
+    if (event->key() == Qt::Key_D && (event->modifiers() & Qt::ControlModifier) && editable) {
+        emit duplicateNodeRequested(path);
+        return true;
+    }
+    return false;
+}
+
+void HierarchyPanel::keyPressEvent(QKeyEvent* event) {
+    if (handleEditShortcut(event)) {
+        event->accept();
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+bool HierarchyPanel::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == tree_ && event->type() == QEvent::KeyPress) {
+        auto* keyEvent = static_cast<QKeyEvent*>(event);
+        // Never hijack keys while an inline rename editor is active.
+        const bool inlineEditing = tree_->viewport()->findChild<QLineEdit*>() != nullptr;
+        if (!inlineEditing && handleEditShortcut(keyEvent)) {
+            keyEvent->accept();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+QIcon HierarchyPanel::makeEyeIcon(bool visible) {
+    static QIcon openIcon;
+    static QIcon closedIcon;
+    QIcon& target = visible ? openIcon : closedIcon;
+    if (!target.isNull()) return target;
+
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (visible) {
+        p.setPen(QPen(QColor(165, 175, 190), 1.4));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(8.0, 8.0), 5.5, 3.5);
+        p.setBrush(QColor(195, 205, 220));
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(8.0, 8.0), 2.0, 2.0);
+    } else {
+        p.setPen(QPen(QColor(95, 100, 110), 1.4));
+        p.drawLine(QPointF(3.5, 8.0), QPointF(12.5, 8.0));
+        p.drawLine(QPointF(4.5, 11.5), QPointF(11.5, 4.5));
+    }
+    p.end();
+    target = QIcon(pm);
+    return target;
+}
+
+QIcon HierarchyPanel::makeLockIcon(bool locked) {
+    static QIcon lockedIcon;
+    static QIcon unlockedIcon;
+    QIcon& target = locked ? lockedIcon : unlockedIcon;
+    if (!target.isNull()) return target;
+
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (locked) {
+        p.setPen(QPen(QColor(235, 180, 70), 1.4));
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(5.0, 3.0, 6.0, 6.0), 0, 180 * 16);
+        p.setBrush(QColor(235, 180, 70));
+        p.drawRoundedRect(QRectF(4.0, 7.5, 8.0, 5.5), 1.2, 1.2);
+    } else {
+        p.setPen(QPen(QColor(80, 85, 95), 1.2));
+        p.drawEllipse(QPointF(8.0, 8.0), 1.3, 1.3);
+    }
+    p.end();
+    target = QIcon(pm);
+    return target;
+}
+
+QIcon HierarchyPanel::makeTypeBadgeIcon(const std::string& ctype) {
+    static QHash<QString, QIcon> cache;
+    const QString key = QString::fromStdString(ctype);
+    auto it = cache.find(key);
+    if (it != cache.end()) return it.value();
+
+    const BadgeSpec spec = badgeForType(ctype);
+    QPixmap pm(32, 32);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setBrush(spec.bg);
+    p.setPen(Qt::NoPen);
+    p.drawRoundedRect(QRectF(1, 2, 14, 12), 3.0, 3.0);
+
+    p.setPen(Qt::white);
+    QFont f(QStringLiteral("Menlo"));
+    f.setBold(true);
+    f.setPixelSize(spec.letter.size() > 1 ? 7 : 9);
+    p.setFont(f);
+    p.drawText(QRectF(1, 2, 14, 12), Qt::AlignCenter, spec.letter);
+    p.end();
+
+    QIcon icon(pm);
+    cache.insert(key, icon);
+    return icon;
+}
+
+void HierarchyPanel::setDocument(EditorDocument* doc) {
+    if (doc != doc_) hasBuiltTree_ = false;
+    doc_ = doc;
+    refreshTree();
+}
+
+namespace {
+
+void collectExpandedPaths(QTreeWidgetItem* item, QSet<QString>& out) {
+    if (!item) return;
+    if (item->isExpanded()) out.insert(item->data(0, kRoleScenePath).toString());
+    for (int i = 0; i < item->childCount(); ++i) collectExpandedPaths(item->child(i), out);
+}
+
+void restoreExpandedPaths(QTreeWidgetItem* item, const QSet<QString>& paths) {
+    if (!item) return;
+    if (paths.contains(item->data(0, kRoleScenePath).toString())) item->setExpanded(true);
+    for (int i = 0; i < item->childCount(); ++i) restoreExpandedPaths(item->child(i), paths);
+}
+
+} // namespace
+
+void HierarchyPanel::refreshTree() {
+    updatingUi_ = true;
+    // Property edits refresh the tree constantly; remember which branches the user opened
+    // instead of collapsing everything back to depth 2 on every refresh.
+    QSet<QString> expanded;
+    if (hasBuiltTree_) {
+        for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+            collectExpandedPaths(tree_->topLevelItem(i), expanded);
+        }
+    }
+    tree_->clear();
+    if (doc_ && doc_->session().sceneRoot()) {
+        populateItemRecursive(nullptr, *doc_->session().sceneRoot());
+        if (hasBuiltTree_) {
+            for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+                restoreExpandedPaths(tree_->topLevelItem(i), expanded);
+            }
+        } else {
+            tree_->expandToDepth(2);
+        }
+        hasBuiltTree_ = true;
+        if (!searchEdit_->text().isEmpty()) {
+            applyFilter(searchEdit_->text());
+        }
+        syncSelectionFromDocument();
+    }
+    updatingUi_ = false;
+}
+
+void HierarchyPanel::populateItemRecursive(QTreeWidgetItem* parentItem,
+                                           const csdstudio::core::SceneNode& node) {
+    auto* item = parentItem ? new QTreeWidgetItem(parentItem) : new QTreeWidgetItem(tree_);
+    const QString displayName = node.name.empty()
+                                    ? QString::fromStdString("<" + node.shortTypeName() + ">")
+                                    : QString::fromStdString(node.name);
+    item->setText(0, displayName);
+    item->setIcon(0, makeTypeBadgeIcon(node.ctype));
+    item->setData(0, kRoleScenePath, encodePath(node.scenePath));
+    item->setToolTip(0, QStringLiteral("%1  [%2]  Tag: %3")
+                            .arg(displayName,
+                                 QString::fromStdString(node.shortTypeName()),
+                                 QString::number(node.tag)));
+
+    if (!node.isSceneRoot) {
+        item->setFlags(item->flags() | Qt::ItemIsEditable);
+        item->setIcon(1, makeEyeIcon(node.visibleForFrame));
+        item->setToolTip(1, QStringLiteral("显隐开关 (VisibleForFrame)"));
+
+        const bool locked = doc_ && doc_->isNodeLocked(node.scenePath);
+        item->setIcon(2, makeLockIcon(locked));
+        item->setToolTip(2, QStringLiteral("锁定画布拾取与拖拽"));
+
+        if (!node.visibleForFrame) {
+            item->setForeground(0, QColor(120, 125, 135));
+        }
+    }
+
+    for (const auto& child : node.children) {
+        populateItemRecursive(item, *child);
+    }
+}
+
+void HierarchyPanel::syncSelectionFromDocument() {
+    const bool prev = updatingUi_;
+    updatingUi_ = true;
+    if (!doc_ || !doc_->hasSelection()) {
+        tree_->clearSelection();
+        tree_->setCurrentItem(nullptr);
+        updatingUi_ = prev;
+        return;
+    }
+
+    const auto& target = doc_->selectedPath();
+    QTreeWidgetItem* cur = tree_->topLevelItem(0);
+    for (int idx : target) {
+        if (!cur || idx < 0 || idx >= cur->childCount()) {
+            cur = nullptr;
+            break;
+        }
+        cur->setExpanded(true);
+        cur = cur->child(idx);
+    }
+    if (cur) {
+        tree_->setCurrentItem(cur);
+        tree_->scrollToItem(cur, QAbstractItemView::PositionAtCenter);
+    }
+    updatingUi_ = prev;
+}
+
+void HierarchyPanel::applyFilter(const QString& keyword) {
+    const QString kw = keyword.trimmed();
+    for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
+        filterItemRecursive(tree_->topLevelItem(i), kw);
+    }
+}
+
+bool HierarchyPanel::filterItemRecursive(QTreeWidgetItem* item, const QString& kw) {
+    if (kw.isEmpty()) {
+        item->setHidden(false);
+        for (int i = 0; i < item->childCount(); ++i) {
+            filterItemRecursive(item->child(i), kw);
+        }
+        return true;
+    }
+
+    bool childMatched = false;
+    for (int i = 0; i < item->childCount(); ++i) {
+        if (filterItemRecursive(item->child(i), kw)) {
+            childMatched = true;
+        }
+    }
+    const bool selfMatched = item->text(0).contains(kw, Qt::CaseInsensitive) ||
+                             item->toolTip(0).contains(kw, Qt::CaseInsensitive);
+    const bool visible = selfMatched || childMatched;
+    item->setHidden(!visible);
+    if (childMatched) item->setExpanded(true);
+    return visible;
+}
+
+} // namespace csdstudio::app

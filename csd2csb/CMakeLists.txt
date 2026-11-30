@@ -1,7 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(csd2csb LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 11)
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+    set(CMAKE_CXX_STANDARD 17)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -16,8 +18,7 @@ if(NOT EXISTS "${COCOS2DX_ROOT}/cocos/editor-support/cocostudio/CSParseBinary_ge
     message(FATAL_ERROR "Cannot find cocos2d-x headers at ${COCOS2DX_ROOT}. Pass -DENGINE_ROOT=<path/to/engine>.")
 endif()
 
-add_executable(csd2csb
-    src/main.cpp
+add_library(csd2csb_lib STATIC
     src/XmlUtils.cpp
     src/SerializeContext.cpp
     src/TimelineSerializer.cpp
@@ -31,13 +32,26 @@ add_executable(csd2csb
     "${COCOS2DX_ROOT}/external/tinyxml2/tinyxml2.cpp"
 )
 
-target_include_directories(csd2csb PRIVATE
+target_include_directories(csd2csb_lib PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${COCOS2DX_ROOT}/cocos"
     "${COCOS2DX_ROOT}/cocos/editor-support/cocostudio"
     "${COCOS2DX_ROOT}/external"
     "${COCOS2DX_ROOT}/external/tinyxml2"
 )
+
+target_compile_options(csd2csb_lib PRIVATE
+    -Wall
+    -Wextra
+    -Wstrict-aliasing
+    -Wno-unused-parameter
+)
+
+add_executable(csd2csb
+    src/main.cpp
+)
+
+target_link_libraries(csd2csb PRIVATE csd2csb_lib)
 
 target_compile_options(csd2csb PRIVATE
     -Wall

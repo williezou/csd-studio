@@ -1,0 +1,364 @@
+#include <cassert>
+#include <filesystem>
+#include <iostream>
+#include <string>
+
+#include "core/scene/SceneModel.h"
+#include "core/workspace/WorkspacePaths.h"
+#include "core/xml/AttributeCodec.h"
+#include "core/xml/XmlDocument.h"
+
+using namespace csdstudio::core;
+
+namespace {
+
+const char* kFixtureCsd = R"(<GameFile>
+  <PropertyGroup Name="demo" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <Animation Duration="0" Speed="1.0000" />
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="label" ActionTag="-118872834" Tag="2" IconVisible="False" FontSize="30" LabelText="Text Label&#xA;" HorizontalAlignmentType="HT_Center" ctype="TextObjectData">
+            <Size X="800.0000" Y="140.0000" />
+            <AnchorPoint ScaleX="0.5000" ScaleY="0.5000" />
+            <Position X="100.0000" Y="200.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+void testCodec() {
+    assert(AttributeCodec::encode("a & b") == "a &amp; b");
+    assert(AttributeCodec::encode("1 < 2 > 0") == "1 &lt; 2 &gt; 0");
+    assert(AttributeCodec::encode("say \"hi\"") == "say &quot;hi&quot;");
+    assert(AttributeCodec::encode("it's ok") == "it's ok");
+    assert(AttributeCodec::encode("line1\nline2") == "line1&#xA;line2");
+
+    assert(AttributeCodec::decode("line1&#xA;line2") == "line1\nline2");
+    assert(AttributeCodec::decode("a &amp; b &quot;c&quot;") == "a & b \"c\"");
+}
+
+void testPureSceneHierarchyAndInPlaceEdit() {
+    CsdEditorSession session;
+    std::string err;
+    bool ok = session.loadFromString(kFixtureCsd, "", &err);
+    assert(ok && err.empty());
+
+    // Pure scene tree should ONLY contain root "Node" + 1 child "label" (total 2 SceneNodes, NOT <Size>/<Position>!)
+    assert(session.sceneNodeCount() == 2);
+    const SceneNode* root = session.sceneRoot();
+    assert(root != nullptr);
+    assert(root->name == "Node");
+    assert(root->children.size() == 1);
+
+    const SceneNode* label = root->children[0].get();
+    assert(label->name == "label");
+    assert(label->fontSize == 30);
+    assert(label->labelText == "Text Label\n");
+    assert(label->position.x == 100.0f && label->position.y == 200.0f);
+    assert(label->size.x == 800.0f && label->size.y == 140.0f);
+    assert(!session.isDirty());
+
+    // Modify attribute on node -> byte-exact replacement
+    assert(session.setNodeAttr({0}, "FontSize", "36"));
+    assert(session.isDirty());
+    assert(session.nodeAt({0})->fontSize == 36);
+    assert(session.xmlDocument().source().find("FontSize=\"36\"") != std::string::npos);
+
+    // Undo restores exact original bytes (including &#xA; without double-encoding)
+    assert(session.undo());
+    assert(!session.isDirty());
+    assert(session.xmlDocument().source() == kFixtureCsd);
+
+    // Redo re-applies
+    assert(session.redo());
+    assert(session.nodeAt({0})->fontSize == 36);
+    assert(session.undo());
+    assert(session.xmlDocument().source() == kFixtureCsd);
+}
+
+void testDragMoveCoalescingAndChildTagInsert() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+
+    // Simulate 3 continuous mouse-move drag ticks with same mergeKey
+    assert(session.setNodePosition({0}, 110.0f, 210.0f, "canvas-drag"));
+    assert(session.setNodePosition({0}, 125.0f, 230.0f, "canvas-drag"));
+    assert(session.setNodePosition({0}, 150.0f, 260.0f, "canvas-drag"));
+    session.sealMergeGroup();
+
+    assert(session.nodeAt({0})->position.x == 150.0f);
+    assert(session.nodeAt({0})->position.y == 260.0f);
+
+    // Single undo reverts all 3 drag ticks back to exact original XML!
+    assert(session.undo());
+    assert(session.xmlDocument().source() == kFixtureCsd);
+    assert(!session.canUndo());
+
+    // Test inserting a missing child property tag (e.g. <CColor>) onto label and undoing byte-for-byte
+    assert(session.setNodeColor({0}, "CColor", {128, 64, 32, 255}));
+    assert(session.nodeAt({0})->color.r == 128);
+    assert(session.nodeAt({0})->color.g == 64);
+    assert(session.nodeAt({0})->color.b == 32);
+    assert(session.undo());
+    assert(session.xmlDocument().source() == kFixtureCsd);
+}
+
+void testStructuralNodeEditing() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+    const std::string originalBytes = session.xmlDocument().source();
+    const size_t baseCount = session.sceneNodeCount(); // root + label
+
+    // ---- Add a sprite under the scene root ----
+    std::vector<int> spritePath;
+    CsdEditorSession::AddNodeOptions spriteOpts;
+    assert(session.addNode({}, "SpriteObjectData", spriteOpts, &spritePath));
+    assert(spritePath == std::vector<int>({1}));
+    assert(session.sceneNodeCount() == baseCount + 1);
+    const SceneNode* sprite = session.nodeAt(spritePath);
+    assert(sprite != nullptr);
+    assert(sprite->name == "Sprite");
+    assert(sprite->ctype == "SpriteObjectData");
+    assert(sprite->size.x == 100.0f && sprite->size.y == 100.0f);
+    assert(sprite->position.x == 667.0f && sprite->position.y == 375.0f);
+    assert(session.nodeAt({})->children.size() == 2);
+    // Source stays well nested and parseable
+    assert(session.xmlDocument().source().find("Name=\"Sprite\"") != std::string::npos);
+
+    // Undo must restore the EXACT original bytes, redo re-applies
+    assert(session.undo());
+    assert(session.xmlDocument().source() == originalBytes);
+    assert(session.sceneNodeCount() == baseCount);
+    assert(session.redo());
+    assert(session.sceneNodeCount() == baseCount + 1);
+
+    // ---- Add a named panel under root, then a button inside it ----
+    std::vector<int> panelPath;
+    CsdEditorSession::AddNodeOptions panelOpts;
+    panelOpts.name = "MyPanel";
+    assert(session.addNode({}, "PanelObjectData", panelOpts, &panelPath));
+    assert(session.findByName("MyPanel") != nullptr);
+    assert(session.nodeAt(panelPath)->size.x == 300.0f);
+
+    std::vector<int> buttonPath;
+    CsdEditorSession::AddNodeOptions buttonOpts;
+    assert(session.addNode(panelPath, "ButtonObjectData", buttonOpts, &buttonPath));
+    assert(session.nodeAt(panelPath)->children.size() == 1);
+    const SceneNode* button = session.nodeAt(buttonPath);
+    assert(button != nullptr);
+    assert(button->name == "Button");
+    // Centered inside the panel (300x200)
+    assert(button->position.x == 150.0f && button->position.y == 100.0f);
+    // LayoutComponent margins synchronized for a sized parent
+    assert(button->leftMargin == 50.0f);
+    assert(button->rightMargin == 50.0f);
+    assert(button->bottomMargin == 75.0f);
+    assert(button->topMargin == 75.0f);
+
+    // ---- Duplicate a whole subtree: every descendant needs fresh Tag / ActionTag too ----
+    const int originalPanelTag = session.nodeAt(panelPath)->tag;
+    const int originalButtonTag = button->tag;
+    const long originalButtonActionTag = button->actionTag;
+    std::vector<int> duplicatedPanelPath;
+    assert(session.duplicateNode(panelPath, &duplicatedPanelPath));
+    assert(duplicatedPanelPath == std::vector<int>({3}));
+    const SceneNode* duplicatedPanel = session.nodeAt(duplicatedPanelPath);
+    assert(duplicatedPanel != nullptr);
+    assert(duplicatedPanel->children.size() == 1);
+    const SceneNode* duplicatedButton = duplicatedPanel->children.front().get();
+    assert(duplicatedButton->ctype == "ButtonObjectData");
+    assert(duplicatedButton->tag != originalButtonTag);
+    assert(duplicatedButton->actionTag != originalButtonActionTag);
+    assert(duplicatedPanel->tag != originalPanelTag);
+    assert(session.undo());
+    assert(session.nodeAt({})->children.size() == 3);
+
+    // ---- Rename ----
+    assert(session.renameNode(buttonPath, "BtnOK"));
+    assert(session.nodeAt(buttonPath)->name == "BtnOK");
+    assert(!session.renameNode({}, "RootRename"));
+    assert(!session.renameNode(buttonPath, ""));
+
+    // ---- Duplicate the label, inserted right after the original ----
+    std::vector<int> duplicatePath;
+    assert(session.duplicateNode({0}, &duplicatePath));
+    assert(duplicatePath == std::vector<int>({1}));
+    const SceneNode* duplicate = session.nodeAt(duplicatePath);
+    assert(duplicate != nullptr);
+    assert(duplicate->ctype == "TextObjectData");
+    assert(duplicate->name != "label");
+    assert(duplicate->labelText == "Text Label\n");
+    assert(duplicate->size.x == 800.0f && duplicate->size.y == 140.0f);
+    assert(duplicate->position.x == 100.0f && duplicate->position.y == 200.0f);
+    // The duplicate got fresh Tag / ActionTag values
+    assert(duplicate->tag != session.nodeAt({0})->tag);
+
+    // ---- Delete (root deletion refused) ----
+    assert(!session.removeNode({}));
+    assert(session.removeNode({0}));
+    assert(session.findByName("label") == nullptr);
+    assert(session.undo());
+    assert(session.findByName("label") != nullptr);
+
+    // ---- Save & reload keeps structural edits ----
+    const auto tmpFile = std::filesystem::temp_directory_path() / "csdstudio_structural_test.csd";
+    assert(session.saveToFile(tmpFile.string()));
+    CsdEditorSession reloaded;
+    assert(reloaded.loadFromFile(tmpFile.string()));
+    assert(reloaded.findByName("MyPanel") != nullptr);
+    assert(reloaded.findByName("BtnOK") != nullptr);
+    assert(reloaded.findByName("Sprite") != nullptr);
+    std::filesystem::remove(tmpFile);
+}
+
+void testDropStyleNodeCreation() {
+    // Widgets dropped on the canvas are created with an explicit parent-local position.
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+
+    assert(CsdEditorSession::defaultSizeForCtype("ButtonObjectData").x == 200.0f);
+    assert(CsdEditorSession::defaultSizeForCtype("ButtonObjectData").y == 50.0f);
+    assert(CsdEditorSession::defaultSizeForCtype("PanelObjectData").x == 300.0f);
+    assert(CsdEditorSession::defaultSizeForCtype("SingleNodeObjectData").x == 0.0f);
+    assert(CsdEditorSession::defaultSizeForCtype("UnknownType").x == 100.0f);
+
+    // Drop a sprite at an explicit position under the scene root.
+    std::vector<int> spritePath;
+    CsdEditorSession::AddNodeOptions opts;
+    opts.hasPosition = true;
+    opts.position = {123.0f, 456.0f};
+    assert(session.addNode({}, "SpriteObjectData", opts, &spritePath));
+    const SceneNode* sprite = session.nodeAt(spritePath);
+    assert(sprite != nullptr);
+    assert(sprite->position.x == 123.0f && sprite->position.y == 456.0f);
+    assert(sprite->size.x == 100.0f && sprite->size.y == 100.0f);
+
+    // Drop a button inside a container: the position stays relative to that parent.
+    std::vector<int> panelPath;
+    CsdEditorSession::AddNodeOptions panelOpts;
+    panelOpts.name = "DropPanel";
+    assert(session.addNode({}, "PanelObjectData", panelOpts, &panelPath));
+
+    std::vector<int> buttonPath;
+    CsdEditorSession::AddNodeOptions buttonOpts;
+    buttonOpts.hasPosition = true;
+    buttonOpts.position = {25.0f, 40.0f};
+    assert(session.addNode(panelPath, "ButtonObjectData", buttonOpts, &buttonPath));
+    const SceneNode* button = session.nodeAt(buttonPath);
+    assert(button != nullptr);
+    assert(button->position.x == 25.0f && button->position.y == 40.0f);
+    // LayoutComponent margins follow the drop point inside the 300x200 panel.
+    assert(button->leftMargin == 25.0f - 100.0f);          // -75
+    assert(button->rightMargin == 300.0f - 25.0f - 100.0f); // 175
+    assert(button->bottomMargin == 40.0f - 25.0f);          // 15
+    assert(button->topMargin == 200.0f - 40.0f - 25.0f);    // 135
+
+    // One undo removes the dropped button; redo puts it back.
+    assert(session.undo());
+    assert(session.nodeAt(panelPath)->children.empty());
+    assert(session.redo());
+    assert(session.nodeAt(buttonPath) != nullptr);
+}
+
+void testMoveNodeAndReparent() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+
+    std::vector<int> boxPath;
+    CsdEditorSession::AddNodeOptions boxOpts;
+    boxOpts.name = "Box";
+    assert(session.addNode({}, "PanelObjectData", boxOpts, &boxPath)); // {1}
+    std::vector<int> spritePath;
+    CsdEditorSession::AddNodeOptions spriteOpts;
+    spriteOpts.name = "Ball";
+    assert(session.addNode({}, "SpriteObjectData", spriteOpts, &spritePath)); // {2}
+
+    const std::string beforeMove = session.xmlDocument().source();
+
+    // Reparent the sprite into the panel
+    std::vector<int> movedPath;
+    assert(session.moveNode(spritePath, boxPath, -1, &movedPath));
+    assert(movedPath == std::vector<int>({1, 0}));
+    assert(session.nodeAt({1})->children.size() == 1);
+    assert(session.nodeAt({1, 0})->name == "Ball");
+    assert(session.nodeAt({})->children.size() == 2); // label + Box
+
+    // One undo restores the exact pre-move bytes
+    assert(session.undo());
+    assert(session.xmlDocument().source() == beforeMove);
+    assert(session.nodeAt({})->children.size() == 3);
+    assert(session.redo());
+    assert(session.nodeAt({1, 0})->name == "Ball");
+
+    // Reorder: move the label to the end of the root
+    const std::string beforeReorder = session.xmlDocument().source();
+    assert(session.moveNode({0}, {}, -1));
+    assert(session.nodeAt({})->children.back()->name == "label");
+    assert(session.undo());
+    assert(session.xmlDocument().source() == beforeReorder);
+
+    // Illegal moves must be rejected
+    assert(!session.moveNode({1}, {1, 0})); // into own descendant
+    assert(!session.moveNode({}, {0}));     // root cannot move
+}
+
+void testRealRepositoryCsdRoundtrip() {
+    auto root = WorkspacePaths::detectProjectRoot(std::filesystem::current_path());
+    WorkspacePaths paths(root);
+    auto sampleCsd = paths.csdRoot() / "tableGame" / "statusBar.csd";
+    if (!std::filesystem::exists(sampleCsd)) {
+        return;
+    }
+    CsdEditorSession session;
+    std::string err;
+    assert(session.loadFromFile(sampleCsd.string(), &err));
+    const std::string originalBytes = session.xmlDocument().source();
+
+    // statusBar.csd has: Node -> BarNode -> (Bar -> 4 widgets, RankText) = 8 pure scene nodes!
+    assert(session.sceneNodeCount() == 8);
+
+    const SceneNode* rankText = session.findByName("RankText");
+    assert(rankText != nullptr);
+    assert(rankText->labelText == "THREE OF A KIND");
+
+    assert(session.setNodeAttr(rankText->scenePath, "LabelText", "ROYAL FLUSH\nWIN!"));
+    assert(session.xmlDocument().source() != originalBytes);
+    assert(session.undo());
+    assert(session.xmlDocument().source() == originalBytes);
+
+    // Sweep ALL .csd files in studioWorkspace/cocosstudio (read-only) to guarantee 100% parser compatibility
+    size_t totalFiles = 0;
+    size_t totalSceneNodes = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(paths.csdRoot())) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".csd") continue;
+        ++totalFiles;
+        CsdEditorSession s;
+        std::string loadErr;
+        if (!s.loadFromFile(entry.path().string(), &loadErr)) {
+            std::cerr << "[FAIL] " << entry.path() << ": " << loadErr << "\n";
+            assert(false);
+        }
+        totalSceneNodes += s.sceneNodeCount();
+    }
+    std::cout << "[test_csdstudio_core] Verified " << totalFiles << " CSD files ("
+              << totalSceneNodes << " pure scene nodes) with 0 errors.\n";
+}
+
+} // namespace
+
+int main() {
+    testCodec();
+    testPureSceneHierarchyAndInPlaceEdit();
+    testDragMoveCoalescingAndChildTagInsert();
+    testStructuralNodeEditing();
+    testDropStyleNodeCreation();
+    testMoveNodeAndReparent();
+    testRealRepositoryCsdRoundtrip();
+    std::cout << "[test_csdstudio_core] All tests passed!\n";
+    return 0;
+}

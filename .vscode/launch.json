@@ -1,0 +1,49 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "CSD Studio（调试）",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/CSDStudio",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "Build: Debug (build-debug)",
+            "terminal": "integrated",
+            "stopOnEntry": false
+        },
+        {
+            "name": "CSD Studio（调试，打开当前 .csd）",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/CSDStudio",
+            "args": ["${file}"],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "Build: Debug (build-debug)",
+            "terminal": "integrated",
+            "stopOnEntry": false
+        },
+        {
+            "name": "csd2csb（调试当前 .csd）",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/csd2csb/csd2csb",
+            "args": ["${file}", "${workspaceFolder}/tmp/debug_out.csb"],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "Build: Debug (build-debug)",
+            "terminal": "integrated",
+            "stopOnEntry": false
+        },
+        {
+            "name": "test_csdstudio_core（调试单元测试）",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/test_csdstudio_core",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "Build: Debug (build-debug)",
+            "terminal": "integrated",
+            "stopOnEntry": false
+        }
+    ]
+}

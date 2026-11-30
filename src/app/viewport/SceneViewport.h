@@ -1,0 +1,169 @@
+#pragma once
+
+#include <QPointF>
+#include <QSize>
+#include <QString>
+#include <QTransform>
+#include <QWidget>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "app/EditorDocument.h"
+#include "renderer/AssetCache.h"
+
+namespace csdstudio::app {
+
+enum class ViewportTool {
+    SelectMove,
+    MoveOnly,
+    ResizeOnly,
+};
+
+class SceneViewport : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit SceneViewport(std::shared_ptr<csdstudio::renderer::AssetCache> assetCache,
+                           QWidget* parent = nullptr);
+
+    void setDocument(EditorDocument* doc);
+    EditorDocument* document() const { return doc_; }
+
+    void setActiveTool(ViewportTool tool);
+    ViewportTool activeTool() const { return activeTool_; }
+
+    void setDesignResolution(QSize res);
+    QSize designResolution() const { return designRes_; }
+
+    void setShowGrid(bool show);
+    bool showGrid() const { return showGrid_; }
+
+    void setShowRulers(bool show);
+    bool showRulers() const { return showRulers_; }
+
+    double zoom() const { return doc_ ? doc_->zoom() : 1.0; }
+    void setZoomLevel(double z);
+    void zoomToFit();
+    void zoomReset100();
+
+    // Debug/automation helper: performs the same widget drop as a real drag at `screenPt`.
+    // With commit=false it only shows the dashed drop preview (as dragMoveEvent would).
+    bool simulateWidgetDropForSmoke(const QString& ctype, QPointF screenPt, bool commit = true);
+
+signals:
+    void nodePicked(const std::vector<int>& scenePath);
+    void documentMutated();
+    void zoomChanged(double zoom);
+    void cursorWorldMoved(double worldX, double worldY);
+    // A widget was dropped from the 控件 panel onto the canvas; create it at
+    // `parentLocalPos` inside `parentScenePath`.
+    void widgetDropRequested(const QString& ctype,
+                             const std::vector<int>& parentScenePath,
+                             QPointF parentLocalPos);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+
+    // Drag & drop from the 控件 (WidgetBox) panel
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dragMoveEvent(QDragMoveEvent* event) override;
+    void dragLeaveEvent(QDragLeaveEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+
+private:
+    struct RenderedItem {
+        std::vector<int> scenePath;
+        QSizeF effectiveSize;
+        QTransform localToWorld; // Maps Cocos local [0..W, 0..H] (Y-up) -> Cocos world (Y-up)
+    };
+
+    enum class DragMode {
+        None,
+        PanCanvas,
+        MoveNode,
+        ResizeHandle,
+    };
+
+    void ensureCameraInitialized();
+    QTransform worldToScreenTransform() const;
+    QPointF screenToWorld(QPointF screenPt) const;
+    QPointF worldToScreen(QPointF worldPt) const;
+
+    QSizeF computeEffectiveNodeSize(const csdstudio::core::SceneNode& node);
+    QTransform computeNodeToParent(const csdstudio::core::SceneNode& node, QSizeF nodeSize) const;
+
+    void drawStageBackdrop(QPainter& p);
+    void drawNodeRecursive(QPainter& p,
+                           const csdstudio::core::SceneNode& node,
+                           const QTransform& parentWorld,
+                           csdstudio::core::ColorRGBA parentColor,
+                           float parentOpacity,
+                           bool collectPickList,
+                           int projectNodeDepth);
+    void drawNodeVisual(QPainter& p,
+                        const csdstudio::core::SceneNode& node,
+                        QSizeF sz,
+                        const QTransform& nodeWorld,
+                        csdstudio::core::ColorRGBA tintColor,
+                        float effectiveOpacity,
+                        int projectNodeDepth);
+    void drawSpriteOrNinePatch(QPainter& p,
+                               const QImage& img,
+                               QSizeF destSize,
+                               const csdstudio::core::SceneNode& node,
+                               bool allowScale9);
+    void drawSelectionGizmo(QPainter& p);
+    void drawRulers(QPainter& p);
+
+    int hitTestResizeHandle(QPointF screenPt, const RenderedItem& selItem) const;
+    std::optional<std::vector<int>> pickTopmostNode(QPointF screenPt) const;
+
+    // Drop targeting helpers (parent = nearest container under the cursor, or the scene root)
+    std::vector<int> dropParentPathFor(QPointF screenPt) const;
+    QPointF parentLocalPoint(const std::vector<int>& parentScenePath, QPointF screenPt) const;
+    void updateDropPreview(const QString& ctype, QPointF screenPt);
+    void clearDropPreview();
+    void drawDropPreview(QPainter& p);
+
+    std::shared_ptr<csdstudio::renderer::AssetCache> assetCache_;
+    EditorDocument* doc_ = nullptr;
+    ViewportTool activeTool_ = ViewportTool::SelectMove;
+    QSize designRes_{1334, 750};
+    bool showGrid_ = true;
+    bool showRulers_ = true;
+    bool spacePressed_ = false;
+
+    std::vector<RenderedItem> pickItems_;
+    QPointF lastCursorScreen_{0.0, 0.0};
+    bool cursorInside_ = false;
+
+    // Interactive mouse drag state
+    DragMode dragMode_ = DragMode::None;
+    int activeResizeHandle_ = -1; // 0..7
+    QPointF dragStartScreen_;
+    QPointF dragStartPan_;
+    csdstudio::core::Vec2f dragStartNodePos_;
+    csdstudio::core::Vec2f dragStartNodeSize_;
+    QTransform dragParentWorldInv_;
+    bool hasSnapGuideX_ = false;
+    bool hasSnapGuideY_ = false;
+    double snapWorldX_ = 0.0;
+    double snapWorldY_ = 0.0;
+
+    // Widget drag-and-drop preview (dashed placeholder at the drop point)
+    bool dropPreviewActive_ = false;
+    QString dropPreviewCtype_;
+    std::vector<int> dropPreviewParent_;
+    QPointF dropPreviewLocalPos_;
+    QSizeF dropPreviewSize_;
+};
+
+} // namespace csdstudio::app

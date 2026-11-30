@@ -1,0 +1,323 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/command/UndoStack.h"
+#include "core/xml/XmlDocument.h"
+
+namespace csdstudio::core {
+
+struct Vec2f {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct ColorRGBA {
+    uint8_t r = 255;
+    uint8_t g = 255;
+    uint8_t b = 255;
+    uint8_t a = 255;
+};
+
+struct ResourceSpec {
+    std::string type = "Default"; // "Normal", "MarkedSubImage", "PlistSubImage", "Default"
+    std::string path;
+    std::string plist;
+};
+
+// Pure Cocos Studio Scene Graph node (excludes XML property sub-tags like <Position>, <Size>, etc.)
+struct SceneNode {
+    std::vector<int> scenePath; // Path in SceneNode tree ([] for root ObjectData, [0, 2] for child)
+    std::vector<int> xmlPath;   // Path in underlying XmlDocument for byte-exact patching
+    bool isSceneRoot = false;
+
+    // Identity & Basic
+    std::string name;
+    std::string ctype;
+    int tag = 0;
+    long actionTag = 0;
+    int zOrder = 0;
+    bool visibleForFrame = true;
+    bool iconVisible = true;
+    bool touchEnabled = false;
+    std::string userData;
+    std::string frameEvent;
+    std::string callBackType;
+    std::string callBackName;
+
+    // Transform & LayoutComponent
+    Vec2f position{0.0f, 0.0f};
+    Vec2f size{0.0f, 0.0f};
+    Vec2f anchorPoint{0.0f, 0.0f};
+    Vec2f scale{1.0f, 1.0f};
+    Vec2f rotationSkew{0.0f, 0.0f};
+    bool flipX = false;
+    bool flipY = false;
+
+    bool posPercentXEnabled = false;
+    bool posPercentYEnabled = false;
+    Vec2f prePosition{0.0f, 0.0f};
+    bool sizePercentXEnabled = false;
+    bool sizePercentYEnabled = false;
+    Vec2f preSize{0.0f, 0.0f};
+    bool stretchWidthEnabled = false;
+    bool stretchHeightEnabled = false;
+    std::string horizontalEdge; // "", "LeftEdge", "RightEdge", "BothEdge"
+    std::string verticalEdge;   // "", "BottomEdge", "TopEdge", "BothEdge"
+    float leftMargin = 0.0f;
+    float rightMargin = 0.0f;
+    float topMargin = 0.0f;
+    float bottomMargin = 0.0f;
+
+    // Color & Blend
+    uint8_t alpha = 255;
+    ColorRGBA color{255, 255, 255, 255};
+    bool cascadeColor = true;
+    bool cascadeOpacity = true;
+    int blendSrc = 1;
+    int blendDst = 771;
+
+    // Scale9
+    bool scale9Enabled = false;
+    int leftEdge = 0;
+    int rightEdge = 0;
+    int topEdge = 0;
+    int bottomEdge = 0;
+    float scale9OriginX = 0.0f;
+    float scale9OriginY = 0.0f;
+    float scale9Width = 0.0f;
+    float scale9Height = 0.0f;
+
+    // Primary & Multi-state Resources
+    ResourceSpec fileData;          // Sprite, ImageView, Panel bg, ProjectNode, Particle
+    ResourceSpec imageFileData;     // LoadingBar
+    ResourceSpec normalFileData;    // Button
+    ResourceSpec pressedFileData;   // Button
+    ResourceSpec disabledFileData;  // Button
+    ResourceSpec fontResource;      // Text, Button, TextField
+    ResourceSpec bmFontFileData;    // TextBMFont (<LabelBMFontFile_CNB>)
+    ResourceSpec normalBackFileData;    // CheckBox
+    ResourceSpec pressedBackFileData;   // CheckBox
+    ResourceSpec nodeNormalFileData;    // CheckBox
+    ResourceSpec disableBackFileData;   // CheckBox
+    ResourceSpec nodeDisableFileData;   // CheckBox
+    ResourceSpec barFileData;           // Slider (<BackGroundData>)
+    ResourceSpec progressBarData;       // Slider (<ProgressBarData>)
+    ResourceSpec ballNormalData;        // Slider (<BallNormalData>)
+
+    // Text / Button / TextField properties
+    std::string labelText;
+    std::string buttonText;
+    std::string placeHolderText;
+    std::string fontName;
+    int fontSize = 20;
+    std::string hAlign = "HT_Left"; // HT_Left, HT_Center, HT_Right
+    std::string vAlign = "VT_Top";  // VT_Top, VT_Center, VT_Bottom
+    bool isCustomSize = false;
+    bool isLocalized = false;
+    ColorRGBA textColor{255, 255, 255, 255};
+    bool outlineEnabled = false;
+    int outlineSize = 1;
+    ColorRGBA outlineColor{0, 0, 0, 255};
+    bool shadowEnabled = false;
+    Vec2f shadowOffset{2.0f, -2.0f};
+    ColorRGBA shadowColor{0, 0, 0, 255};
+    bool displayState = true;
+    bool checkedState = false;
+    bool passwordEnable = false;
+    std::string passwordStyleText = "*";
+    bool maxLengthEnable = false;
+    int maxLengthText = 10;
+
+    // Panel / Container / Progress / ProjectNode properties
+    bool clipAble = false;
+    int comboBoxIndex = 0; // 0: None, 1: Solid, 2: Gradient
+    uint8_t backColorAlpha = 255;
+    float colorAngle = 90.0f;
+    ColorRGBA singleColor{150, 200, 255, 255};
+    ColorRGBA firstColor{150, 200, 255, 255};
+    ColorRGBA endColor{255, 255, 255, 255};
+    Vec2f colorVector{0.0f, 1.0f};
+    std::string scrollDirectionType = "Vertical";
+    bool isBounceEnabled = false;
+    Vec2f innerNodeSize{200.0f, 300.0f};
+    int progressInfo = 80;
+    int percentInfo = 50;
+    std::string loadingBarDirection = "Left_To_Right";
+    float innerActionSpeed = 1.0f;
+
+    std::vector<std::unique_ptr<SceneNode>> children;
+
+    // Short readable type name ("Sprite", "Button", "Panel", etc.)
+    std::string shortTypeName() const;
+};
+
+struct CsdHeaderInfo {
+    std::string docName;
+    std::string docType = "Node"; // "Node", "Layer", "Scene"
+    std::string docId;
+    std::string version = "3.10.0.0";
+};
+
+// High-level editing session for one open .csd document:
+// owns XmlDocument + UndoStack + extracted SceneNode hierarchy.
+class CsdEditorSession {
+public:
+    CsdEditorSession() = default;
+
+    bool loadFromString(const std::string& xmlSource,
+                        const std::string& filePath = "",
+                        std::string* errorOut = nullptr);
+    bool loadFromFile(const std::string& filePath, std::string* errorOut = nullptr);
+    bool saveToFile(const std::string& targetPath = "", std::string* errorOut = nullptr);
+
+    const std::string& filePath() const { return filePath_; }
+    const XmlDocument& xmlDocument() const { return xmlDoc_; }
+    const CsdHeaderInfo& header() const { return header_; }
+    const SceneNode* sceneRoot() const { return sceneRoot_.get(); }
+    size_t sceneNodeCount() const { return sceneNodeCount_; }
+
+    const SceneNode* nodeAt(const std::vector<int>& scenePath) const;
+    const SceneNode* parentOf(const std::vector<int>& scenePath) const;
+    const SceneNode* findByName(const std::string& nodeName) const;
+
+    // Undo / Redo
+    bool canUndo() const { return undoStack_.canUndo(); }
+    bool canRedo() const { return undoStack_.canRedo(); }
+    bool isDirty() const { return undoStack_.isDirty(); }
+    void sealMergeGroup() { undoStack_.sealMergeGroup(); }
+    bool undo();
+    bool redo();
+
+    // Formatting helpers matching Cocos Studio's "%.4f" convention
+    static std::string formatFloat4(float v);
+    static std::string formatBool(bool v) { return v ? "True" : "False"; }
+
+    // Default Size used when a brand-new node of `ctype` is created.
+    static Vec2f defaultSizeForCtype(const std::string& ctype);
+
+    // Atomic in-place property mutations (each pushes/coalesces onto UndoStack and rebuilds SceneNode tree):
+    bool setNodeAttr(const std::vector<int>& scenePath,
+                     const std::string& attrName,
+                     const std::string& decodedValue,
+                     const std::string& label = "",
+                     const std::string& mergeKey = "");
+
+    bool removeNodeAttr(const std::vector<int>& scenePath,
+                        const std::string& attrName,
+                        const std::string& label = "");
+
+    bool setNodeChildAttr(const std::vector<int>& scenePath,
+                          const std::string& childTagName,
+                          const std::string& attrName,
+                          const std::string& decodedValue,
+                          const std::string& label = "",
+                          const std::string& mergeKey = "");
+
+    // Compound mutations (atomic single undo step):
+    bool setNodePosition(const std::vector<int>& scenePath,
+                         float x,
+                         float y,
+                         const std::string& mergeKey = "");
+
+    bool setNodeSize(const std::vector<int>& scenePath,
+                     float w,
+                     float h,
+                     const std::string& mergeKey = "");
+
+    bool setNodeAnchor(const std::vector<int>& scenePath,
+                       float ax,
+                       float ay,
+                       const std::string& mergeKey = "");
+
+    bool setNodeScale(const std::vector<int>& scenePath,
+                      float sx,
+                      float sy,
+                      const std::string& mergeKey = "");
+
+    bool setNodeRotationSkew(const std::vector<int>& scenePath,
+                             float rx,
+                             float ry,
+                             const std::string& mergeKey = "");
+
+    bool setNodeColor(const std::vector<int>& scenePath,
+                      const std::string& colorChildTag,
+                      ColorRGBA rgba,
+                      bool writeAlphaAttr = true,
+                      const std::string& mergeKey = "");
+
+    bool setNodeResource(const std::vector<int>& scenePath,
+                         const std::string& resourceChildTag,
+                         const ResourceSpec& spec);
+
+    // ---------------------------------------------------------------------
+    // Structural editing (byte-exact, fully undoable):
+    // ---------------------------------------------------------------------
+    struct AddNodeOptions {
+        std::string name;          // Empty => auto-unique name derived from ctype
+        bool hasPosition = false;  // Otherwise centered in parent (or design center)
+        Vec2f position{0.0f, 0.0f};
+        bool hasSize = false;      // Otherwise the per-ctype default size is used
+        Vec2f size{0.0f, 0.0f};
+        int insertIndex = -1;      // -1 => append as the last child
+    };
+
+    // Creates a new Cocos Studio node of `ctype` under `parentScenePath` and returns its new path.
+    bool addNode(const std::vector<int>& parentScenePath,
+                 const std::string& ctype,
+                 const AddNodeOptions& options,
+                 std::vector<int>* newScenePathOut = nullptr);
+
+    bool removeNode(const std::vector<int>& scenePath);
+
+    bool renameNode(const std::vector<int>& scenePath, const std::string& newName);
+
+    // Deep-copies the node (and its subtree) as the next sibling, with unique Name/Tag/ActionTag.
+    bool duplicateNode(const std::vector<int>& scenePath,
+                       std::vector<int>* newScenePathOut = nullptr);
+
+    // Moves/reparents a node. `insertIndex` is expressed in the target parent's PRE-move
+    // child indexing (-1 appends as the last child).
+    bool moveNode(const std::vector<int>& scenePath,
+                  const std::vector<int>& newParentScenePath,
+                  int insertIndex = -1,
+                  std::vector<int>* newScenePathOut = nullptr);
+
+private:
+    struct ChildPatchSpec {
+        std::string childTag; // Empty => attribute directly on the SceneNode's XmlElement
+        std::string attrName;
+        std::string value;
+    };
+
+    bool applyNodeOps(const std::vector<int>& scenePath,
+                      const std::vector<ChildPatchSpec>& ops,
+                      const std::string& label,
+                      const std::string& mergeKey);
+
+    void rebuildSceneTree();
+
+    // Builds an `<AbstractNodeData>` XML snippet for a brand-new node, indented with `indent`.
+    std::string buildNewNodeXmlSnippet(const std::string& ctype,
+                                       const std::string& name,
+                                       int tag,
+                                       long actionTag,
+                                       Vec2f position,
+                                       Vec2f size,
+                                       bool hasParentSize,
+                                       Vec2f parentSize,
+                                       const std::string& indent) const;
+
+    std::string filePath_;
+    XmlDocument xmlDoc_;
+    UndoStack undoStack_;
+    CsdHeaderInfo header_;
+    std::unique_ptr<SceneNode> sceneRoot_;
+    size_t sceneNodeCount_ = 0;
+};
+
+} // namespace csdstudio::core

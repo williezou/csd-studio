@@ -35,6 +35,9 @@ public:
 
     // Returns 0 if XML was parsed and traversed successfully (issues populated), or 1 on structural/IO error.
     int checkFile(const std::string& inputPath, std::vector<LintIssue>& issues) const;
+    int checkXmlString(const std::string& xmlContent,
+                       std::vector<LintIssue>& issues,
+                       std::string* errorOut = nullptr) const;
 
 private:
     void checkNodeRecursive(const tinyxml2::XMLElement* node,

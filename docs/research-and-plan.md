@@ -89,93 +89,56 @@
 
 ---
 
-## 三、 技术栈选型与系统架构
+## 三、 技术栈选型与系统架构（2026-11-30 定型：纯原生 C++17 + Qt 6）
 
-### 1. 方案对比结论
-在综合评估了 `Qt Widgets/QML`、`AppKit/SwiftUI`、`Tauri`、`Flutter` 与 `Electron` 后，针对**“AI Skill 驱动 + 实时预览 + 导出 CSB + 构建 Bundle”**场景，选定：
+### 1. 方案对比与架构演进结论
+在评估并对比了 `Electron + H5 引擎内嵌` 与 `纯原生 C++17 + Qt 6` 后，最终拍板采用**与原版 Cocos Studio 同宗的纯原生 C++ 桌面架构**：
 
-> **Electron + React + TypeScript（主框架） + Cocos2d-HTML5（内嵌渲染画布） + 独立 C++ CLI（`csd2csb` 导出器）**
+> **C++17 + Qt 6 Widgets / Docking（主工作台） + 原生按需渲染视口 (`SceneViewport`) + 进程内静态链接 `csd2csb_lib`（导出与静态检查）**
 
 #### 核心理由
-1. **与现有工具链 100% 同构**：`engine` 的 `buildTools/`（Bundle 打包与依赖分析）、`src/bridge/BinaryLoader.js`（CSB 解码器）、`tools/cocos/csb_patch_reference/verify_roundtrip.cjs` 全部是 Node.js/JS，Electron 主进程可直接调用。
-2. **AI 与 Skill 集成零阻力**：在 TypeScript 中调度 `cocos-ui-rebuild`（Python 脚本 `cocos_ui.py` / `pack_atlas.py` + LLM 多模态调用）并提供流式 Copilot 交互界面，开发效率远高于 C++/Qt。
-3. **复用项目真实 `cocos2d-html5` 运行时做画布渲染**：无需在 Qt 或 AppKit 中从零手写 Cocos 坐标系、锚点、九宫格、BMFont 和 `LayoutComponent` 百分比计算，直接在渲染进程运行项目现有的 `frameworks/cocos2d-html5` 与 `BCBridge.loadCSBScene`。
-4. **C++ CLI 独立解耦**：最核心的 `.csd → .csb` 转换由独立 C++ 命令行 `csd2csb` 承担，既能被 Electron 保存时毫秒级调用，也能被 `cocos-ui-rebuild` skill 或 CI 脚本独立在终端调用。
-
-### 2. 总体架构图
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                    csdstudio (Electron + React + TS)                  │
-│                                                                         │
-│  ┌──────────────┐   ┌───────────────────────────────┐  ┌─────────────┐  │
-│  │ 左侧面板      │   │ 中央工作区                     │  │ 右侧面板     │  │
-│  │ - 节点树      │   │  ┌─────────────────────────┐  │  │ - 属性检查器 │  │
-│  │ - 图集/资源库 │   │  │ SVG Gizmo 交互蒙层       │  │  │ - 布局/九宫格│  │
-│  │ - AI Copilot │   │  │ (框选/拖拽手柄/吸附参考线)│  │  │ - 字体与描边 │  │
-│  │   新建与精调  │   │  ├─────────────────────────┤  │  └─────────────┘  │
-│  └──────────────┘   │  │ Cocos2d-HTML5 WebGL 画布 │  │                   │
-│                     │  │ (真实运行 ccs.load 渲染)  │  │                   │
-│                     │  └─────────────────────────┘  │                   │
-│                     └───────────────────────────────┘                   │
-└─────────┬──────────────────────────┬──────────────────────────┬─────────┘
-          │                          │                          │
-          ▼                          ▼                          ▼
-┌───────────────────┐      ┌───────────────────┐      ┌───────────────────┐
-│ 1. AI & CSD 管线   │      │ 2. 原生 CSB 编译器 │      │ 3. Bundle 管线     │
-│ - XML 原位 Patch   │      │ - csd2csb (C++)   │      │ - buildTools/    │
-│ - cocos_ui.py     │      │ - 复用引擎原生     │      │   buildBundles.js │
-│   (inventory/csi/ │      │   FlatBuffers     │      │ - analysisBundles │
-│    build/check)   │      │   Serialize       │      │ - asset-catalog.json   │
-│ - pack_atlas.py   │      │ - roundtrip 校验   │      │   增量更新         │
-└───────────────────┘      └───────────────────┘      └───────────────────┘
-```
+1. **彻底消除 H5 预览编译卡顿与多实例内存膨胀**：不再通过「写盘 → 编译 CSB → iframe 同步 XHR 加载」绕弯，中央视口直接读取内存中的 `SceneNode` 树按需绘制（静止时 0% CPU/GPU，拖拽节点 `< 0.5ms` 满帧 120fps 跟手）。
+2. **复刻原版 Cocos Studio v3.10 交互与可停靠布局**：基于 `QMainWindow` + `QDockWidget` 原生停靠体系；默认「推荐布局」为左上「控件」+ 左下「资源」常驻、中下「对象结构」与「输出与静态检查」并排、右侧强类型「属性」分组面板，并保留「经典 Cocos Studio 布局（对象结构 | 控件 Tab 化）」预设；所有面板可自由拖拽 / Tab 合并 / 浮动，退出时记忆布局与窗口尺寸。
+3. **纯净节点树与结构化属性分离**：`csdstudio_core` 将 XML 里的 `<Position>`、`<Size>`、`<AnchorPoint>`、`<CColor>`、`<FileData>` 等属性子标签聚合进 `SceneNode` 模型，左侧树只展示纯净控件层级，右侧按控件 `ctype` 动态展示专属编辑器，底层通过字节级原位替换（In-place Byte Patch）写回 `.csd`。
+4. **全 C++ 进程内零开销打通阶段 1 资产**：编辑器直接链接 `csd2csb_lib`，进程内毫秒级导出 `.csb` 并实时运行 `CsdLinter` 静态检查。
 
 ---
 
-## 四、 分阶段实施路线图（预计 4–7 周）
-
-### 阶段 1：`csd2csb` Mac 原生命令行工具与全量回归（第 1–2 周）
-- **目标**：脱离 OpenGL 与 Cocos 运行时窗口，在 Mac 上独立编译出 `csd2csb` CLI，并通过 `studioWorkspace` N 个 `.csd` 的全量转换验证。
-- **关键任务**：
-  1. 在 `csdstudio/csd2csb/` 下建立 CMake 工程，引入或桥接 `tinyxml2`、`flatbuffers`、`CSParseBinary_generated.h`、`FlatBuffersSerialize` 及 17 类 `WidgetReader` 的 `createOptionsWithFlatBuffers` 实现。
-  2. 剥离运行时 `Node/Widget` 实例化依赖，仅保留纯 XML → FlatBuffers 序列化路径。
-  3. 编写批量回归测试脚本：对 `studioWorkspace/cocosstudio` 下全部 `.csd` 执行转换，使用 `engine` 的 `BinaryLoader.js` / `verify_roundtrip.cjs` 与现有 `.csb` 对比节点树、属性、图集引用与时间轴。
-  4. 内置导出前静态检查（或串联 `cocos_ui.py check`）：拦截 `BarEnabled`、`InnerNodeSize` 浮点数、`rotationSkewX != Y` 等不兼容写法。
-  5. 将 `csd2csb` 接入 `cocos-ui-rebuild` skill。
-
-### 阶段 2：Electron 核心工作台（预览 + 精调 + 原位保存）（第 3–5 周）
-- **目标**：可视化打开 `.csd`，所见即所得微调节点位置与属性，原位保存并一键导出 `.csb`。
-- **关键任务**：
-  1. 初始化 Electron + Vite + React + TypeScript 工程，支持配置 `studioWorkspace` 与 `engine` 路径映射。
-  2. 实现 **CSD XML 原位读写引擎 (In-place XML Patcher)** 與 Undo/Redo 命令栈，确保未修改的属性、未知标签、属性顺序 100% 原样保留。
-  3. 嵌入 `cocos2d-html5` 渲染画布，叠加 SVG Gizmo 交互层（点击拾取、拖拽移动、锚点/尺寸手柄、对齐参考线、缩放平移）。
-  4. 实现节点树面板（显隐、锁定、层级拖拽、增删复制）与 17 类控件的高频属性面板。
-  5. 打通 `Cmd+S`（原位保存 `.csd` + 校验）与 `Cmd+E`（调用 `csd2csb` + `pack_atlas.py` 导出到 `engine/res` 并热刷新画布）。
-
-### 阶段 3：AI Copilot (`cocos-ui-rebuild`) 与 Bundle 一键打包（第 6–7 周）
-- **目标**：在编辑器内闭环完成从“设计稿散图”到“热更 Bundle”的全流程。
-- **关键任务**：
-  1. **AI 新建界面向导**：拖入设计稿与散图目录，可视化执行 `cocos_ui.py inventory` → `csi` → `pack_atlas.py` → AI 生成 `layout.json` → `cocos_ui.py build` 生成 `.csd` 并自动在画布打开。
-  2. **AI 局部精调对话**：选中画布中的节点或容器，通过自然语言指令批量修改样式或布局约束。
-  3. **Bundle 构建与诊断面板**：集成 `buildBundles.js` 与 `analyzeBundles.js`，展示增量复用的 ZIP、新生成的 Bundle ID、`asset-catalog.json` 变更以及跨包依赖警告。
-
----
-
-## 五、 仓库目录结构规划
+## 四、 仓库目录结构
 
 ```text
 csdstudio/
+├── CMakeLists.txt            # 根 CMake：统一构建 csd2csb_lib / csd2csb / csdstudio_core / CSD Studio / tests
 ├── README.md                 # 项目说明与快速上手
 ├── docs/
-│   └── research-and-plan.md  # 本调研与立项文档
-├── csd2csb/                  # [阶段 1] Mac 原生 CSD -> CSB C++ 命令行编译器
-│   ├── CMakeLists.txt
-│   ├── src/
-│   └── tests/                # N 个 CSD 全量转换与 BinaryLoader 往返校验脚本
-├── packages/                 # [阶段 2-3] Electron + React + TS 编辑器工作台
-│   ├── main/                 # Electron 主进程（文件读写、CLI 调度、AI/Bundle 管线）
-│   ├── renderer/             # React 界面 + SVG Gizmo + 属性面板
-│   └── preview-runtime/      # 内嵌 cocos2d-html5 预览宿主
-└── scripts/                  # 辅助构建与验证脚本
+│   ├── research-and-plan.md  # 本调研与架构文档
+│   └── csd2csb-verification.md
+├── csd2csb/                  # [阶段 1] Mac 原生 CSD -> CSB C++ 序列化库与 CLI
+├── src/
+│   ├── core/                 # [阶段 2] csdstudio_core：原位 XML 引擎、纯净 SceneNode 模型、UndoStack
+│   ├── renderer/             # [阶段 2] 图集 Plist / 散图 / TTF / BMFont / 子 CSD 缓存
+│   └── app/                  # [阶段 2] Qt 6 五区停靠主窗口、SceneViewport 画布与五大面板
+└── tests/                    # C++ 核心层与 N 个真实 CSD 回归测试
 ```
+
+---
+
+## 五、 分阶段实施路线图
+
+### 阶段 1：`csd2csb` Mac 原生编译器（已完成）
+- 独立 CMake 工程编译出 `csd2csb` CLI，复用引擎原生 `CSParseBinary_generated.h` 与 17 类 `WidgetReader` 的纯 XML → FlatBuffers 序列化路径（零 `Director` / `SpriteFrameCache` / OpenGL 依赖）。
+- 拆分为 `csd2csb_lib` 静态库供编辑器进程内直接调用；`CsdLinter` 支持磁盘文件与内存字符串双重检查。
+- 全量回归：`studioWorkspace/cocosstudio` 全部 `.csd` 转换并与 `studioWorkspace/res` 现有 `.csb` 深度比对通过。
+
+### 阶段 2：`CSD Studio` 原生 Qt 6 工作台（里程碑 1 & 2 已完成）
+- ✅ **核心引擎 `csdstudio_core`**：字节级原位 XML 引擎、纯净 `SceneNode` 聚合模型、可合并拖拽的 `UndoStack`；N 个 `.csd` / N 个场景节点解析与无损往返测试通过。
+- ✅ **可停靠工作台**：控件库与资源目录树常驻左栏、对象结构与输出/静态检查并排于底部、多文档标签栏、标尺画布、强类型属性检查器；`视图 → 窗口布局` 提供推荐/经典两套预设，自定义布局自动记忆。
+- ✅ **交互画布**：点击拾取、拖拽移动（同步 `LayoutComponent` 边距与 `PrePosition`）、8 控制点缩放、方向键微调、智能吸附线、滚轮缩放与空格平移。
+- ✅ **原位保存 `⌘S` / 进程内导出 CSB `⌘E`**：保存前后未编辑字节 100% 不变。
+- ✅ **节点结构编辑**：控件箱双击创建 17 类控件、层级右键新建/重命名/复制/删除、拖拽重排与跨父移动；结构变更全部走字节级 `BytePatch` 插入/删除并支持逐字节撤销；生成结果已通过 `csd2csb` 引擎序列化验证。
+- ⏳ 待补：多选框选、时间轴只读查看、粒子与富文本预览。
+
+### 阶段 3：AI Copilot (`cocos-ui-rebuild`) 与 Bundle 一键打包（规划中）
+1. **AI 新建界面向导**：拖入设计稿与散图目录，可视化执行 `cocos_ui.py inventory` → `csi` → `pack_atlas.py` → AI 生成 `layout.json` → `cocos_ui.py build` 生成 `.csd` 并自动在画布打开。
+2. **AI 局部精调对话**：选中画布节点或容器，通过自然语言指令批量修改样式或布局约束。
+3. **Bundle 构建与诊断面板**：集成 `buildBundles.js` 与 `analyzeBundles.js`，展示增量复用的 ZIP、新生成的 Bundle ID、`asset-catalog.json` 变更以及跨包依赖警告。

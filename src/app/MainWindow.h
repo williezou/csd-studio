@@ -1,0 +1,129 @@
+#pragma once
+
+#include <QAction>
+#include <QComboBox>
+#include <QDockWidget>
+#include <QLabel>
+#include <QMainWindow>
+#include <QTabBar>
+#include <memory>
+#include <vector>
+
+#include "app/EditorDocument.h"
+#include "app/panels/HierarchyPanel.h"
+#include "app/panels/InspectorPanel.h"
+#include "app/panels/OutputPanel.h"
+#include "app/panels/ResourcePanel.h"
+#include "app/panels/WidgetBoxPanel.h"
+#include "app/viewport/SceneViewport.h"
+#include "core/workspace/WorkspacePaths.h"
+#include "csd2csb/CsdLinter.h"
+#include "csd2csb/CsdSerializer.h"
+#include "renderer/AssetCache.h"
+
+namespace csdstudio::app {
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+
+public:
+    explicit MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths,
+                        QWidget* parent = nullptr);
+
+    bool openCsdFile(const QString& filePath);
+
+    // Debug/automation helpers (used by --smoke-select / --smoke-create)
+    bool selectNodeByName(const QString& nodeName);
+    bool createNodeForSmoke(const QString& ctype);
+    bool clickInspectorCheckboxForSmoke(const QString& textFragment);
+    void openHierarchyContextMenuForSmoke();
+    void applyLayoutPresetForSmoke(const QString& presetName);
+    // Drops `ctype` at a viewport-local screen point exactly like a real drag would
+    // (commit=false only paints the dashed drop preview).
+    bool simulateWidgetDropForSmoke(const QString& ctype, double viewportX, double viewportY,
+                                    bool commit = true);
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
+private:
+    void setupMenusAndToolbar();
+    void setupCenterWorkspace();
+    void setupDockPanels();
+    // Classic 5-zone Cocos Studio v3.10 arrangement (对象结构|控件 tabbed on the left).
+    void applyDefaultCocosStudioLayout();
+    // Recommended arrangement: 控件 and 资源 stay visible on the left while 对象结构
+    // sits beside 输出与静态检查 at the bottom.
+    void applyRecommendedLayout();
+    // Restores the dock layout remembered from the last session (false if none).
+    bool restoreSavedLayout();
+    void saveLayoutToSettings();
+    // Detaches every dock so a preset never inherits a stale tab group / float state.
+    void detachAllDocks();
+
+    EditorDocument* activeDocument() const;
+    void switchActiveTab(int index);
+    void closeTabAt(int index);
+    void syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebuildInspector);
+    void updateWindowAndTabTitles();
+
+    void onOpenCsdDialog();
+    void onChangeWorkspaceDir();
+    void onSaveCurrent();
+    bool onSaveAll();
+    void onExportCurrentCsb();
+    void onRunCheckCurrent();
+    void onUndo();
+    void onRedo();
+    void alignSelectedInParent(bool horizontal, double anchorRatio);
+
+    // Structural editing (hierarchy / widget box)
+    void createNodeUnder(const std::vector<int>& parentScenePath, const QString& ctype);
+    // Creates a widget dragged from the 控件 panel and dropped on the canvas at
+    // `parentLocalPos` (parent coordinate space, Y-up).
+    void createNodeFromWidgetDrop(const QString& ctype,
+                                  const std::vector<int>& parentScenePath,
+                                  QPointF parentLocalPos);
+    void deleteSelectedNode();
+    void duplicateSelectedNode();
+    void refreshAfterStructuralChange(const std::vector<int>& selection);
+    std::vector<int> activeInsertionParent() const;
+
+    csdstudio::core::WorkspacePaths paths_;
+    std::shared_ptr<csdstudio::renderer::AssetCache> assetCache_;
+    csd2csb::CsdSerializer csdSerializer_;
+    csd2csb::CsdLinter csdLinter_;
+
+    std::vector<std::unique_ptr<EditorDocument>> documents_;
+    int activeTabIndex_ = -1;
+
+    // Actions
+    QAction* actSave_ = nullptr;
+    QAction* actExport_ = nullptr;
+    QAction* actUndo_ = nullptr;
+    QAction* actRedo_ = nullptr;
+    QAction* actDeleteNode_ = nullptr;
+    QAction* actDuplicateNode_ = nullptr;
+
+    // Center Workspace
+    QTabBar* docTabBar_ = nullptr;
+    SceneViewport* viewport_ = nullptr;
+    QLabel* zoomStatusLabel_ = nullptr;
+    QLabel* cursorCoordLabel_ = nullptr;
+    QLabel* nodeSummaryLabel_ = nullptr;
+
+    // 5 Dockable Cocos Studio Panels
+    QDockWidget* hierarchyDock_ = nullptr;
+    QDockWidget* widgetBoxDock_ = nullptr;
+    QDockWidget* resourceDock_ = nullptr;
+    QDockWidget* inspectorDock_ = nullptr;
+    QDockWidget* outputDock_ = nullptr;
+
+    HierarchyPanel* hierarchyPanel_ = nullptr;
+    WidgetBoxPanel* widgetBoxPanel_ = nullptr;
+    ResourcePanel* resourcePanel_ = nullptr;
+    InspectorPanel* inspectorPanel_ = nullptr;
+    OutputPanel* outputPanel_ = nullptr;
+};
+
+} // namespace csdstudio::app

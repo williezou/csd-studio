@@ -1,9 +1,15 @@
 {
-    "cmake.sourceDirectory": "${workspaceFolder}/csd2csb",
-    "cmake.buildDirectory": "${workspaceFolder}/csd2csb/build",
+    "cmake.sourceDirectory": "${workspaceFolder}",
+    "cmake.buildDirectory": "${workspaceFolder}/build",
     "cmake.exportCompileCommandsFile": true,
+    "cmake.generator": "Ninja",
+    "cmake.configureOnOpen": true,
+    "C_Cpp.intelliSenseEngine": "disabled",
     "clangd.arguments": [
-        "--compile-commands-dir=${workspaceFolder}/csd2csb/build"
+        "--background-index",
+        "--clang-tidy=false",
+        "--header-insertion=iwyu",
+        "--pch-storage=memory"
     ],
     "files.associations": {
         "*.csd": "xml",
@@ -22,5 +28,11 @@
         "**/dist": true,
         "**/out": true,
         "**/tmp": true
-    }
+    },
+    "C_Cpp.errorSquiggles": "disabled",
+    "lldb.showDisassembly": "never",
+    "lldb.displayFormat": "auto",
+    "lldb.evaluateForHovers": true,
+    "debug.toolBarLocation": "docked",
+    "debug.showBreakpointsInOverviewRuler": true
 }

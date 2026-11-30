@@ -1,0 +1,13 @@
+# clangd project configuration for CSD Studio
+# Uses the CMake-generated compile_commands.json (build/compile_commands.json)
+CompileFlags:
+  CompilationDatabase: build
+  Add:
+    - -std=c++17
+
+Index:
+  Background: Build
+
+Diagnostics:
+  UnusedIncludes: None
+  MissingIncludes: None
