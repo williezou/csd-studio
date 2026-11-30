@@ -1,8 +1,11 @@
 #include <cassert>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
+#include "csd2csb/CsdSerializer.h"
+#include "core/scene/CsdTemplates.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "core/xml/AttributeCodec.h"
@@ -335,6 +338,71 @@ void testMoveNodeAndReparent() {
     assert(!session.moveNode({}, {0}));     // root cannot move
 }
 
+void testNewFileTemplates() {
+    const auto dir = std::filesystem::temp_directory_path() / "csdstudio_new_file_templates";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    struct TemplateCase {
+        NewFileKind kind;
+        const char* type;
+        const char* ctype;
+        float width;
+        float height;
+    };
+    const TemplateCase cases[] = {
+        {NewFileKind::Scene, "Scene", "GameNodeObjectData", 1334.0f, 750.0f},
+        {NewFileKind::Layer, "Layer", "GameLayerObjectData", 1334.0f, 750.0f},
+        {NewFileKind::Node, "Node", "GameNodeObjectData", 0.0f, 0.0f},
+    };
+
+    for (const auto& c : cases) {
+        const auto path = dir / (std::string(c.type) + ".csd");
+        const std::string xml = makeCsdTemplate(c.kind, "Demo", "11111111-2222-3333-4444-555555555555");
+        {
+            std::ofstream out(path, std::ios::binary);
+            assert(out.good());
+            out << xml;
+        }
+
+        CsdEditorSession session;
+        std::string err;
+        assert(session.loadFromFile(path.string(), &err));
+        const SceneNode* root = session.sceneRoot();
+        assert(root != nullptr);
+        assert(root->children.empty());
+        assert(root->size.x == c.width && root->size.y == c.height);
+
+        const std::string source = session.xmlDocument().source();
+        assert(source.find(std::string("Type=\"") + c.type + "\"") != std::string::npos);
+        assert(source.find(std::string("ctype=\"") + c.ctype + "\"") != std::string::npos);
+
+        // A freshly created document must also export to a valid FlatBuffers .csb.
+        csd2csb::CsdSerializer serializer;
+        const auto csbPath = dir / (std::string(c.type) + ".csb");
+        const std::string serializeErr = serializer.serializeFile(path.string(), csbPath.string());
+        assert(serializeErr.empty());
+        assert(std::filesystem::exists(csbPath));
+    }
+
+    const auto csiPath = dir / "atlas.csi";
+    const std::string csi = makeCsiTemplate("atlas", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    {
+        std::ofstream out(csiPath, std::ios::binary);
+        assert(out.good());
+        out << csi;
+    }
+    const std::string csiSource = [&] {
+        std::ifstream in(csiPath, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }();
+    assert(csiSource.find("<PlistInfoProjectFile>") != std::string::npos);
+    assert(csiSource.find("Type=\"Plist\"") != std::string::npos);
+    assert(csiSource.find("<ImageFiles>") != std::string::npos);
+
+    std::filesystem::remove_all(dir);
+}
+
 void testRealRepositoryCsdRoundtrip() {
     // Optional corpus sweep: when a Cocos Studio workspace is discoverable (set
     // COCOS_STUDIO_ROOT or keep a sibling `cocosstudio/` tree), parse every .csd read-only
@@ -371,6 +439,7 @@ int main() {
     testDragMoveCoalescingAndChildTagInsert();
     testStructuralNodeEditing();
     testExportPathOverrides();
+    testNewFileTemplates();
     testDropStyleNodeCreation();
     testMoveNodeAndReparent();
     testRealRepositoryCsdRoundtrip();

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Build a self-contained, ad-hoc-signed macOS .app and a drag-to-Applications DMG.
+#
+#   ./scripts/package_macos.sh
+#   BUILD_DIR=/path/to/build ./scripts/package_macos.sh
+#
+# Output: dist/CSDStudio-<version>-macOS-<arch>.dmg
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
+DIST="$ROOT/dist"
+APP_NAME="CSDStudio"
+VERSION="$(sed -nE 's/^project\(CSDStudio VERSION ([0-9A-Za-z._-]+).*/\1/p' "$ROOT/CMakeLists.txt" | head -1)"
+ARCH="$(uname -m)"
+APP="$DIST/$APP_NAME.app"
+DMG="$DIST/${APP_NAME}-${VERSION}-macOS-${ARCH}.dmg"
+
+if [[ -z "$VERSION" ]]; then
+    echo "error: cannot read project version from CMakeLists.txt" >&2
+    exit 1
+fi
+
+MACDEPLOYQT="$(command -v macdeployqt || true)"
+if [[ -z "$MACDEPLOYQT" ]]; then
+    echo "error: macdeployqt not found. Install Qt 6 (brew install qt) first." >&2
+    exit 1
+fi
+
+echo "==> Building CSD Studio $VERSION ($ARCH)"
+cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "$BUILD_DIR" --target CSDStudio -j 8
+
+echo "==> Assembling $APP"
+rm -rf "$APP" "$DMG"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BUILD_DIR/CSDStudio" "$APP/Contents/MacOS/CSDStudio"
+cp "$ROOT/packaging/CSDStudio.icns" "$APP/Contents/Resources/CSDStudio.icns"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleExecutable</key><string>CSDStudio</string>
+    <key>CFBundleIconFile</key><string>CSDStudio</string>
+    <key>CFBundleIdentifier</key><string>com.csdstudio.CSDStudio</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>CSD Studio</string>
+    <key>CFBundleDisplayName</key><string>CSD Studio</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+    <key>CFBundleVersion</key><string>${VERSION}</string>
+    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Willie Zou</string>
+</dict>
+</plist>
+PLIST
+
+echo "==> Deploying Qt frameworks"
+"$MACDEPLOYQT" "$APP" -always-overwrite
+
+# macdeployqt rewrites direct links but can leave the build machine's absolute
+# LC_RPATH in place; on a Mac without Homebrew Qt that would try to load a second
+# Qt copy (or fail outright). Strip every absolute rpath from the bundle.
+echo "==> Stripping absolute rpaths"
+while IFS= read -r -d '' binary; do
+    file "$binary" | grep -q 'Mach-O' || continue
+    while IFS= read -r rpath; do
+        [[ -n "$rpath" ]] || continue
+        install_name_tool -delete_rpath "$rpath" "$binary" 2>/dev/null || true
+    done < <(otool -l "$binary" 2>/dev/null \
+             | awk '/LC_RPATH/{getline; getline; print $2}' \
+             | grep -E '^/' || true)
+done < <(find "$APP/Contents" -type f -print0)
+
+echo "==> Checking for non-system dependencies"
+if find "$APP/Contents" -type f -perm -111 -print0 | xargs -0 otool -L 2>/dev/null \
+        | grep -E '^[[:space:]]+/(opt|Users|Volumes)/'; then
+    echo "error: bundle still references a machine-local library" >&2
+    exit 1
+fi
+
+echo "==> Ad-hoc code signing"
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP"
+
+echo "==> Creating DMG"
+STAGE="$DIST/dmg-stage"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -volname "CSD Studio $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+rm -rf "$STAGE"
+
+echo
+echo "Done: $DMG"
+du -h "$DMG"

@@ -17,7 +17,7 @@ metadata:
      - 1:1 复刻原版 Cocos Studio v3.10 五区可停靠布局（左上「对象结构 | 控件」、左下「资源」工程目录树、中上多文档 `QTabBar`、中央 `SceneViewport` 视口、中下「输出与静态检查」、右侧「属性」分组检查器）。
      - `AssetCache` 直接解析散图、TexturePacker `.plist`（含 `rotated` 与 `offset/sourceSize` 还原）、TTF/OTF 字体、AngelCode `.fnt` 位图字与嵌套 `ProjectNode` 子 CSD。
      - `SceneViewport` 基于原生 `QWidget` (`Qt::WA_OpaquePaintEvent`，macOS 下走 CoreGraphics/Metal 后备存储，规避 macOS Legacy OpenGL FBO 黑屏)，按需重绘（静止 0% 负载），支持标尺、网格、原点十字、设计分辨率框、点击拾取、拖拽移动（自动同步 `Left/Right/Top/BottomMargin` 与 `PrePosition`）、8 控制点缩放、方向键微调与智能对齐参考线。
-     - 「属性」检查器「位置与尺寸」组：`旋转` 单值写入 `RotationSkewX == RotationSkewY`；`翻转` 独立一行（FlipX/FlipY 复选）；`倾斜 (Skew)` 行提供 X/Y 独立编辑（`setNodeRotationSkew`，mergeKey `insp-skew`）；X/Y 不一致时行标题显示 ⚠ 并提示 native `CCNode::getRotation()` 断言风险（对应 `CsdLinter` 的 `RotationSkewMismatch`，存量数据中该类警告较多，仅告警不阻断导出）。
+     - 「属性」检查器「位置与尺寸」组：`旋转` 单值写入 `RotationSkewX == RotationSkewY`；`翻转` 独立一行（FlipX/FlipY 复选）；`倾斜 (Skew)` 行提供 X/Y 独立编辑（`setNodeRotationSkew`，mergeKey `insp-skew`）；X/Y 不一致时行标题显示 ⚠；`CsdLinter` 不再输出 RotationSkew 警告，避免存量数据刷屏。
      - 「控件」库用 `WidgetBoxPanel.cpp::makeWidgetIcon` 为 17 类 ctype 程序化绘制 20x20 QIcon（按钮胶囊/进度条/列表行/翻页点等），替代纯文字前缀，保留中文名称与拖拽 payload。
      - 「文件」菜单可设置 CSB 导出根目录（QSettings `export/csbDir`，保持 CSD 相对路径；空值=工作区 `res`，`WorkspacePaths::toCsbPath(csd, rootOverride)` 处理树外文件落到导出根目录）；「帮助」菜单提供关于对话框（版本号由 CMake `CSDSTUDIO_APP_VERSION` 注入、作者 Willie Zou、Qt 版本、构建时间；对外发布版本不展示本地工程路径）与关于 Qt。
      - 注意：`AbstractNodeData` 的 `IconVisible` 在真实 CSD 中是编辑器节点辅助小图标开关（大量可见精灵为 `IconVisible="False"`），控件实际显隐只由 `VisibleForFrame` 决定。

@@ -405,7 +405,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         skewLayout->addWidget(spSkewY, 1);
 
         auto* skewLabel = new QLabel(xfBox);
-        // Compare the raw session values (same exactness as CsdLinter's RotationSkewMismatch);
+        // Compare the raw session values so tiny residuals still raise the hint;
         // falling back to the spins keeps this working before a document is bound.
         auto updateSkewIndicator = [this, path, skewLabel, spSkewX, spSkewY]() {
             float rx = static_cast<float>(spSkewX->value());

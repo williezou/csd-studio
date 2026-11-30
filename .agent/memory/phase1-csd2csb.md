@@ -43,7 +43,6 @@ COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> 
 
 | 规则 | 触发 | 现状 |
 |---|---|---|
-| `RotationSkewMismatch` | RotationSkewX != RotationSkewY | **存量中较多**（CocoStudio 拖拽的万分之几浮点残留），native 克隆该类节点时触发 CCNode.cpp:311 断言卡死，H5 只打日志；不影响编译/展示，属警告 |
 | `EmptyProjectNodePath` | ProjectNode 的 FileData Path 为空 | **少量命中**（均为历史活动工程，产物与官方导出一致） |
 | `LoadingBarInvalidAttr` | LoadingBar 用 BarEnabled 而非 ProgressInfo | 0 |
 | `InnerNodeSizeFloat` | ScrollView/ListView 的 InnerNodeSize Width/Height 含小数点 | 0（Cocos Studio 3.10 C# Int32.Parse 会崩） |

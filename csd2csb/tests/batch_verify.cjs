@@ -24,7 +24,9 @@ if (!ENGINE_ROOT || !STUDIO_ROOT || !REF_ROOT) {
         + 'COCOS_RES_ROOT=<res> node csd2csb/tests/batch_verify.cjs [refRoot]');
     process.exit(2);
 }
-const CSD2CSB_BIN = path.resolve(__dirname, '../build/csd2csb');
+const CSD2CSB_BIN = process.env.CSD2CSB_BIN
+    ? path.resolve(process.env.CSD2CSB_BIN)
+    : path.resolve(__dirname, '../build/csd2csb');
 
 // Prepare BinaryLoader context
 const context = vm.createContext({ cc: { sys: { isNative: true }, log() {} } });
@@ -157,7 +159,7 @@ if (compileFail.length > 0) {
 
 if (diffFiles.length > 0) {
     console.log('\n--- 属性差异样本 (前 15 个) ---');
-    for (const f of diffFiles.slice(0, 15)) {
+    for (const f of diffFiles) {
         console.log(`\n[${f.rel}]`);
         if (f.decodeError) {
             console.log('  Decode Error:', f.decodeError);

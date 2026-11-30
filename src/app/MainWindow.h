@@ -17,6 +17,7 @@
 #include "app/panels/ResourcePanel.h"
 #include "app/panels/WidgetBoxPanel.h"
 #include "app/viewport/SceneViewport.h"
+#include "core/scene/CsdTemplates.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "csd2csb/CsdLinter.h"
 #include "csd2csb/CsdSerializer.h"
@@ -71,6 +72,12 @@ private:
     void updateWindowAndTabTitles();
 
     void onOpenCsdDialog();
+    // 文件 → 新建 / 资源树右键新建: Scene / Layer / Node / SpriteSheet(.csi).
+    // startDirOverride 为空时落到当前文档目录或工程根目录。
+    void onCreateNewFile(csdstudio::core::NewFileKind kind,
+                         const QString& startDirOverride = QString());
+    void onRenameResource(const QString& path);
+    void onDeleteResource(const QString& path);
     void onChangeWorkspaceDir();
     void onSaveCurrent();
     bool onSaveAll();

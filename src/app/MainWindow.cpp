@@ -9,13 +9,17 @@
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QMessageBox>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTimer>
+#include <QUuid>
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <filesystem>
@@ -158,6 +162,21 @@ void MainWindow::setupDockPanels() {
     // Wire panel signals
     connect(resourcePanel_, &ResourcePanel::csdFileActivated, this, &MainWindow::openCsdFile);
     connect(resourcePanel_, &ResourcePanel::changeWorkspaceRequested, this, &MainWindow::onChangeWorkspaceDir);
+    connect(resourcePanel_, &ResourcePanel::newFileRequested, this,
+            [this](const QString& targetDir, const QString& kind) {
+                const auto fileKind = [&kind]() {
+                    if (kind == QLatin1String("Layer")) return csdstudio::core::NewFileKind::Layer;
+                    if (kind == QLatin1String("Node")) return csdstudio::core::NewFileKind::Node;
+                    if (kind == QLatin1String("SpriteSheet")) return csdstudio::core::NewFileKind::SpriteSheet;
+                    return csdstudio::core::NewFileKind::Scene;
+                }();
+                onCreateNewFile(fileKind, targetDir);
+            });
+    connect(resourcePanel_, &ResourcePanel::renameRequested, this, &MainWindow::onRenameResource);
+    connect(resourcePanel_, &ResourcePanel::deleteRequested, this, &MainWindow::onDeleteResource);
+    connect(resourcePanel_, &ResourcePanel::statusMessage, this, [this](const QString& message) {
+        outputPanel_->appendLog(message);
+    });
 
     connect(hierarchyPanel_, &HierarchyPanel::nodeSelected, this, [this](const std::vector<int>&) {
         inspectorPanel_->refreshInspector(true);
@@ -340,6 +359,19 @@ void MainWindow::saveLayoutToSettings() {
 void MainWindow::setupMenusAndToolbar() {
     // ---- Menus ----
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("文件(&F)"));
+    QMenu* newMenu = fileMenu->addMenu(QStringLiteral("新建(&N)"));
+    newMenu->addAction(QStringLiteral("场景 (Scene)…"), QKeySequence::New, this, [this]() {
+        onCreateNewFile(csdstudio::core::NewFileKind::Scene);
+    });
+    newMenu->addAction(QStringLiteral("图层 (Layer)…"), this, [this]() {
+        onCreateNewFile(csdstudio::core::NewFileKind::Layer);
+    });
+    newMenu->addAction(QStringLiteral("节点 (Node)…"), this, [this]() {
+        onCreateNewFile(csdstudio::core::NewFileKind::Node);
+    });
+    newMenu->addAction(QStringLiteral("图集 (SpriteSheet / .csi)…"), this, [this]() {
+        onCreateNewFile(csdstudio::core::NewFileKind::SpriteSheet);
+    });
     QAction* actOpen = fileMenu->addAction(QStringLiteral("打开 CSD 文件…"), QKeySequence::Open,
                                            this, &MainWindow::onOpenCsdDialog);
     fileMenu->addAction(QStringLiteral("切换工程 cocosstudio 目录…"), this, &MainWindow::onChangeWorkspaceDir);
@@ -793,6 +825,173 @@ void MainWindow::duplicateSelectedNode() {
         outputPanel_->appendLog(QStringLiteral("已复制节点为 %1")
                                     .arg(QString::fromStdString(created->name)));
     }
+}
+
+void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
+                                const QString& startDirOverride) {
+    const bool isSpriteSheet = kind == csdstudio::core::NewFileKind::SpriteSheet;
+    QString label;
+    QString defaultName;
+    QString suffix;
+    QString filter;
+    switch (kind) {
+    case csdstudio::core::NewFileKind::Scene:
+        label = QStringLiteral("场景 (Scene)");
+        defaultName = QStringLiteral("UntitledScene");
+        suffix = QStringLiteral(".csd");
+        filter = QStringLiteral("Cocos Studio CSD (*.csd)");
+        break;
+    case csdstudio::core::NewFileKind::Layer:
+        label = QStringLiteral("图层 (Layer)");
+        defaultName = QStringLiteral("UntitledLayer");
+        suffix = QStringLiteral(".csd");
+        filter = QStringLiteral("Cocos Studio CSD (*.csd)");
+        break;
+    case csdstudio::core::NewFileKind::Node:
+        label = QStringLiteral("节点 (Node)");
+        defaultName = QStringLiteral("UntitledNode");
+        suffix = QStringLiteral(".csd");
+        filter = QStringLiteral("Cocos Studio CSD (*.csd)");
+        break;
+    case csdstudio::core::NewFileKind::SpriteSheet:
+    default:
+        label = QStringLiteral("图集 (SpriteSheet)");
+        defaultName = QStringLiteral("Untitled");
+        suffix = QStringLiteral(".csi");
+        filter = QStringLiteral("Cocos Studio SpriteSheet (*.csi)");
+        break;
+    }
+
+    QString startDir = startDirOverride;
+    if (startDir.isEmpty()) {
+        startDir = QString::fromStdString(paths_.csdRoot().string());
+        if (EditorDocument* doc = activeDocument(); doc && !doc->filePath().isEmpty()) {
+            startDir = QFileInfo(doc->filePath()).absolutePath();
+        }
+    }
+    if (startDir.isEmpty()) {
+        QMessageBox::information(
+            this, QStringLiteral("新建%1").arg(label),
+            QStringLiteral("请先通过「文件 → 切换工程 cocosstudio 目录…」挂载工程目录"));
+        return;
+    }
+
+    QString selected = QFileDialog::getSaveFileName(
+        this, QStringLiteral("新建%1").arg(label),
+        QDir(startDir).filePath(defaultName + suffix), filter, nullptr,
+        QFileDialog::DontConfirmOverwrite);
+    if (selected.isEmpty()) return;
+    if (!selected.endsWith(suffix, Qt::CaseInsensitive)) {
+        selected += suffix;
+    }
+
+    const QString name = QFileInfo(selected).completeBaseName();
+    if (name.isEmpty()) return;
+    if (QFileInfo::exists(selected) &&
+        QMessageBox::question(this, QStringLiteral("覆盖文件"),
+                              QStringLiteral("%1 已存在，是否覆盖？")
+                                  .arg(QDir::toNativeSeparators(selected))) != QMessageBox::Yes) {
+        return;
+    }
+
+    const QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const std::string xml = isSpriteSheet
+        ? csdstudio::core::makeCsiTemplate(name.toStdString(), uuid.toStdString())
+        : csdstudio::core::makeCsdTemplate(kind, name.toStdString(), uuid.toStdString());
+    QSaveFile file(selected);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+        file.write(xml.data(), static_cast<qint64>(xml.size())) != static_cast<qint64>(xml.size()) ||
+        !file.commit()) {
+        const QString err = file.errorString();
+        outputPanel_->appendLog(QStringLiteral("新建失败：%1").arg(err), true);
+        QMessageBox::critical(this, QStringLiteral("新建失败"), err);
+        return;
+    }
+    if (isSpriteSheet) {
+        outputPanel_->appendLog(
+            QStringLiteral("已新建图集：%1（图集编辑功能 TODO，暂不支持在编辑器内打开）")
+                .arg(QDir::toNativeSeparators(selected)));
+        return;
+    }
+    outputPanel_->appendLog(QStringLiteral("已新建%1：%2")
+                                .arg(label, QDir::toNativeSeparators(selected)));
+    openCsdFile(selected);
+}
+
+void MainWindow::onRenameResource(const QString& path) {
+    const QFileInfo info(path);
+    if (!info.exists()) return;
+    const QString targetPath = info.absoluteFilePath();
+    const QString subtreePrefix = info.isDir() ? targetPath + QLatin1Char('/') : QString();
+    for (const auto& doc : documents_) {
+        const QString docPath = QFileInfo(doc->filePath()).absoluteFilePath();
+        const bool openInEditor = info.isDir() ? docPath.startsWith(subtreePrefix)
+                                               : docPath == targetPath;
+        if (openInEditor) {
+            QMessageBox::information(
+                this, QStringLiteral("重命名"),
+                QStringLiteral("该文件（或文件夹内的文件）正在编辑器中打开，"
+                               "请先关闭对应标签页再重命名。"));
+            return;
+        }
+    }
+
+    bool ok = false;
+    QString newName = QInputDialog::getText(
+        this, QStringLiteral("重命名"), QStringLiteral("新名称："),
+        QLineEdit::Normal, info.fileName(), &ok);
+    if (!ok) return;
+    newName = newName.trimmed();
+    if (newName.isEmpty() || newName.contains('/') || newName.contains('\\')) {
+        QMessageBox::warning(this, QStringLiteral("重命名"),
+                             QStringLiteral("名称不能为空，也不能包含路径分隔符。"));
+        return;
+    }
+    if (newName == info.fileName()) return;
+    if (!QDir(info.absolutePath()).rename(info.fileName(), newName)) {
+        QMessageBox::warning(this, QStringLiteral("重命名"),
+                             QStringLiteral("无法重命名：%1").arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+    outputPanel_->appendLog(QStringLiteral("已重命名：%1 → %2")
+                                .arg(QDir::toNativeSeparators(path),
+                                     QDir::toNativeSeparators(
+                                         QDir(info.absolutePath()).filePath(newName))));
+}
+
+void MainWindow::onDeleteResource(const QString& path) {
+    const QFileInfo info(path);
+    if (!info.exists()) return;
+    const QString targetPath = info.absoluteFilePath();
+    const QString subtreePrefix = info.isDir() ? targetPath + QLatin1Char('/') : QString();
+    for (const auto& doc : documents_) {
+        const QString docPath = QFileInfo(doc->filePath()).absoluteFilePath();
+        const bool openInEditor = info.isDir() ? docPath.startsWith(subtreePrefix)
+                                               : docPath == targetPath;
+        if (openInEditor) {
+            QMessageBox::information(
+                this, QStringLiteral("删除"),
+                QStringLiteral("该文件（或文件夹内的文件）正在编辑器中打开，"
+                               "请先关闭对应标签页再删除。"));
+            return;
+        }
+    }
+
+    const QString question = info.isDir()
+        ? QStringLiteral("确定删除文件夹 %1 及其全部内容吗？此操作不可撤销。")
+        : QStringLiteral("确定删除 %1 吗？此操作不可撤销。");
+    if (QMessageBox::warning(this, QStringLiteral("删除"),
+                             question.arg(QDir::toNativeSeparators(path)),
+                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+        return;
+    }
+    const bool removed = info.isDir() ? QDir(path).removeRecursively() : QFile::remove(path);
+    if (!removed) {
+        QMessageBox::warning(this, QStringLiteral("删除"),
+                             QStringLiteral("无法删除：%1").arg(QDir::toNativeSeparators(path)));
+        return;
+    }
+    outputPanel_->appendLog(QStringLiteral("已删除：%1").arg(QDir::toNativeSeparators(path)));
 }
 
 void MainWindow::onOpenCsdDialog() {

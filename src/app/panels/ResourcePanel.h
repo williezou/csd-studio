@@ -2,6 +2,7 @@
 
 #include <QFileSystemModel>
 #include <QLabel>
+#include <QPoint>
 #include <QLineEdit>
 #include <QSortFilterProxyModel>
 #include <QTreeView>
@@ -17,13 +18,23 @@ public:
 
     void setRootPath(const QString& rootDir);
     QString rootPath() const { return rootPath_; }
+    void refresh();
 
 signals:
     void csdFileActivated(const QString& csdFilePath);
     void changeWorkspaceRequested();
+    // 右键菜单：targetDir 为新文件目标目录；kind 为 Scene/Layer/Node/SpriteSheet。
+    void newFileRequested(const QString& targetDir, const QString& kind);
+    void renameRequested(const QString& filePath);
+    void deleteRequested(const QString& filePath);
+    void statusMessage(const QString& message);
 
 private:
     void updatePreviewForPath(const QString& filePath);
+    void showContextMenu(const QPoint& pos);
+    void createFolder(const QString& targetDir);
+    void importResources(const QString& targetDir);
+    void revealInFinder(const QString& path);
 
     QString rootPath_;
     QLabel* rootLabel_ = nullptr;

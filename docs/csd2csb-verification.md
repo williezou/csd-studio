@@ -7,7 +7,7 @@
 - **全量 `.csd` 编译通过**，且每个产物立即通过 `flatbuffers::VerifyCSParseBinaryBuffer`。
 - **绝大多数同路径 `.csb` 与我方生成产物在任意节点、任意属性上完全一致**。
 - 剩余差异全部为"参考 `.csb` 与 `.csd` 源本就不同步"的真实差异，无一是 `csd2csb` 的序列化偏差。
-- 交付 `--check` 静态诊断，内置 4 条防呆规则（可全量审计现有工程）。
+- 交付 `--check` 静态诊断，内置 3 条防呆规则（可全量审计现有工程）。
 
 ## 2. 差异定性
 
@@ -41,7 +41,6 @@ build/csd2csb --check input.csd
 
 | 规则 | 触发条件 | 后果 |
 |---|---|---|
-| `RotationSkewMismatch` | 某节点 `RotationSkewX != RotationSkewY` | native `cchelper.cloneNode` 克隆该类节点时触发 `CCNode.cpp` 旋转断言卡死（H5 只打日志） |
 | `LoadingBarInvalidAttr` | `LoadingBarObjectData` 用了 `BarEnabled` 而非 `ProgressInfo` | Cocos Studio 3.10 XML 序列化不识别该属性 |
 | `InnerNodeSizeFloat` | `ScrollView/ListView` 的 `InnerNodeSize Width/Height` 含小数点 | Cocos Studio 3.10 C# `Int32.Parse` 直接崩 |
 | `EmptyProjectNodePath` | `ProjectNodeObjectData` 的 `FileData Path` 为空 | 官方序列化会退化成 `.csb` 字符串（当前版本已按原版 `find_last_of` 语义复刻，行为一致但属隐患，应补路径） |
@@ -51,9 +50,6 @@ build/csd2csb --check input.csd
 - `EmptyProjectNodePath`：少量命中（`--check` 输出与官方 `.csb` 退化为 `.csb` 的行为一致）
 - `LoadingBarInvalidAttr`：0
 - `InnerNodeSizeFloat`：0
-- `RotationSkewMismatch`：存量数据中较多，均为 CocoStudio 拖拽产生的万分之几度浮点残留（如 `0 / -0.0004`），肉眼不可见，**不影响编译与运行时展示，只在 native 克隆该节点时才可能卡死**。属存量数据，非本次引入。
-
-> RotationSkew 存量数量虽大但归类为警告：它反映的是"克隆场景"风险，若对应节点不参与克隆则无症状。审计按警告处理，不阻断导出。
 
 ## 5. 途中修复的两个序列化偏差
 

@@ -25,24 +25,6 @@ private:
     const CsdSerializer& serializer_;
 };
 
-class RotationSkewMismatchRule final : public ILintRule {
-public:
-    void checkNode(const LintNodeContext& nodeCtx, std::vector<LintIssue>& issues) const override {
-        const char* rotXStr = nodeCtx.element->Attribute("RotationSkewX");
-        const char* rotYStr = nodeCtx.element->Attribute("RotationSkewY");
-        if (rotXStr || rotYStr) {
-            float rx = rotXStr ? static_cast<float>(std::atof(rotXStr)) : 0.0f;
-            float ry = rotYStr ? static_cast<float>(std::atof(rotYStr)) : 0.0f;
-            if (rx != ry) {
-                issues.push_back({nodeCtx.nodeName, nodeCtx.ctype, "RotationSkewMismatch",
-                                  "RotationSkewX (" + std::string(rotXStr ? rotXStr : "0") +
-                                  ") != RotationSkewY (" + std::string(rotYStr ? rotYStr : "0") +
-                                  ") will trigger CCNode::getRotation() assertion on native"});
-            }
-        }
-    }
-};
-
 class LoadingBarInvalidAttrRule final : public ILintRule {
 public:
     void checkNode(const LintNodeContext& nodeCtx, std::vector<LintIssue>& issues) const override {
@@ -90,7 +72,6 @@ public:
 
 CsdLinter::CsdLinter(const CsdSerializer& serializer) {
     rules_.emplace_back(new UnsupportedCtypeRule(serializer));
-    rules_.emplace_back(new RotationSkewMismatchRule());
     rules_.emplace_back(new LoadingBarInvalidAttrRule());
     rules_.emplace_back(new InnerNodeSizeFloatRule());
     rules_.emplace_back(new EmptyProjectNodePathRule());

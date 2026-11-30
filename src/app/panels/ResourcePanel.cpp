@@ -1,12 +1,19 @@
 #include "app/panels/ResourcePanel.h"
 
+#include <QDesktopServices>
 #include <QDir>
+#include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QImageReader>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace csdstudio::app {
@@ -92,6 +99,10 @@ ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
                 updatePreviewForPath(fsModel_->filePath(srcIdx));
             });
 
+    treeView_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(treeView_, &QTreeView::customContextMenuRequested, this,
+            &ResourcePanel::showContextMenu);
+
     connect(treeView_, &QTreeView::doubleClicked, this,
             [this](const QModelIndex& index) {
                 if (!index.isValid()) return;
@@ -101,6 +112,135 @@ ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
                     emit csdFileActivated(path);
                 }
             });
+}
+
+void ResourcePanel::showContextMenu(const QPoint& pos) {
+    const QModelIndex proxyIndex = treeView_->indexAt(pos);
+    QString targetPath;
+    if (proxyIndex.isValid()) {
+        treeView_->setCurrentIndex(proxyIndex);
+        targetPath = fsModel_->filePath(proxyModel_->mapToSource(proxyIndex));
+    }
+    const QFileInfo targetInfo(targetPath);
+    const bool hasTarget = !targetPath.isEmpty() && targetInfo.exists();
+    const bool isDirectory = hasTarget && targetInfo.isDir();
+    const QString targetDir = isDirectory
+                                  ? targetInfo.absoluteFilePath()
+                                  : (hasTarget ? targetInfo.absolutePath() : rootPath_);
+    const bool targetIsRoot = !targetDir.isEmpty() &&
+        QFileInfo(targetDir).absoluteFilePath() == QFileInfo(rootPath_).absoluteFilePath();
+
+    QMenu menu(this);
+    QMenu* newFileMenu = menu.addMenu(QStringLiteral("新建文件 (New File)"));
+    newFileMenu->addAction(QStringLiteral("场景 (Scene)…"), this,
+                           [this, targetDir]() { emit newFileRequested(targetDir, QStringLiteral("Scene")); });
+    newFileMenu->addAction(QStringLiteral("图层 (Layer)…"), this,
+                           [this, targetDir]() { emit newFileRequested(targetDir, QStringLiteral("Layer")); });
+    newFileMenu->addAction(QStringLiteral("节点 (Node)…"), this,
+                           [this, targetDir]() { emit newFileRequested(targetDir, QStringLiteral("Node")); });
+    newFileMenu->addAction(QStringLiteral("图集 (SpriteSheet / .csi)…"), this,
+                           [this, targetDir]() { emit newFileRequested(targetDir, QStringLiteral("SpriteSheet")); });
+    newFileMenu->setEnabled(!targetDir.isEmpty() && QFileInfo(targetDir).isDir());
+
+    QAction* actNewFolder = menu.addAction(QStringLiteral("新建文件夹 (New Folder)…"), this,
+                                           [this, targetDir]() { createFolder(targetDir); });
+    actNewFolder->setEnabled(!targetDir.isEmpty() && QFileInfo(targetDir).isDir());
+
+    QAction* actImport = menu.addAction(QStringLiteral("导入资源 (Import Resources)…"), this,
+                                        [this, targetDir]() { importResources(targetDir); });
+    actImport->setEnabled(!targetDir.isEmpty() && QFileInfo(targetDir).isDir());
+
+    menu.addSeparator();
+    QAction* actRefresh = menu.addAction(QStringLiteral("刷新 (Refresh)"), this, &ResourcePanel::refresh);
+    actRefresh->setEnabled(!rootPath_.isEmpty());
+
+    menu.addSeparator();
+    QAction* actRename = menu.addAction(QStringLiteral("重命名 (Rename)…"), this,
+                                        [this, targetPath]() { emit renameRequested(targetPath); });
+    actRename->setEnabled(hasTarget && !targetIsRoot);
+    QAction* actDelete = menu.addAction(QStringLiteral("删除 (Delete)"), this,
+                                        [this, targetPath]() { emit deleteRequested(targetPath); });
+    actDelete->setEnabled(hasTarget && !targetIsRoot);
+
+    menu.addSeparator();
+    QAction* actReveal = menu.addAction(QStringLiteral("打开所在文件夹 (Open Containing Folder)"),
+                                        this, [this, targetPath]() { revealInFinder(targetPath); });
+    actReveal->setEnabled(hasTarget);
+
+    menu.exec(treeView_->viewport()->mapToGlobal(pos));
+}
+
+void ResourcePanel::createFolder(const QString& targetDir) {
+    bool ok = false;
+    QString name = QInputDialog::getText(this, QStringLiteral("新建文件夹"),
+                                         QStringLiteral("文件夹名称："), QLineEdit::Normal,
+                                         QStringLiteral("New Folder"), &ok);
+    if (!ok) return;
+    name = name.trimmed();
+    if (name.isEmpty() || name.contains('/') || name.contains('\\')) {
+        QMessageBox::warning(this, QStringLiteral("新建文件夹"),
+                             QStringLiteral("文件夹名称不能为空，也不能包含路径分隔符。"));
+        return;
+    }
+    const QDir dir(targetDir);
+    if (!dir.mkdir(name)) {
+        QMessageBox::warning(this, QStringLiteral("新建文件夹"),
+                             QStringLiteral("无法创建文件夹：%1").arg(QDir::toNativeSeparators(dir.filePath(name))));
+        return;
+    }
+    emit statusMessage(QStringLiteral("已新建文件夹：%1")
+                           .arg(QDir::toNativeSeparators(dir.filePath(name))));
+}
+
+void ResourcePanel::importResources(const QString& targetDir) {
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("导入资源"), targetDir,
+        QStringLiteral("支持资源 (*.png *.jpg *.jpeg *.plist *.fnt *.ttf *.csd *.csi);;所有文件 (*)"));
+    if (files.isEmpty()) return;
+
+    int imported = 0;
+    int skipped = 0;
+    for (const QString& source : files) {
+        const QFileInfo srcInfo(source);
+        const QString destination = QDir(targetDir).filePath(srcInfo.fileName());
+        if (QFileInfo::exists(destination)) {
+            const auto answer = QMessageBox::question(
+                this, QStringLiteral("文件已存在"),
+                QStringLiteral("%1 已存在，是否覆盖？").arg(srcInfo.fileName()));
+            if (answer != QMessageBox::Yes) {
+                ++skipped;
+                continue;
+            }
+            QFile::remove(destination);
+        }
+        if (!QFile::copy(source, destination)) {
+            QMessageBox::warning(this, QStringLiteral("导入失败"),
+                                 QStringLiteral("无法复制：%1").arg(QDir::toNativeSeparators(source)));
+            ++skipped;
+            continue;
+        }
+        ++imported;
+    }
+    emit statusMessage(QStringLiteral("已导入 %1 个资源到 %2%3")
+                           .arg(imported, 0)
+                           .arg(QDir::toNativeSeparators(targetDir))
+                           .arg(skipped > 0 ? QStringLiteral("（跳过 %1 个）").arg(skipped) : QString()));
+}
+
+void ResourcePanel::revealInFinder(const QString& path) {
+    const QFileInfo info(path);
+    if (!info.exists()) return;
+    const QString directory = info.isDir() ? info.absoluteFilePath() : info.absolutePath();
+    QDesktopServices::openUrl(QUrl::fromLocalFile(directory));
+}
+
+void ResourcePanel::refresh() {
+    if (rootPath_.isEmpty()) return;
+    const QString root = rootPath_;
+    fsModel_->setRootPath(QString());
+    const QModelIndex srcRoot = fsModel_->setRootPath(root);
+    treeView_->setRootIndex(proxyModel_->mapFromSource(srcRoot));
+    emit statusMessage(QStringLiteral("已刷新资源目录：%1").arg(QDir::toNativeSeparators(root)));
 }
 
 void ResourcePanel::setRootPath(const QString& rootDir) {

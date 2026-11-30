@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CSDStudio VERSION 0.2.0 LANGUAGES CXX)
+project(CSDStudio VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +27,7 @@ add_library(csdstudio_core STATIC
     src/core/xml/XmlDocument.cpp
     src/core/command/UndoStack.cpp
     src/core/scene/SceneModel.cpp
+    src/core/scene/CsdTemplates.cpp
     src/core/workspace/WorkspacePaths.cpp
 )
 
@@ -96,5 +97,5 @@ enable_testing()
 add_executable(test_csdstudio_core
     tests/test_csdstudio_core.cpp
 )
-target_link_libraries(test_csdstudio_core PRIVATE csdstudio_core)
+target_link_libraries(test_csdstudio_core PRIVATE csdstudio_core csd2csb_lib)
 add_test(NAME test_csdstudio_core COMMAND test_csdstudio_core)
