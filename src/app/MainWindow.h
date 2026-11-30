@@ -36,6 +36,7 @@ public:
     bool selectNodeByName(const QString& nodeName);
     bool createNodeForSmoke(const QString& ctype);
     bool clickInspectorCheckboxForSmoke(const QString& textFragment);
+    bool setInspectorSkewForSmoke(double skewX, double skewY);
     void openHierarchyContextMenuForSmoke();
     void applyLayoutPresetForSmoke(const QString& presetName);
     // Drops `ctype` at a viewport-local screen point exactly like a real drag would

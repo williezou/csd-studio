@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QMenuBar>
 #include <QCheckBox>
+#include <QDoubleSpinBox>
 #include <QMessageBox>
 #include <QSettings>
 #include <QStatusBar>
@@ -470,6 +471,15 @@ bool MainWindow::clickInspectorCheckboxForSmoke(const QString& textFragment) {
         }
     }
     return false;
+}
+
+bool MainWindow::setInspectorSkewForSmoke(double skewX, double skewY) {
+    auto* sx = inspectorPanel_->findChild<QDoubleSpinBox*>(QStringLiteral("spin_skew_x"));
+    auto* sy = inspectorPanel_->findChild<QDoubleSpinBox*>(QStringLiteral("spin_skew_y"));
+    if (!sx || !sy) return false;
+    sx->setValue(skewX);
+    sy->setValue(skewY);
+    return true;
 }
 
 void MainWindow::openHierarchyContextMenuForSmoke() {

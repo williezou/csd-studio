@@ -1,7 +1,14 @@
 #include "app/panels/WidgetBoxPanel.h"
 
+#include <QColor>
+#include <QFont>
+#include <QHash>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QMimeData>
+#include <QPainter>
+#include <QPixmap>
+#include <QPolygonF>
 #include <QVBoxLayout>
 
 #include "app/WidgetTypes.h"
@@ -11,6 +18,166 @@ namespace csdstudio::app {
 namespace {
 
 constexpr int kRoleCtype = Qt::UserRole + 1;
+
+// Small vector glyphs that sketch each widget's real UI shape (button pill, progress bar,
+// list rows, …) so the 控件 palette reads as a picture palette instead of plain text.
+QIcon makeWidgetIcon(const QString& ctype) {
+    static QHash<QString, QIcon> cache;
+    if (const auto it = cache.constFind(ctype); it != cache.constEnd()) {
+        return it.value();
+    }
+
+    QPixmap pm(40, 40); // 20x20 logical at 2x for crisp retina rendering
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+
+    const QColor stroke(150, 184, 228);
+    const QColor accent(79, 156, 255);
+    QColor fill = accent;
+    fill.setAlpha(48);
+    p.setPen(QPen(stroke, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(fill);
+
+    auto frame = [&p](qreal x, qreal y, qreal w, qreal h, qreal r = 2.5) {
+        p.drawRoundedRect(QRectF(x, y, w, h), r, r);
+    };
+    auto line = [&p](qreal x1, qreal y1, qreal x2, qreal y2) {
+        p.drawLine(QPointF(x1, y1), QPointF(x2, y2));
+    };
+    auto glyph = [&p, stroke](const QString& text, int pixelSize) {
+        QFont font;
+        font.setPixelSize(pixelSize);
+        font.setBold(true);
+        p.setFont(font);
+        p.setPen(stroke);
+        p.setBrush(Qt::NoBrush);
+        p.drawText(QRectF(0, 0, 20, 20), Qt::AlignCenter, text);
+    };
+
+    if (ctype == QLatin1String("SingleNodeObjectData")) {
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(10, 10), 3.0, 3.0);
+        line(10, 2.5, 10, 6.4);
+        line(10, 13.6, 10, 17.5);
+        line(2.5, 10, 6.4, 10);
+        line(13.6, 10, 17.5, 10);
+    } else if (ctype == QLatin1String("SpriteObjectData")) {
+        frame(2, 3.5, 16, 13);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(stroke, 1.1));
+        p.drawPolyline(QPolygonF({QPointF(4, 14.5), QPointF(7.5, 10), QPointF(10, 12.5),
+                                  QPointF(13, 8.5), QPointF(16.5, 14.5)}));
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawEllipse(QPointF(14.5, 6.5), 1.2, 1.2);
+    } else if (ctype == QLatin1String("ProjectNodeObjectData")) {
+        p.setBrush(Qt::NoBrush);
+        frame(2.5, 3.5, 10, 9);
+        p.setBrush(fill);
+        frame(7.5, 7.5, 10, 9);
+        p.setBrush(accent);
+        p.drawEllipse(QPointF(13, 12), 1.2, 1.2);
+    } else if (ctype == QLatin1String("ParticleObjectData")) {
+        p.setBrush(Qt::NoBrush);
+        line(10, 2.5, 10, 6.5);
+        line(10, 13.5, 10, 17.5);
+        line(2.5, 10, 6.5, 10);
+        line(13.5, 10, 17.5, 10);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawEllipse(QPointF(10, 10), 1.6, 1.6);
+        p.drawEllipse(QPointF(5, 5), 0.9, 0.9);
+        p.drawEllipse(QPointF(15, 15), 0.9, 0.9);
+    } else if (ctype == QLatin1String("ImageViewObjectData")) {
+        frame(2, 3.5, 16, 13);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(stroke, 1.1));
+        p.drawPolyline(QPolygonF({QPointF(4, 14.5), QPointF(7.5, 10), QPointF(10, 12.5),
+                                  QPointF(13, 8.5), QPointF(16.5, 14.5)}));
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawRect(QRectF(2.3, 3.8, 1.7, 1.7));
+        p.drawRect(QRectF(16.0, 14.5, 1.7, 1.7));
+    } else if (ctype == QLatin1String("ButtonObjectData")) {
+        frame(1.5, 5.5, 17, 9, 3.2);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(stroke, 1.2));
+        line(6, 10, 14, 10);
+    } else if (ctype == QLatin1String("TextObjectData")) {
+        glyph(QStringLiteral("T"), 13);
+    } else if (ctype == QLatin1String("TextBMFontObjectData")) {
+        p.setBrush(Qt::NoBrush);
+        line(5.5, 5, 14.5, 5);
+        line(10, 5, 10, 14);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        for (int i = 0; i < 3; ++i) {
+            p.drawEllipse(QPointF(7 + i * 3.0, 17), 0.8, 0.8);
+        }
+    } else if (ctype == QLatin1String("TextFieldObjectData")) {
+        frame(2, 5, 16, 10, 2);
+        p.setBrush(Qt::NoBrush);
+        line(5.5, 7.5, 5.5, 12.5);
+        p.setPen(QPen(stroke, 1.1));
+        line(8, 10, 14.5, 10);
+    } else if (ctype == QLatin1String("LoadingBarObjectData")) {
+        frame(2, 7, 16, 6, 3);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawRoundedRect(QRectF(2.6, 7.6, 8.6, 4.8), 2.4, 2.4);
+    } else if (ctype == QLatin1String("CheckBoxObjectData")) {
+        frame(2.5, 5.5, 9, 9, 2);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(stroke, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolyline(QPolygonF({QPointF(4.5, 10), QPointF(6.5, 12.2), QPointF(9.8, 7.8)}));
+        p.setPen(QPen(stroke, 1.1));
+        line(13.5, 8.5, 18, 8.5);
+        line(13.5, 11.5, 17, 11.5);
+    } else if (ctype == QLatin1String("SliderObjectData")) {
+        p.setBrush(Qt::NoBrush);
+        line(2.5, 12, 17.5, 12);
+        p.setPen(QPen(stroke, 1.2));
+        p.setBrush(accent);
+        p.drawEllipse(QPointF(13, 12), 2.6, 2.6);
+    } else if (ctype == QLatin1String("TextAtlasObjectData")) {
+        glyph(QStringLiteral("123"), 8);
+    } else if (ctype == QLatin1String("PanelObjectData")) {
+        frame(2, 3, 16, 14, 3);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(stroke, 1.0, Qt::DashLine));
+        frame(5, 6, 10, 8, 2);
+    } else if (ctype == QLatin1String("ScrollViewObjectData")) {
+        frame(2, 3, 16, 14);
+        p.setBrush(Qt::NoBrush);
+        line(14.5, 5, 14.5, 14);
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawRoundedRect(QRectF(14.0, 6.2, 1.6, 4.2), 0.8, 0.8);
+        p.drawPolygon(QPolygonF({QPointF(13.6, 15.2), QPointF(15.4, 15.2), QPointF(14.5, 16.8)}));
+    } else if (ctype == QLatin1String("ListViewObjectData")) {
+        frame(2.5, 3, 15, 3.6, 1.5);
+        frame(2.5, 8.2, 15, 3.6, 1.5);
+        frame(2.5, 13.4, 15, 3.6, 1.5);
+    } else if (ctype == QLatin1String("PageViewObjectData")) {
+        frame(2, 3, 16, 11.5);
+        p.setPen(Qt::NoPen);
+        for (int i = 0; i < 3; ++i) {
+            p.setBrush(i == 1 ? accent : QColor(stroke));
+            p.drawEllipse(QPointF(7 + i * 3.0, 17.2), 0.9, 0.9);
+        }
+    } else {
+        frame(2.5, 2.5, 15, 15, 3);
+    }
+    p.end();
+
+    const QIcon icon(pm);
+    cache.insert(ctype, icon);
+    return icon;
+}
 
 // Catalog tree that can start a drag carrying the Cocos Studio ctype, so widgets can
 // be dragged straight onto the canvas.
@@ -50,45 +217,45 @@ const std::vector<WidgetGroup>& widgetCatalog() {
     static const std::vector<WidgetGroup> kCatalog = {
         {"基础节点 (Nodes)",
          {
-             {"SingleNodeObjectData", "[N] Node (空节点)",
+             {"SingleNodeObjectData", "Node (空节点)",
               "SingleNodeObjectData — 空挂点与坐标分组容器"},
-             {"SpriteObjectData", "[S] Sprite (精灵)",
+             {"SpriteObjectData", "Sprite (精灵)",
               "SpriteObjectData — 标准精灵/图集子图"},
-             {"ProjectNodeObjectData", "[↗] ProjectNode (嵌套CSD)",
+             {"ProjectNodeObjectData", "ProjectNode (嵌套CSD)",
               "ProjectNodeObjectData — 引用其它 .csd 子界面"},
-             {"ParticleObjectData", "[*] Particle (粒子)",
+             {"ParticleObjectData", "Particle (粒子)",
               "ParticleObjectData — .plist 粒子特效"},
          }},
         {"常用 UI 控件 (Widgets)",
          {
-             {"ImageViewObjectData", "[I] ImageView (图片/九宫格)",
+             {"ImageViewObjectData", "ImageView (图片/九宫格)",
               "ImageViewObjectData — 支持 Scale9 九宫格拉伸"},
-             {"ButtonObjectData", "[B] Button (按钮)",
+             {"ButtonObjectData", "Button (按钮)",
               "ButtonObjectData — 三态图片 + 文本描边阴影按钮"},
-             {"TextObjectData", "[T] Text (文本标签)",
+             {"TextObjectData", "Text (文本标签)",
               "TextObjectData — TTF/系统字体文本，支持描边阴影"},
-             {"TextBMFontObjectData", "[F] TextBMFont (位图字)",
+             {"TextBMFontObjectData", "TextBMFont (位图字)",
               "TextBMFontObjectData — .fnt 位图字体"},
-             {"TextFieldObjectData", "[E] TextField (输入框)",
+             {"TextFieldObjectData", "TextField (输入框)",
               "TextFieldObjectData — 文本输入框"},
-             {"LoadingBarObjectData", "[LB] LoadingBar (进度条)",
+             {"LoadingBarObjectData", "LoadingBar (进度条)",
               "LoadingBarObjectData — 进度条控件"},
-             {"CheckBoxObjectData", "[CB] CheckBox (复选框)",
+             {"CheckBoxObjectData", "CheckBox (复选框)",
               "CheckBoxObjectData — 复选框控件"},
-             {"SliderObjectData", "[SL] Slider (滑动条)",
+             {"SliderObjectData", "Slider (滑动条)",
               "SliderObjectData — 滑动条控件"},
-             {"TextAtlasObjectData", "[TA] TextAtlas (数字图集)",
+             {"TextAtlasObjectData", "TextAtlas (数字图集)",
               "TextAtlasObjectData — 等宽字符图集标签"},
          }},
         {"布局容器 (Containers)",
          {
-             {"PanelObjectData", "[P] Panel (基础容器)",
+             {"PanelObjectData", "Panel (基础容器)",
               "PanelObjectData — 裁剪/单色/渐变色/九宫格背景容器"},
-             {"ScrollViewObjectData", "[SV] ScrollView (滚动层)",
+             {"ScrollViewObjectData", "ScrollView (滚动层)",
               "ScrollViewObjectData — 滚动视图容器"},
-             {"ListViewObjectData", "[LV] ListView (列表容器)",
+             {"ListViewObjectData", "ListView (列表容器)",
               "ListViewObjectData — 线性排列滚动列表"},
-             {"PageViewObjectData", "[PV] PageView (翻页容器)",
+             {"PageViewObjectData", "PageView (翻页容器)",
               "PageViewObjectData — 翻页容器"},
          }},
     };
@@ -104,7 +271,7 @@ WidgetBoxPanel::WidgetBoxPanel(QWidget* parent) : QWidget(parent) {
     tree_ = new WidgetTree(this);
     tree_->setHeaderHidden(true);
     tree_->setIndentation(14);
-    tree_->setIconSize(QSize(16, 16));
+    tree_->setIconSize(QSize(20, 20));
     // Drag a catalog entry onto the canvas to create that node under the cursor.
     tree_->setSelectionMode(QAbstractItemView::SingleSelection);
     tree_->setDragEnabled(true);
@@ -120,6 +287,7 @@ WidgetBoxPanel::WidgetBoxPanel(QWidget* parent) : QWidget(parent) {
 
         for (const auto& entry : group.entries) {
             auto* item = new QTreeWidgetItem(groupItem, {QString::fromUtf8(entry.label)});
+            item->setIcon(0, makeWidgetIcon(QString::fromUtf8(entry.ctype)));
             item->setData(0, kRoleCtype, QString::fromUtf8(entry.ctype));
             item->setToolTip(0, QString::fromUtf8(entry.description) +
                                     QStringLiteral("\n拖拽到画布：在落点处新建节点"

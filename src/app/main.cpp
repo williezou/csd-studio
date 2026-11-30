@@ -37,6 +37,9 @@ int main(int argc, char* argv[]) {
     double smokeDropY = 0.0;
     bool smokeDropCommit = true;
     bool smokeContextMenu = false;
+    bool smokeSkewSet = false;
+    double smokeSkewX = 0.0;
+    double smokeSkewY = 0.0;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == QLatin1String("--smoke-screenshot") && i + 1 < argc) {
@@ -55,6 +58,10 @@ int main(int argc, char* argv[]) {
             smokeDropCtype = QString::fromLocal8Bit(argv[++i]);
             smokeDropX = QString::fromLocal8Bit(argv[++i]).toDouble();
             smokeDropY = QString::fromLocal8Bit(argv[++i]).toDouble();
+        } else if (arg == QLatin1String("--smoke-set-skew") && i + 2 < argc) {
+            smokeSkewSet = true;
+            smokeSkewX = QString::fromLocal8Bit(argv[++i]).toDouble();
+            smokeSkewY = QString::fromLocal8Bit(argv[++i]).toDouble();
         } else if (arg == QLatin1String("--smoke-context-menu")) {
             smokeContextMenu = true;
         } else if (arg.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive) && QFileInfo::exists(arg)) {
@@ -71,13 +78,16 @@ int main(int argc, char* argv[]) {
     if (!smokeCheckboxText.isEmpty()) {
         win.clickInspectorCheckboxForSmoke(smokeCheckboxText);
     }
+    if (smokeSkewSet) {
+        win.setInspectorSkewForSmoke(smokeSkewX, smokeSkewY);
+    }
     if (!smokeLayout.isEmpty()) {
         win.applyLayoutPresetForSmoke(smokeLayout);
     }
     // Automated runs must not overwrite the user's remembered window layout.
     if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || !smokeLayout.isEmpty() ||
         !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() || !smokeCheckboxText.isEmpty() ||
-        !smokeDropCtype.isEmpty()) {
+        smokeSkewSet || !smokeDropCtype.isEmpty()) {
         app.setProperty("csdstudioSmoke", true);
     }
 

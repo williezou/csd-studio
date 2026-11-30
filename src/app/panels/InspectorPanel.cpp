@@ -353,36 +353,105 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         scLayout->addWidget(spSy, 1);
         xfForm->addRow(QStringLiteral("缩放 (Scale)"), scRow);
 
-        // Rotation (synchronized RotationSkewX == RotationSkewY to prevent native assertion!) + FlipX/FlipY
+        // Rotation (synchronized RotationSkewX == RotationSkewY to prevent native assertion!)
         auto* rotRow = new QWidget(xfBox);
         auto* rotLayout = new QHBoxLayout(rotRow);
         rotLayout->setContentsMargins(0, 0, 0, 0);
         rotLayout->setSpacing(6);
         auto* spRot = makeFloatSpin(-3600.0, 3600.0, 1.0, 2, node.rotationSkew.x, rotRow);
-        connect(spRot, &QDoubleSpinBox::valueChanged, this, [this, path](double deg) {
-            const float f = static_cast<float>(deg);
-            if (doc_ && doc_->session().setNodeRotationSkew(path, f, f, "insp-rot")) {
-                emit propertyEdited();
-            }
-        });
-        auto* chkFx = new QCheckBox(QStringLiteral("水平翻转"), rotRow);
+        spRot->setToolTip(QStringLiteral(
+            "同时写入 RotationSkewX / RotationSkewY（常规 2D 旋转）；需要分别设置倾斜请用下方 Skew X/Y"));
+        rotLayout->addWidget(spRot, 1);
+
+        // FlipX / FlipY kept on their own row so rotation is not crowded next to checkboxes.
+        auto* flipRow = new QWidget(xfBox);
+        auto* flipLayout = new QHBoxLayout(flipRow);
+        flipLayout->setContentsMargins(0, 0, 0, 0);
+        flipLayout->setSpacing(10);
+        auto* chkFx = new QCheckBox(QStringLiteral("水平翻转"), flipRow);
         chkFx->setChecked(node.flipX);
         connect(chkFx, &QCheckBox::toggled, this, [this, path](bool c) {
             if (doc_ && doc_->session().setNodeAttr(path, "FlipX", csdstudio::core::CsdEditorSession::formatBool(c))) {
                 emit propertyEdited();
             }
         });
-        auto* chkFy = new QCheckBox(QStringLiteral("垂直翻转"), rotRow);
+        auto* chkFy = new QCheckBox(QStringLiteral("垂直翻转"), flipRow);
         chkFy->setChecked(node.flipY);
         connect(chkFy, &QCheckBox::toggled, this, [this, path](bool c) {
             if (doc_ && doc_->session().setNodeAttr(path, "FlipY", csdstudio::core::CsdEditorSession::formatBool(c))) {
                 emit propertyEdited();
             }
         });
-        rotLayout->addWidget(spRot, 1);
-        rotLayout->addWidget(chkFx);
-        rotLayout->addWidget(chkFy);
-        xfForm->addRow(QStringLiteral("旋转 / 翻转"), rotRow);
+        flipLayout->addWidget(chkFx);
+        flipLayout->addWidget(chkFy);
+        flipLayout->addStretch(1);
+
+        // Skew X / Y (RotationSkewX / RotationSkewY). Legitimately editable as a skew pair, and
+        // legacy/imported CSDs often carry mismatched values that trip the native
+        // CCNode::getRotation() assertion — expose both so they can be inspected and aligned.
+        auto* skewRow = new QWidget(xfBox);
+        auto* skewLayout = new QHBoxLayout(skewRow);
+        skewLayout->setContentsMargins(0, 0, 0, 0);
+        skewLayout->setSpacing(4);
+        auto* spSkewX = makeFloatSpin(-3600.0, 3600.0, 1.0, 2, node.rotationSkew.x, skewRow);
+        spSkewX->setObjectName(QStringLiteral("spin_skew_x"));
+        spSkewX->setToolTip(QStringLiteral("RotationSkewX"));
+        auto* spSkewY = makeFloatSpin(-3600.0, 3600.0, 1.0, 2, node.rotationSkew.y, skewRow);
+        spSkewY->setObjectName(QStringLiteral("spin_skew_y"));
+        spSkewY->setToolTip(QStringLiteral("RotationSkewY"));
+        skewLayout->addWidget(new QLabel(QStringLiteral("X"), skewRow));
+        skewLayout->addWidget(spSkewX, 1);
+        skewLayout->addWidget(new QLabel(QStringLiteral("Y"), skewRow));
+        skewLayout->addWidget(spSkewY, 1);
+
+        auto* skewLabel = new QLabel(xfBox);
+        auto updateSkewIndicator = [skewLabel, spSkewX, spSkewY]() {
+            const bool mismatch =
+                std::fabs(spSkewX->value() - spSkewY->value()) > 0.0001;
+            skewLabel->setText(mismatch ? QStringLiteral("倾斜 (Skew) ⚠")
+                                        : QStringLiteral("倾斜 (Skew)"));
+            skewLabel->setToolTip(
+                mismatch
+                    ? QStringLiteral("RotationSkewX 与 RotationSkewY 不一致：native 下 "
+                                     "CCNode::getRotation() 可能断言，建议把 X/Y 调整为一致")
+                    : QStringLiteral("对应 CSD 的 RotationSkewX / RotationSkewY"));
+        };
+        updateSkewIndicator();
+
+        auto applySkew = [this, path, spSkewX, spSkewY, updateSkewIndicator]() {
+            if (doc_ && doc_->session().setNodeRotationSkew(path,
+                                                            static_cast<float>(spSkewX->value()),
+                                                            static_cast<float>(spSkewY->value()),
+                                                            "insp-skew")) {
+                emit propertyEdited();
+            }
+            updateSkewIndicator();
+        };
+        connect(spSkewX, &QDoubleSpinBox::valueChanged, this,
+                [spRot, applySkew](double v) {
+                    { QSignalBlocker blocker(spRot); spRot->setValue(v); }
+                    applySkew();
+                });
+        connect(spSkewY, &QDoubleSpinBox::valueChanged, this,
+                [applySkew](double) { applySkew(); });
+        connect(spRot, &QDoubleSpinBox::valueChanged, this,
+                [this, path, spSkewX, spSkewY, updateSkewIndicator](double deg) {
+                    const float f = static_cast<float>(deg);
+                    {
+                        QSignalBlocker bx(spSkewX);
+                        QSignalBlocker by(spSkewY);
+                        spSkewX->setValue(deg);
+                        spSkewY->setValue(deg);
+                    }
+                    if (doc_ && doc_->session().setNodeRotationSkew(path, f, f, "insp-rot")) {
+                        emit propertyEdited();
+                    }
+                    updateSkewIndicator();
+                });
+
+        xfForm->addRow(QStringLiteral("旋转 (Rotation)"), rotRow);
+        xfForm->addRow(QStringLiteral("翻转 (Flip)"), flipRow);
+        xfForm->addRow(skewLabel, skewRow);
 
         // Margins (L / R / T / B)
         auto* mgRow = new QWidget(xfBox);

@@ -184,6 +184,16 @@ void testStructuralNodeEditing() {
     assert(!session.renameNode({}, "RootRename"));
     assert(!session.renameNode(buttonPath, ""));
 
+    // ---- Skew X / Y are independently editable (倾斜) ----
+    assert(session.setNodeRotationSkew(buttonPath, 7.0f, -3.0f, "test-skew"));
+    assert(session.nodeAt(buttonPath)->rotationSkew.x == 7.0f);
+    assert(session.nodeAt(buttonPath)->rotationSkew.y == -3.0f);
+    assert(session.xmlDocument().source().find("RotationSkewX=\"7.0000\"") != std::string::npos);
+    assert(session.xmlDocument().source().find("RotationSkewY=\"-3.0000\"") != std::string::npos);
+    assert(session.undo());
+    assert(session.nodeAt(buttonPath)->rotationSkew.x == 0.0f);
+    assert(session.nodeAt(buttonPath)->rotationSkew.y == 0.0f);
+
     // ---- Duplicate the label, inserted right after the original ----
     std::vector<int> duplicatePath;
     assert(session.duplicateNode({0}, &duplicatePath));
