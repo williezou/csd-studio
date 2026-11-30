@@ -131,7 +131,7 @@ ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
     previewThumb_->setStyleSheet(QStringLiteral("background: #1a1b1f; border: 1px solid #383a42; border-radius: 3px;"));
     prevLayout->addWidget(previewThumb_);
 
-    previewMeta_ = new QLabel(QStringLiteral("双击 .csd 在中央标签页打开"), previewBox);
+    previewMeta_ = new QLabel(QStringLiteral("双击 .csd / .csi 打开"), previewBox);
     previewMeta_->setWordWrap(true);
     previewMeta_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
     prevLayout->addWidget(previewMeta_, 1);
@@ -157,6 +157,8 @@ ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
                 const QString path = fsModel_->filePath(srcIdx);
                 if (path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) {
                     emit csdFileActivated(path);
+                } else if (path.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) {
+                    emit csiFileActivated(path);
                 }
             });
 }

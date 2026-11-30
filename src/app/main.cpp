@@ -34,7 +34,7 @@ int main(int argc, char* argv[]) {
     csdstudio::app::MainWindow win(paths);
     win.show();
 
-    // Open any .csd files passed via CLI arguments (and optional --smoke-screenshot <png>)
+    // Open any .csd / .csi files passed via CLI arguments (and optional --smoke-screenshot <png>)
     QString smokeScreenshotPath;
     QString smokeSelectName;
     QStringList smokeCreates;
@@ -84,7 +84,9 @@ int main(int argc, char* argv[]) {
             smokeContextMenu = true;
         } else if (arg == QLatin1String("--smoke-help-menu")) {
             smokeHelpMenu = true;
-        } else if (arg.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive) && QFileInfo::exists(arg)) {
+        } else if ((arg.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive) ||
+                    arg.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) &&
+                   QFileInfo::exists(arg)) {
             win.openCsdFile(arg);
         }
     }
@@ -131,7 +133,11 @@ int main(int argc, char* argv[]) {
 
     if (!smokeScreenshotPath.isEmpty()) {
         QTimer::singleShot(400, &win, [&win, &app, smokeScreenshotPath]() {
-            win.grab().save(smokeScreenshotPath);
+            QWidget* target = &win;
+            for (QWidget* candidate : QApplication::topLevelWidgets()) {
+                if (candidate != &win && candidate->isVisible()) target = candidate;
+            }
+            target->grab().save(smokeScreenshotPath);
             app.quit();
         });
     }

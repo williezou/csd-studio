@@ -82,7 +82,7 @@ std::string makeCsiTemplate(const std::string& name, const std::string& uuid) {
            "ctype=\"PlistInfoData\">\n"
         << "    <ImageFiles>\n"
         << "    </ImageFiles>\n"
-        << "    <MaxSize Width=\"1024\" Height=\"512\" />\n"
+        << "    <MaxSize Width=\"1024\" Height=\"1024\" />\n"
         << "  </Content>\n"
         << "</PlistInfoProjectFile>\n";
     return out.str();

@@ -22,6 +22,7 @@ public:
 
 signals:
     void csdFileActivated(const QString& csdFilePath);
+    void csiFileActivated(const QString& csiFilePath);
     void changeWorkspaceRequested();
     // 右键菜单：targetDir 为新文件目标目录；kind 为 Scene/Layer/Node/SpriteSheet。
     void newFileRequested(const QString& targetDir, const QString& kind);

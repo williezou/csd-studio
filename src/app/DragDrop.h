@@ -3,6 +3,7 @@
 #include <QFileInfo>
 #include <QMimeData>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 namespace csdstudio::app {
@@ -11,21 +12,28 @@ namespace csdstudio::app {
 // accepts text/uri-list so files can be dragged in from Finder.
 inline constexpr const char* kResourcePathMimeType = "application/x-csdstudio-resource-path";
 
-inline QString localResourcePathFromMime(const QMimeData* mime) {
-    if (!mime) return {};
+inline QStringList localResourcePathsFromMime(const QMimeData* mime) {
+    QStringList paths;
+    if (!mime) return paths;
     const QString format = QString::fromLatin1(kResourcePathMimeType);
     if (mime->hasFormat(format)) {
         const QString path = QString::fromUtf8(mime->data(format)).trimmed();
-        if (!path.isEmpty()) return path;
+        if (!path.isEmpty()) paths.push_back(path);
     }
     if (mime->hasUrls()) {
         for (const QUrl& url : mime->urls()) {
             if (!url.isLocalFile()) continue;
             const QString path = url.toLocalFile();
-            if (!path.isEmpty()) return path;
+            if (!path.isEmpty()) paths.push_back(path);
         }
     }
-    return {};
+    paths.removeDuplicates();
+    return paths;
+}
+
+inline QString localResourcePathFromMime(const QMimeData* mime) {
+    const QStringList paths = localResourcePathsFromMime(mime);
+    return paths.isEmpty() ? QString() : paths.first();
 }
 
 inline bool isLocalFileFromMime(const QMimeData* mime) {

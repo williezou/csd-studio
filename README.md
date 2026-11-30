@@ -7,10 +7,11 @@
 1. **Cocos Studio v3.10 风格的可停靠工作台（Qt 6 Native）**
    - **默认「推荐布局」**：左上「控件」库与左下「资源」常驻可见，中下「对象结构」与「输出与静态检查」左右并排，右侧「属性」检查器。
    - **双预设 + 自由定制**：`视图 → 窗口布局` 可在「推荐布局（控件/资源常显）」与「经典 Cocos Studio 布局（对象结构 | 控件 Tab 化）」之间切换；所有面板均可拖拽、分屏、Tab 合并或浮动，退出时自动记忆布局与窗口尺寸，下次启动原样恢复。
-   - **文件 → 新建**：直接生成 Cocos Studio 3.10 兼容的 `场景 (Scene)` / `图层 (Layer)` / `节点 (Node)` `.csd`，以及 `图集 (SpriteSheet)` `.csi` 工程骨架（图集编辑功能 TODO）；新文件自动打开并可立即拖拽控件。
+   - **文件 → 新建**：直接生成 Cocos Studio 3.10 兼容的 `场景 (Scene)` / `图层 (Layer)` / `节点 (Node)` `.csd`，以及 `图集 (SpriteSheet)` `.csi` 工程骨架；新文件自动打开并可立即拖拽控件。
+   - **图集编辑器 (`.csi`)**：双击资源树中的 `.csi` 或新建图集即可打开；支持从资源树/Finder 拖入、添加/删除/上移/下移子图，编辑导出格式、MaxRects 排序、纹理间隔、正方形图集尺寸（128..4096，2 的幂次）、允许旋转、允许任意尺寸与裁剪透明边 (Alpha)；右侧实时显示 MaxRects 打包预览，并可一键生成 Cocos/TexturePacker 兼容的 `.plist` + PNG/JPG 到工程 `res` 对应目录。
    - **「对象结构」**：纯净场景节点树（剥离 XML 属性子标签），支持类型徽标、显隐眼睛、防误触锁定、关键字实时过滤，以及 17 种标准控件分类库。
    - **资源树右键菜单**：新建文件、新建文件夹、导入资源、刷新、重命名、删除、打开所在文件夹；会保护正在编辑器中打开的文件不被误删/误改名。
-   - **「资源」**：实时挂载工作区 `cocosstudio` 工程目录树与缩略图尺寸预览，双击任意 `.csd` 在中央多文档标签栏打开。
+   - **「资源」**：实时挂载工作区 `cocosstudio` 工程目录树与缩略图尺寸预览，双击任意 `.csd` 在中央多文档标签栏打开，双击 `.csi` 打开图集编辑器。
    - **中央「多标签原生场景视口」**：基于原生 `QWidget` + `QPainter` 的按需重绘（静止 0% CPU/GPU，拖拽满帧跟手），内置标尺、网格、原点十字、设计分辨率参考框、8 控制点缩放框、锚点准星与智能吸附线；直接解析 PNG / TexturePacker `.plist` 子图（含旋转裁剪还原）、九宫格、TTF 描边阴影、`.fnt` 位图字与嵌套 `ProjectNode`。
    - **右侧「属性」检查器**：单击节点后按控件 `ctype` 动态展示结构化分组表单（常规、位置与尺寸（含旋转/翻转/倾斜）、边距、颜色与透明度、九宫格、控件专属特性），修改实时同步画布；`RotationSkewX` 与 `RotationSkewY` 可在「倾斜 (Skew)」行独立编辑，两者不一致时行标题显示 ⚠，便于手动对齐。文件引用字段（图片 / 字体 / FNT / 子 CSD）支持从左侧资源树直接拖入，也支持从 Finder 拖入本地文件。
    - **控件拖拽上画布**：「控件」库为 17 类控件程序化绘制矢量小图标（按钮胶囊、进度条、列表行、翻页点等）配合名称展示；拖任意控件到画布，实时显示虚线落点预览，松手即在落点处新建节点——落点所在的容器（Panel / ScrollView / Button / 空节点等）自动成为父节点，坐标与 LayoutComponent 边距按落点换算；落在普通控件上则成为其兄弟节点。拖拽失败可 ⌘Z 撤销。
@@ -37,7 +38,7 @@ cmake --build build
 # 2. 运行核心层单元测试（若发现工作区，会额外做全量 CSD 扫描校验）
 ctest --test-dir build --output-on-failure
 
-# 3. 启动 CSD Studio 原生桌面工作台（可选传入初始打开的 .csd）
+# 3. 启动 CSD Studio 原生桌面工作台（可选传入初始打开的 .csd / .csi）
 ./build/CSDStudio
 ```
 
@@ -93,7 +94,7 @@ COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> 
 - `csd2csb/`：原生 `CSD → CSB` C++ 序列化库与 CLI（阶段 1）
 - `src/core/`：`csdstudio_core` 纯 C++17 核心库（原位 XML 引擎、纯净 `SceneNode` 聚合模型、`UndoStack`、工作区路径解析）
 - `src/renderer/`：图集 `.plist` / 散图 / 字体 / BMFont / 子 CSD 缓存与渲染支撑
-- `src/app/`：Qt 6 五区停靠主窗口、多标签文档会话、`SceneViewport` 交互画布与各停靠面板
+- `src/app/`：Qt 6 五区停靠主窗口、多标签文档会话、`SceneViewport` 交互画布、图集编辑器（`atlas/`）与各停靠面板
 - `tests/`：C++ 核心层单元测试与真实工程扫描测试
 - `third_party/cocos2d-x/`：内置的 cocos2d-x 头文件子集与 tinyxml2 / flatbuffers（含各自许可证）
 - `docs/`：[调研与架构方案](docs/research-and-plan.md)、[csd2csb 阶段 1 验证报告](docs/csd2csb-verification.md)

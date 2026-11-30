@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CSDStudio VERSION 1.0.1 LANGUAGES CXX)
+project(CSDStudio VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,6 +68,18 @@ add_executable(CSDStudio
     src/app/panels/InspectorPanel.cpp
     src/app/panels/OutputPanel.h
     src/app/panels/OutputPanel.cpp
+    src/app/atlas/SpriteSheetDocument.h
+    src/app/atlas/SpriteSheetDocument.cpp
+    src/app/atlas/AtlasPacker.h
+    src/app/atlas/AtlasPacker.cpp
+    src/app/atlas/AtlasImage.h
+    src/app/atlas/AtlasImage.cpp
+    src/app/atlas/AtlasExporter.h
+    src/app/atlas/AtlasExporter.cpp
+    src/app/atlas/AtlasPreviewWidget.h
+    src/app/atlas/AtlasPreviewWidget.cpp
+    src/app/atlas/SpriteSheetEditorDialog.h
+    src/app/atlas/SpriteSheetEditorDialog.cpp
     src/renderer/AssetCache.h
     src/renderer/AssetCache.cpp
 )
@@ -100,3 +112,37 @@ add_executable(test_csdstudio_core
 )
 target_link_libraries(test_csdstudio_core PRIVATE csdstudio_core csd2csb_lib)
 add_test(NAME test_csdstudio_core COMMAND test_csdstudio_core)
+
+add_executable(test_sprite_sheet_document
+    tests/test_sprite_sheet_document.cpp
+    src/app/atlas/SpriteSheetDocument.cpp
+)
+target_include_directories(test_sprite_sheet_document PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_sprite_sheet_document PRIVATE Qt6::Core)
+add_test(NAME test_sprite_sheet_document COMMAND test_sprite_sheet_document)
+
+add_executable(test_atlas_packer
+    tests/test_atlas_packer.cpp
+    src/app/atlas/AtlasPacker.cpp
+)
+target_include_directories(test_atlas_packer PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_atlas_packer PRIVATE Qt6::Core)
+add_test(NAME test_atlas_packer COMMAND test_atlas_packer)
+
+add_executable(test_atlas_exporter
+    tests/test_atlas_exporter.cpp
+    src/app/atlas/AtlasExporter.cpp
+    src/app/atlas/AtlasImage.cpp
+    src/app/atlas/AtlasPacker.cpp
+    src/app/atlas/SpriteSheetDocument.cpp
+    src/renderer/AssetCache.cpp
+)
+target_include_directories(test_atlas_exporter PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_atlas_exporter PRIVATE csdstudio_core Qt6::Core Qt6::Gui)
+add_test(NAME test_atlas_exporter COMMAND test_atlas_exporter)

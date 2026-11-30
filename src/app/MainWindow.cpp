@@ -1,6 +1,7 @@
 #include "app/MainWindow.h"
 
 #include "app/WidgetTypes.h"
+#include "app/atlas/SpriteSheetEditorDialog.h"
 
 #include <QActionGroup>
 #include <QApplication>
@@ -161,6 +162,7 @@ void MainWindow::setupDockPanels() {
 
     // Wire panel signals
     connect(resourcePanel_, &ResourcePanel::csdFileActivated, this, &MainWindow::openCsdFile);
+    connect(resourcePanel_, &ResourcePanel::csiFileActivated, this, &MainWindow::openCsiFile);
     connect(resourcePanel_, &ResourcePanel::changeWorkspaceRequested, this, &MainWindow::onChangeWorkspaceDir);
     connect(resourcePanel_, &ResourcePanel::newFileRequested, this,
             [this](const QString& targetDir, const QString& kind) {
@@ -372,7 +374,7 @@ void MainWindow::setupMenusAndToolbar() {
     newMenu->addAction(QStringLiteral("图集 (SpriteSheet / .csi)…"), this, [this]() {
         onCreateNewFile(csdstudio::core::NewFileKind::SpriteSheet);
     });
-    QAction* actOpen = fileMenu->addAction(QStringLiteral("打开 CSD 文件…"), QKeySequence::Open,
+    QAction* actOpen = fileMenu->addAction(QStringLiteral("打开 CSD / 图集文件…"), QKeySequence::Open,
                                            this, &MainWindow::onOpenCsdDialog);
     fileMenu->addAction(QStringLiteral("切换工程 cocosstudio 目录…"), this, &MainWindow::onChangeWorkspaceDir);
     fileMenu->addSeparator();
@@ -590,6 +592,10 @@ bool MainWindow::selectNodeByName(const QString& nodeName) {
 }
 
 bool MainWindow::openCsdFile(const QString& filePath) {
+    if (filePath.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) {
+        return openCsiFile(filePath);
+    }
+
     const QString cleanPath = QFileInfo(filePath).canonicalFilePath().isEmpty()
                                   ? filePath
                                   : QFileInfo(filePath).canonicalFilePath();
@@ -629,6 +635,41 @@ bool MainWindow::openCsdFile(const QString& filePath) {
     docTabBar_->setCurrentIndex(newTabIdx);
 
     outputPanel_->setLintIssues(QFileInfo(cleanPath).fileName(), issues);
+    return true;
+}
+
+bool MainWindow::openCsiFile(const QString& filePath) {
+    const QString canonical = QFileInfo(filePath).canonicalFilePath().isEmpty()
+                                  ? QFileInfo(filePath).absoluteFilePath()
+                                  : QFileInfo(filePath).canonicalFilePath();
+
+    for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
+        const QString openPath = QFileInfo(dialog->filePath()).canonicalFilePath().isEmpty()
+                                     ? QFileInfo(dialog->filePath()).absoluteFilePath()
+                                     : QFileInfo(dialog->filePath()).canonicalFilePath();
+        if (openPath == canonical) {
+            dialog->show();
+            dialog->raise();
+            dialog->activateWindow();
+            return true;
+        }
+    }
+
+    auto* dialog = new SpriteSheetEditorDialog(paths_, canonical, this);
+    if (!dialog->isValid()) {
+        delete dialog;
+        return false;
+    }
+    connect(dialog, &SpriteSheetEditorDialog::statusMessage, this,
+            [this](const QString& message) { outputPanel_->appendLog(message); });
+    connect(dialog, &SpriteSheetEditorDialog::atlasGenerated, this,
+            [this](const QString& plistPath) {
+                // Drop cached plist/atlas images so any open CSD previews use the new texture.
+                assetCache_->clear();
+                outputPanel_->appendLog(QStringLiteral("图集缓存已刷新：%1")
+                                            .arg(QDir::toNativeSeparators(plistPath)));
+            });
+    dialog->show();
     return true;
 }
 
@@ -911,9 +952,9 @@ void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
         return;
     }
     if (isSpriteSheet) {
-        outputPanel_->appendLog(
-            QStringLiteral("已新建图集：%1（图集编辑功能 TODO，暂不支持在编辑器内打开）")
-                .arg(QDir::toNativeSeparators(selected)));
+        outputPanel_->appendLog(QStringLiteral("已新建图集：%1")
+                                    .arg(QDir::toNativeSeparators(selected)));
+        openCsiFile(selected);
         return;
     }
     outputPanel_->appendLog(QStringLiteral("已新建%1：%2")
@@ -935,6 +976,19 @@ void MainWindow::onRenameResource(const QString& path) {
                 this, QStringLiteral("重命名"),
                 QStringLiteral("该文件（或文件夹内的文件）正在编辑器中打开，"
                                "请先关闭对应标签页再重命名。"));
+            return;
+        }
+    }
+
+    for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
+        const QString dialogPath = QFileInfo(dialog->filePath()).absoluteFilePath();
+        const bool openInEditor = info.isDir() ? dialogPath.startsWith(subtreePrefix)
+                                               : dialogPath == targetPath;
+        if (openInEditor) {
+            QMessageBox::information(
+                this, QStringLiteral("重命名"),
+                QStringLiteral("该图集（或文件夹内的文件）正在图集编辑器中打开，"
+                               "请先关闭编辑器再重命名。"));
             return;
         }
     }
@@ -980,6 +1034,19 @@ void MainWindow::onDeleteResource(const QString& path) {
         }
     }
 
+    for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
+        const QString dialogPath = QFileInfo(dialog->filePath()).absoluteFilePath();
+        const bool openInEditor = info.isDir() ? dialogPath.startsWith(subtreePrefix)
+                                               : dialogPath == targetPath;
+        if (openInEditor) {
+            QMessageBox::information(
+                this, QStringLiteral("删除"),
+                QStringLiteral("该图集（或文件夹内的文件）正在图集编辑器中打开，"
+                               "请先关闭编辑器再删除。"));
+            return;
+        }
+    }
+
     const QString question = info.isDir()
         ? QStringLiteral("确定删除文件夹 %1 及其全部内容吗？此操作不可撤销。")
         : QStringLiteral("确定删除 %1 吗？此操作不可撤销。");
@@ -1000,7 +1067,8 @@ void MainWindow::onDeleteResource(const QString& path) {
 void MainWindow::onOpenCsdDialog() {
     const QString startDir = QString::fromStdString(paths_.csdRoot().string());
     const QStringList files = QFileDialog::getOpenFileNames(
-        this, QStringLiteral("打开 CSD 文件"), startDir, QStringLiteral("Cocos Studio CSD (*.csd)"));
+        this, QStringLiteral("打开 CSD / 图集文件"), startDir,
+        QStringLiteral("Cocos Studio (*.csd *.csi)"));
     for (const QString& f : files) {
         openCsdFile(f);
     }
@@ -1352,6 +1420,12 @@ void MainWindow::closeEvent(QCloseEvent* event) {
                 }
             }
             break;
+        }
+    }
+    for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
+        if (!dialog->close()) {
+            event->ignore();
+            return;
         }
     }
     event->accept();

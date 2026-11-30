@@ -1,0 +1,687 @@
+#include "app/atlas/SpriteSheetEditorDialog.h"
+
+#include "app/DragDrop.h"
+#include "app/atlas/AtlasExporter.h"
+#include "app/atlas/AtlasPreviewWidget.h"
+#include "core/workspace/WorkspacePaths.h"
+
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QColor>
+#include <QComboBox>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QIcon>
+#include <QImage>
+#include <QImageReader>
+#include <QItemSelection>
+#include <QItemSelectionModel>
+#include <QKeySequence>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPixmap>
+#include <QPushButton>
+#include <QShortcut>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QSplitter>
+#include <QTableWidget>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <filesystem>
+#include <functional>
+
+namespace csdstudio::app {
+
+class AtlasImageTable : public QTableWidget {
+public:
+    explicit AtlasImageTable(QWidget* parent = nullptr) : QTableWidget(parent) {
+        setAcceptDrops(true);
+        viewport()->setAcceptDrops(true);
+        setDropIndicatorShown(true);
+        setDragDropOverwriteMode(false);
+    }
+
+    std::function<void(const QStringList&)> filesDropped;
+
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (!localResourcePathsFromMime(event->mimeData()).isEmpty()) {
+            event->acceptProposedAction();
+            return;
+        }
+        QTableWidget::dragEnterEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (!localResourcePathsFromMime(event->mimeData()).isEmpty()) {
+            event->acceptProposedAction();
+            return;
+        }
+        QTableWidget::dragMoveEvent(event);
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        const QStringList paths = localResourcePathsFromMime(event->mimeData());
+        if (!paths.isEmpty()) {
+            if (filesDropped) filesDropped(paths);
+            event->acceptProposedAction();
+            return;
+        }
+        QTableWidget::dropEvent(event);
+    }
+};
+
+namespace {
+
+QString resolvedPath(const core::WorkspacePaths& paths, const QString& relativePath) {
+    const std::filesystem::path resolved = paths.resolveAsset(relativePath.toStdString());
+    return resolved.empty() ? QString() : QString::fromStdString(resolved.string());
+}
+
+QIcon thumbnailIcon(const QString& absolutePath, QSize* imageSize) {
+    QImageReader reader(absolutePath);
+    reader.setAutoTransform(true);
+    const QSize sourceSize = reader.size();
+    if (!sourceSize.isValid()) return {};
+
+    if (imageSize) *imageSize = sourceSize;
+    QSize targetSize = sourceSize.scaled(44, 28, Qt::KeepAspectRatio);
+    targetSize = targetSize.expandedTo(QSize(1, 1));
+    reader.setScaledSize(targetSize);
+    const QImage image = reader.read();
+    if (image.isNull()) return {};
+    return QIcon(QPixmap::fromImage(image));
+}
+
+} // namespace
+
+SpriteSheetEditorDialog::SpriteSheetEditorDialog(const core::WorkspacePaths& paths,
+                                                 const QString& filePath,
+                                                 QWidget* parent)
+    : QDialog(parent), paths_(paths) {
+    setAttribute(Qt::WA_DeleteOnClose);
+    setWindowModality(Qt::NonModal);
+    setWindowTitle(QStringLiteral("图集编辑器"));
+    resize(1120, 720);
+
+    buildUi();
+
+    QString error;
+    if (!document_.loadFromFile(filePath, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法打开图集"), error);
+        return;
+    }
+
+    valid_ = true;
+    populateForm();
+    refreshTable();
+    refreshPreview();
+    updateTitle();
+}
+
+void SpriteSheetEditorDialog::buildUi() {
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(10, 10, 10, 10);
+    root->setSpacing(8);
+
+    auto* header = new QHBoxLayout();
+    header->setSpacing(8);
+    pathLabel_ = new QLabel(this);
+    pathLabel_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
+    pathLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    header->addWidget(pathLabel_, 1);
+    root->addLayout(header);
+
+    auto* splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setChildrenCollapsible(false);
+
+    auto* left = new QWidget(splitter);
+    auto* leftLayout = new QVBoxLayout(left);
+    leftLayout->setContentsMargins(0, 0, 0, 0);
+    leftLayout->setSpacing(8);
+
+    auto* propertyGroup = new QGroupBox(QStringLiteral("图集属性"), left);
+    auto* propertyForm = new QFormLayout(propertyGroup);
+    propertyForm->setContentsMargins(10, 12, 10, 10);
+    propertyForm->setSpacing(6);
+    propertyForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+    nameEdit_ = new QLineEdit(propertyGroup);
+    propertyForm->addRow(QStringLiteral("工程名称"), nameEdit_);
+
+    exportTypeCombo_ = new QComboBox(propertyGroup);
+    exportTypeCombo_->setEditable(true);
+    exportTypeCombo_->addItems({QStringLiteral("Png"), QStringLiteral("Jpg")});
+    exportTypeCombo_->setToolTip(QStringLiteral("写入 Content/@ExportType，Cocos Studio 3.10 常用 Png"));
+    propertyForm->addRow(QStringLiteral("导出格式"), exportTypeCombo_);
+
+    sortAlgorithmCombo_ = new QComboBox(propertyGroup);
+    sortAlgorithmCombo_->setEditable(true);
+    sortAlgorithmCombo_->addItem(QStringLiteral("MaxRects"));
+    sortAlgorithmCombo_->setToolTip(QStringLiteral("写入 Content/@SortAlgorithm；预览始终按 MaxRects 估算"));
+    propertyForm->addRow(QStringLiteral("排序算法"), sortAlgorithmCombo_);
+
+    paddingSpin_ = new QSpinBox(propertyGroup);
+    paddingSpin_->setRange(0, 64);
+    paddingSpin_->setSuffix(QStringLiteral(" px"));
+    paddingSpin_->setToolTip(
+        QStringLiteral("不同纹理之间的间隔，同时保留图集四周留白；对应 Content/@PicturePadding"));
+    propertyForm->addRow(QStringLiteral("纹理间隔"), paddingSpin_);
+
+    maxSizeCombo_ = new QComboBox(propertyGroup);
+    for (int side = 128; side <= 4096; side *= 2) {
+        maxSizeCombo_->addItem(QStringLiteral("%1 × %2").arg(side).arg(side), side);
+    }
+    maxSizeCombo_->setToolTip(
+        QStringLiteral("OpenGL 纹理使用正方形 2 的幂次边长；最大 4096 × 4096"));
+    propertyForm->addRow(QStringLiteral("图集尺寸"), maxSizeCombo_);
+
+    auto* flagsRow = new QWidget(propertyGroup);
+    auto* flagsLayout = new QHBoxLayout(flagsRow);
+    flagsLayout->setContentsMargins(0, 0, 0, 0);
+    flagsLayout->setSpacing(10);
+    allowRotationCheck_ = new QCheckBox(QStringLiteral("允许旋转"), flagsRow);
+    allowAnySizeCheck_ = new QCheckBox(QStringLiteral("允许任意尺寸"), flagsRow);
+    allowTrimCheck_ = new QCheckBox(QStringLiteral("裁剪透明边 (Alpha)"), flagsRow);
+    allowRotationCheck_->setToolTip(
+        QStringLiteral("允许 MaxRects 将纹理旋转 90° 以更紧凑地打包"));
+    allowAnySizeCheck_->setToolTip(
+        QStringLiteral("写入 .csi 的 AllowAnySize；当前预览/生成固定使用正方形 2 次幂尺寸"));
+    allowTrimCheck_->setToolTip(
+        QStringLiteral("打包前裁剪透明边缘，并在 plist 中写入 offset 与 sourceSize"));
+    flagsLayout->addWidget(allowRotationCheck_);
+    flagsLayout->addWidget(allowAnySizeCheck_);
+    flagsLayout->addWidget(allowTrimCheck_);
+    flagsLayout->addStretch(1);
+    propertyForm->addRow(QStringLiteral("打包选项"), flagsRow);
+
+    idLabel_ = new QLabel(propertyGroup);
+    idLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    idLabel_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
+    propertyForm->addRow(QStringLiteral("工程 ID"), idLabel_);
+
+    versionLabel_ = new QLabel(propertyGroup);
+    versionLabel_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
+    propertyForm->addRow(QStringLiteral("格式版本"), versionLabel_);
+
+    leftLayout->addWidget(propertyGroup);
+
+    auto* imageGroup = new QGroupBox(QStringLiteral("子图 (ImageFiles)"), left);
+    auto* imageLayout = new QVBoxLayout(imageGroup);
+    imageLayout->setContentsMargins(10, 12, 10, 10);
+    imageLayout->setSpacing(6);
+
+    imageTable_ = new AtlasImageTable(imageGroup);
+    imageTable_->setColumnCount(3);
+    imageTable_->setHorizontalHeaderLabels(
+        {QStringLiteral("子图"), QStringLiteral("尺寸"), QStringLiteral("相对路径")});
+    imageTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    imageTable_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    imageTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    imageTable_->setAlternatingRowColors(true);
+    imageTable_->setShowGrid(false);
+    imageTable_->setIconSize(QSize(44, 28));
+    imageTable_->verticalHeader()->setVisible(false);
+    imageTable_->verticalHeader()->setDefaultSectionSize(32);
+    imageTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    imageTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    imageTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    imageLayout->addWidget(imageTable_, 1);
+
+    auto* buttonRow = new QHBoxLayout();
+    buttonRow->setSpacing(6);
+    auto* addButton = new QPushButton(QStringLiteral("添加子图…"), imageGroup);
+    removeButton_ = new QPushButton(QStringLiteral("删除选中"), imageGroup);
+    upButton_ = new QPushButton(QStringLiteral("上移"), imageGroup);
+    downButton_ = new QPushButton(QStringLiteral("下移"), imageGroup);
+    buttonRow->addWidget(addButton);
+    buttonRow->addWidget(removeButton_);
+    buttonRow->addWidget(upButton_);
+    buttonRow->addWidget(downButton_);
+    buttonRow->addStretch(1);
+    imageLayout->addLayout(buttonRow);
+
+    auto* hint = new QLabel(
+        QStringLiteral("可从左侧资源树把 PNG/JPG 直接拖入此表；双击资源树中的 .csi 可再次打开。"), imageGroup);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color: #8b909b; font-size: 11px;"));
+    imageLayout->addWidget(hint);
+
+    leftLayout->addWidget(imageGroup, 1);
+    splitter->addWidget(left);
+
+    auto* previewGroup = new QGroupBox(QStringLiteral("预览"), splitter);
+    auto* previewLayout = new QVBoxLayout(previewGroup);
+    previewLayout->setContentsMargins(10, 12, 10, 10);
+    preview_ = new AtlasPreviewWidget(paths_, previewGroup);
+    previewLayout->addWidget(preview_, 1);
+    splitter->addWidget(previewGroup);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({500, 600});
+    root->addWidget(splitter, 1);
+
+    auto* footer = new QHBoxLayout();
+    footer->setSpacing(8);
+    statusLabel_ = new QLabel(this);
+    statusLabel_->setWordWrap(true);
+    statusLabel_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
+    footer->addWidget(statusLabel_, 1);
+    saveButton_ = new QPushButton(QStringLiteral("保存"), this);
+    auto* generateButton = new QPushButton(QStringLiteral("生成图集"), this);
+    generateButton->setToolTip(
+        QStringLiteral("按当前属性打包 PNG + plist，输出到工程的 res 对应目录"));
+    auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
+    footer->addWidget(saveButton_);
+    footer->addWidget(generateButton);
+    footer->addWidget(closeButton);
+    root->addLayout(footer);
+
+    auto* saveShortcut = new QShortcut(QKeySequence::Save, this);
+    connect(saveShortcut, &QShortcut::activated, this, [this]() { saveDocument(true); });
+    auto* generateShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+G")), this);
+    connect(generateShortcut, &QShortcut::activated, this,
+            [this]() { generateAtlas(); });
+    auto* deleteShortcut = new QShortcut(QKeySequence::Delete, imageTable_);
+    deleteShortcut->setContext(Qt::WidgetShortcut);
+    connect(deleteShortcut, &QShortcut::activated, this,
+            &SpriteSheetEditorDialog::removeSelectedImages);
+
+    connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
+    connect(saveButton_, &QPushButton::clicked, this, [this]() { saveDocument(true); });
+    connect(generateButton, &QPushButton::clicked, this, [this]() { generateAtlas(); });
+    connect(addButton, &QPushButton::clicked, this,
+            &SpriteSheetEditorDialog::addImagesFromDialog);
+    connect(removeButton_, &QPushButton::clicked, this,
+            &SpriteSheetEditorDialog::removeSelectedImages);
+    connect(upButton_, &QPushButton::clicked, this, [this]() { moveSelectedImage(-1); });
+    connect(downButton_, &QPushButton::clicked, this, [this]() { moveSelectedImage(1); });
+
+    connect(imageTable_, &QTableWidget::itemSelectionChanged, this, [this]() {
+        preview_->setSelectedRows(selectedRows());
+        updateButtons();
+    });
+    imageTable_->filesDropped = [this](const QStringList& paths) { addPaths(paths); };
+
+    connect(nameEdit_, &QLineEdit::textEdited, this, [this](const QString& text) {
+        document_.setName(text);
+        updateTitle();
+    });
+
+    auto markPropertyChanged = [this]() {
+        document_.markDirty();
+        updateTitle();
+        refreshPreview();
+    };
+    connect(exportTypeCombo_, &QComboBox::currentTextChanged, this,
+            [this, markPropertyChanged](const QString& text) {
+                if (text.trimmed().isEmpty()) return;
+                document_.properties().exportType = text.trimmed();
+                markPropertyChanged();
+            });
+    connect(sortAlgorithmCombo_, &QComboBox::currentTextChanged, this,
+            [this, markPropertyChanged](const QString& text) {
+                if (text.trimmed().isEmpty()) return;
+                document_.properties().sortAlgorithm = text.trimmed();
+                markPropertyChanged();
+            });
+    connect(paddingSpin_, qOverload<int>(&QSpinBox::valueChanged), this,
+            [this, markPropertyChanged](int value) {
+                document_.properties().picturePadding = value;
+                markPropertyChanged();
+            });
+    connect(maxSizeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this, markPropertyChanged](int index) {
+                const int side = maxSizeCombo_->itemData(index).toInt();
+                if (side <= 0) return;
+                document_.properties().maxWidth = side;
+                document_.properties().maxHeight = side;
+                markPropertyChanged();
+            });
+    connect(allowRotationCheck_, &QCheckBox::toggled, this,
+            [this, markPropertyChanged](bool checked) {
+                document_.properties().allowRotation = checked;
+                markPropertyChanged();
+            });
+    connect(allowAnySizeCheck_, &QCheckBox::toggled, this,
+            [this, markPropertyChanged](bool checked) {
+                document_.properties().allowAnySize = checked;
+                markPropertyChanged();
+            });
+    connect(allowTrimCheck_, &QCheckBox::toggled, this,
+            [this, markPropertyChanged](bool checked) {
+                document_.properties().allowTrim = checked;
+                markPropertyChanged();
+            });
+
+    updateButtons();
+}
+
+void SpriteSheetEditorDialog::populateForm() {
+    const QSignalBlocker blockName(nameEdit_);
+    const QSignalBlocker blockExport(exportTypeCombo_);
+    const QSignalBlocker blockSort(sortAlgorithmCombo_);
+    const QSignalBlocker blockPadding(paddingSpin_);
+    const QSignalBlocker blockMaxSize(maxSizeCombo_);
+    const QSignalBlocker blockRotation(allowRotationCheck_);
+    const QSignalBlocker blockAnySize(allowAnySizeCheck_);
+    const QSignalBlocker blockTrim(allowTrimCheck_);
+
+    nameEdit_->setText(document_.name());
+    exportTypeCombo_->setCurrentText(document_.properties().exportType);
+    sortAlgorithmCombo_->setCurrentText(document_.properties().sortAlgorithm);
+    paddingSpin_->setValue(document_.properties().picturePadding);
+    const int atlasSide = std::max(document_.properties().maxWidth,
+                                   document_.properties().maxHeight);
+    int sideIndex = maxSizeCombo_->findData(atlasSide);
+    if (sideIndex < 0) {
+        maxSizeCombo_->addItem(QStringLiteral("%1 × %2").arg(atlasSide).arg(atlasSide), atlasSide);
+        sideIndex = maxSizeCombo_->count() - 1;
+    }
+    maxSizeCombo_->setCurrentIndex(sideIndex);
+    allowRotationCheck_->setChecked(document_.properties().allowRotation);
+    allowAnySizeCheck_->setChecked(document_.properties().allowAnySize);
+    allowTrimCheck_->setChecked(document_.properties().allowTrim);
+
+    idLabel_->setText(document_.id().isEmpty() ? QStringLiteral("—") : document_.id());
+    versionLabel_->setText(document_.version());
+    pathLabel_->setText(QDir::toNativeSeparators(document_.filePath()));
+    pathLabel_->setToolTip(pathLabel_->text());
+}
+
+void SpriteSheetEditorDialog::refreshTable() {
+    const QVector<int> previousSelection = selectedRows();
+    const QSignalBlocker blocker(imageTable_);
+    imageTable_->clearContents();
+    imageTable_->setRowCount(document_.images().size());
+
+    for (int row = 0; row < document_.images().size(); ++row) {
+        const QString& relativePath = document_.images().at(row);
+        const QString absolutePath = resolvedPath(paths_, relativePath);
+        QSize imageSize;
+        QIcon icon;
+        if (!absolutePath.isEmpty()) {
+            icon = thumbnailIcon(absolutePath, &imageSize);
+        }
+
+        auto* nameItem = new QTableWidgetItem(
+            icon, QFileInfo(relativePath).fileName());
+        nameItem->setToolTip(relativePath);
+        nameItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        nameItem->setData(Qt::UserRole, row);
+
+        auto* sizeItem = new QTableWidgetItem(
+            imageSize.isValid() ? QStringLiteral("%1 × %2").arg(imageSize.width()).arg(imageSize.height())
+                                : QStringLiteral("缺失"));
+        sizeItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        sizeItem->setTextAlignment(Qt::AlignCenter);
+        if (!imageSize.isValid()) {
+            sizeItem->setForeground(QColor(QStringLiteral("#ff7b72")));
+        }
+
+        auto* pathItem = new QTableWidgetItem(relativePath);
+        pathItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        pathItem->setToolTip(relativePath);
+
+        imageTable_->setItem(row, 0, nameItem);
+        imageTable_->setItem(row, 1, sizeItem);
+        imageTable_->setItem(row, 2, pathItem);
+    }
+
+    if (!previousSelection.isEmpty() && imageTable_->model()) {
+        QItemSelection selection;
+        int lastRow = -1;
+        for (int row : previousSelection) {
+            if (row < 0 || row >= imageTable_->rowCount()) continue;
+            selection.select(imageTable_->model()->index(row, 0),
+                             imageTable_->model()->index(row, imageTable_->columnCount() - 1));
+            lastRow = row;
+        }
+        if (lastRow >= 0) {
+            imageTable_->selectionModel()->select(
+                selection, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            imageTable_->setCurrentCell(lastRow, 0);
+        }
+    }
+    updateButtons();
+}
+
+void SpriteSheetEditorDialog::refreshPreview() {
+    preview_->setDocument(document_);
+    preview_->setSelectedRows(selectedRows());
+    refreshStatus();
+}
+
+void SpriteSheetEditorDialog::refreshStatus() {
+    if (!preview_) return;
+    const int total = document_.images().size();
+    const int missing = preview_->missingCount();
+    const int overflow = preview_->overflowCount();
+    const int placed = std::max(0, total - missing - overflow);
+    const QSize packed = preview_->packedSize();
+    const CsiProperties& properties = document_.properties();
+
+    QStringList parts;
+    parts << QStringLiteral("%1 个子图 · 已放置 %2 · 占用 %3 × %4 / 图集 %5 × %6")
+                 .arg(total)
+                 .arg(placed)
+                 .arg(packed.width())
+                 .arg(packed.height())
+                 .arg(properties.maxWidth)
+                 .arg(properties.maxHeight);
+    if (missing > 0) parts << QStringLiteral("⚠ %1 张源图缺失").arg(missing);
+    if (overflow > 0) parts << QStringLiteral("⚠ %1 张超出 MaxSize").arg(overflow);
+    statusLabel_->setText(parts.join(QStringLiteral("   ")));
+    saveButton_->setEnabled(document_.isDirty());
+}
+
+void SpriteSheetEditorDialog::updateTitle() {
+    const QString marker = document_.isDirty() ? QStringLiteral(" *") : QString();
+    setWindowTitle(QStringLiteral("%1%2 — 图集编辑器").arg(document_.displayName(), marker));
+    if (saveButton_) saveButton_->setEnabled(document_.isDirty());
+    if (pathLabel_) {
+        pathLabel_->setText(QDir::toNativeSeparators(document_.filePath()));
+        pathLabel_->setToolTip(pathLabel_->text());
+    }
+}
+
+void SpriteSheetEditorDialog::updateButtons() {
+    if (!imageTable_) return;
+    const int row = imageTable_->currentRow();
+    const int count = imageTable_->rowCount();
+    removeButton_->setEnabled(!selectedRows().isEmpty());
+    upButton_->setEnabled(row > 0 && selectedRows().size() <= 1);
+    downButton_->setEnabled(row >= 0 && row + 1 < count && selectedRows().size() <= 1);
+}
+
+QVector<int> SpriteSheetEditorDialog::selectedRows() const {
+    QVector<int> rows;
+    if (!imageTable_ || !imageTable_->selectionModel()) return rows;
+    for (const QModelIndex& index : imageTable_->selectionModel()->selectedRows()) {
+        rows.push_back(index.row());
+    }
+    std::sort(rows.begin(), rows.end());
+    return rows;
+}
+
+void SpriteSheetEditorDialog::addImagesFromDialog() {
+    QString startDir = QFileInfo(document_.filePath()).absolutePath();
+    if (startDir.isEmpty()) startDir = QString::fromStdString(paths_.csdRoot().string());
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("添加子图"), startDir,
+        QStringLiteral("图片 (*.png *.jpg *.jpeg);;所有文件 (*)"));
+    if (!files.isEmpty()) addPaths(files);
+}
+
+void SpriteSheetEditorDialog::addPaths(const QStringList& paths) {
+    int added = 0;
+    int duplicates = 0;
+    int unsupported = 0;
+    int outside = 0;
+
+    for (const QString& path : paths) {
+        const QFileInfo info(path);
+        if (!info.isFile()) {
+            ++unsupported;
+            continue;
+        }
+        const QString suffix = info.suffix().toLower();
+        if (suffix != QLatin1String("png") && suffix != QLatin1String("jpg") &&
+            suffix != QLatin1String("jpeg")) {
+            ++unsupported;
+            continue;
+        }
+
+        const QString relative = QString::fromStdString(
+            paths_.toRelativeAssetPath(path.toStdString()));
+        if (relative.isEmpty() || QFileInfo(relative).isAbsolute()) {
+            ++outside;
+            continue;
+        }
+        if (document_.addImage(relative)) {
+            ++added;
+        } else {
+            ++duplicates;
+        }
+    }
+
+    if (added > 0) {
+        refreshTable();
+        refreshPreview();
+        updateTitle();
+        imageTable_->selectRow(document_.images().size() - 1);
+    }
+
+    QStringList message;
+    if (added > 0) message << QStringLiteral("已添加 %1 个子图").arg(added);
+    if (duplicates > 0) message << QStringLiteral("跳过 %1 个重复项").arg(duplicates);
+    if (unsupported > 0) message << QStringLiteral("跳过 %1 个非图片文件").arg(unsupported);
+    if (outside > 0) message << QStringLiteral("跳过 %1 个工程目录外的文件").arg(outside);
+    if (message.isEmpty()) message << QStringLiteral("未添加任何子图");
+    statusLabel_->setText(message.join(QStringLiteral("，")));
+    emit statusMessage(message.join(QStringLiteral("，")));
+}
+
+void SpriteSheetEditorDialog::removeSelectedImages() {
+    const QVector<int> rows = selectedRows();
+    if (rows.isEmpty()) return;
+    const int anchor = rows.first();
+    if (!document_.removeImages(rows)) return;
+    refreshTable();
+    refreshPreview();
+    updateTitle();
+    if (imageTable_->rowCount() > 0) {
+        imageTable_->selectRow(std::min(anchor, imageTable_->rowCount() - 1));
+    }
+}
+
+void SpriteSheetEditorDialog::moveSelectedImage(int delta) {
+    const int row = imageTable_->currentRow();
+    if (row < 0) return;
+    const int target = row + delta;
+    if (!document_.moveImage(row, target)) return;
+    refreshTable();
+    refreshPreview();
+    updateTitle();
+    imageTable_->selectRow(target);
+}
+
+bool SpriteSheetEditorDialog::generateAtlas() {
+    // Persist the square Size/MaxSize normalization before producing the texture,
+    // so the .csi project and generated plist stay consistent.
+    if (!saveDocument(true)) return false;
+
+    QString error;
+    const QString base = atlasOutputBasePath(document_, paths_, &error);
+    if (base.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("生成图集"), error);
+        return false;
+    }
+
+    const bool outputExists =
+        QFileInfo::exists(base + QStringLiteral(".png")) ||
+        QFileInfo::exists(base + QStringLiteral(".jpg")) ||
+        QFileInfo::exists(base + QStringLiteral(".plist"));
+    if (outputExists &&
+        QMessageBox::question(
+            this, QStringLiteral("覆盖图集"),
+            QStringLiteral("%1 已存在，是否覆盖纹理与 plist？")
+                .arg(QDir::toNativeSeparators(base))) != QMessageBox::Yes) {
+        return false;
+    }
+
+    const AtlasExportResult result = exportAtlas(document_, paths_, true);
+    if (!result.ok) {
+        QMessageBox::warning(this, QStringLiteral("生成图集"), result.error);
+        return false;
+    }
+
+    const QString message =
+        QStringLiteral("已生成图集：%1 / %2（%3 × %4，%5 个子图）")
+            .arg(QDir::toNativeSeparators(result.plistPath),
+                 QDir::toNativeSeparators(result.texturePath))
+            .arg(result.side)
+            .arg(result.side)
+            .arg(result.spriteCount);
+    statusLabel_->setText(message);
+    emit statusMessage(message);
+    emit atlasGenerated(result.plistPath);
+    return true;
+}
+
+bool SpriteSheetEditorDialog::saveDocument(bool showErrors) {
+    QString error;
+    if (!document_.saveToFile(QString(), &error)) {
+        if (showErrors) {
+            QMessageBox::warning(this, QStringLiteral("保存失败"), error);
+        }
+        return false;
+    }
+    updateTitle();
+    refreshStatus();
+    const QString message = QStringLiteral("已保存图集：%1")
+                                .arg(QDir::toNativeSeparators(document_.filePath()));
+    statusLabel_->setText(message);
+    emit statusMessage(message);
+    return true;
+}
+
+bool SpriteSheetEditorDialog::maybeSave() {
+    if (!document_.isDirty()) return true;
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Question);
+    box.setWindowTitle(QStringLiteral("保存图集"));
+    box.setText(QStringLiteral("是否保存对“%1”的修改？").arg(document_.displayName()));
+    box.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::Save);
+    const int result = box.exec();
+    if (result == QMessageBox::Save) return saveDocument(true);
+    if (result == QMessageBox::Discard) return true;
+    return false;
+}
+
+void SpriteSheetEditorDialog::closeEvent(QCloseEvent* event) {
+    if (!maybeSave()) {
+        event->ignore();
+        return;
+    }
+    QDialog::closeEvent(event);
+}
+
+void SpriteSheetEditorDialog::reject() {
+    if (!maybeSave()) return;
+    QDialog::reject();
+}
+
+} // namespace csdstudio::app
