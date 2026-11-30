@@ -11,6 +11,7 @@
 #include <QPainterPath>
 #include <QPolygon>
 #include <QTextOption>
+#include <QVector>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -203,6 +204,11 @@ QSizeF SceneViewport::computeEffectiveNodeSize(const csdstudio::core::SceneNode&
     } else if (node.ctype == "LoadingBarObjectData") {
         QImage img = assetCache_->getSpriteImage(node.imageFileData);
         if (!img.isNull()) return QSizeF(img.width(), img.height());
+    } else if (node.ctype == "TextAtlasObjectData" && node.charWidth > 0 && node.charHeight > 0) {
+        const int chars = QString::fromStdString(node.labelText).size();
+        if (chars > 0) {
+            return QSizeF(static_cast<double>(chars * node.charWidth), node.charHeight);
+        }
     }
     return QSizeF(0.0, 0.0);
 }
@@ -254,6 +260,7 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
                           0);
         drawSelectionGizmo(painter);
         drawDropPreview(painter);
+        drawMarquee(painter);
     } else {
         painter.setPen(QColor(135, 140, 150));
         QFont f = painter.font();
@@ -663,6 +670,44 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     else if (ct == "ProjectNodeObjectData" || ct == "ParticleObjectData") {
         if (node.fileData.path.empty()) dashedPlaceholder();
     }
+    // 7.6 TextAtlas (fixed-width character grid packed in one row)
+    else if (ct == "TextAtlasObjectData") {
+        const QString qtext = QString::fromStdString(node.labelText);
+        const QImage atlasImg = assetCache_->getTintedImage(node.labelAtlasFileData, tintColor);
+        const int cw = node.charWidth;
+        const int ch = node.charHeight;
+        if (!atlasImg.isNull() && cw > 0 && ch > 0 && !qtext.isEmpty()) {
+            const QVector<uint> codes = qtext.toUcs4();
+            const uint startCode = node.startChar.empty()
+                                       ? static_cast<uint>('0')
+                                       : static_cast<uint>(QString::fromStdString(node.startChar)
+                                                               .toUcs4()
+                                                               .value(0, '0'));
+            double penX = 0.0;
+            for (uint code : codes) {
+                if (code == '\n' || code == '\r') continue;
+                const long index = static_cast<long>(code) - static_cast<long>(startCode);
+                if (index >= 0) {
+                    const int srcX = static_cast<int>(index) * cw;
+                    if (srcX + cw <= atlasImg.width() && ch <= atlasImg.height()) {
+                        p.drawImage(QRectF(penX, 0.0, cw, ch),
+                                    atlasImg,
+                                    QRectF(srcX, 0.0, cw, ch));
+                    }
+                }
+                penX += cw;
+            }
+        } else {
+            dashedPlaceholder();
+            QFont f = assetCache_->getFont(node.fontResource, node.fontName,
+                                           std::max(12, node.charHeight > 0 ? node.charHeight : node.fontSize));
+            p.setFont(f);
+            p.setPen(QColor(tintColor.r, tintColor.g, tintColor.b));
+            p.drawText(QRectF(0, 0, std::max(200.0, sz.width()), std::max(32.0, sz.height())),
+                       Qt::AlignLeft | Qt::AlignVCenter,
+                       qtext);
+        }
+    }
     // 8. TextBMFont
     else if (ct == "TextBMFontObjectData") {
         const auto* atlas = assetCache_->getBmFont(node.bmFontFileData);
@@ -716,6 +761,32 @@ void SceneViewport::drawSelectionGizmo(QPainter& p) {
         p.restore();
     }
 
+    const std::vector<std::vector<int>> paths = topLevelScenePaths(doc_->selectionPaths());
+    const bool singleSelection = paths.size() <= 1;
+
+    // Secondary selections: thin outlines.
+    if (!singleSelection) {
+        p.save();
+        p.setBrush(Qt::NoBrush);
+        for (const auto& path : paths) {
+            if (path == doc_->selectedPath()) continue; // primary drawn below
+            const RenderedItem* item = renderedItemFor(path);
+            if (!item) continue;
+            const QTransform toScreen = item->localToWorld * worldToScreenTransform();
+            const double w = item->effectiveSize.width();
+            const double h = item->effectiveSize.height();
+            if (w <= 0.5 && h <= 0.5) continue;
+            QPolygonF poly;
+            poly << toScreen.map(QPointF(0, 0))
+                 << toScreen.map(QPointF(w, 0))
+                 << toScreen.map(QPointF(w, h))
+                 << toScreen.map(QPointF(0, h));
+            p.setPen(QPen(QColor(79, 156, 255, 150), 1.0, Qt::DashLine));
+            p.drawPolygon(poly);
+        }
+        p.restore();
+    }
+
     const auto* selNode = doc_->selectedNode();
     if (!selNode) return;
 
@@ -756,30 +827,79 @@ void SceneViewport::drawSelectionGizmo(QPainter& p) {
         p.setPen(QPen(QColor(79, 156, 255), 1.5));
         p.drawPolygon(poly);
 
-        // 8 resize handles
-        p.setBrush(QColor(255, 255, 255));
-        p.setPen(QPen(QColor(40, 110, 220), 1.2));
-        for (int i = 0; i < 8; ++i) {
-            const QPointF npt = handleNormCoord(i);
-            const QPointF spt = toScreen.map(QPointF(npt.x() * w, npt.y() * h));
-            p.drawRect(QRectF(spt.x() - kHandleHalfSize,
-                              spt.y() - kHandleHalfSize,
-                              kHandleHalfSize * 2.0,
-                              kHandleHalfSize * 2.0));
+        // 8 resize handles (single selection only)
+        if (singleSelection) {
+            p.setBrush(QColor(255, 255, 255));
+            p.setPen(QPen(QColor(40, 110, 220), 1.2));
+            for (int i = 0; i < 8; ++i) {
+                const QPointF npt = handleNormCoord(i);
+                const QPointF spt = toScreen.map(QPointF(npt.x() * w, npt.y() * h));
+                p.drawRect(QRectF(spt.x() - kHandleHalfSize,
+                                  spt.y() - kHandleHalfSize,
+                                  kHandleHalfSize * 2.0,
+                                  kHandleHalfSize * 2.0));
+            }
         }
     }
 
     // Anchor point crosshair ring (Cocos Studio signature white/cyan target circle)
-    const QPointF anchorLocal(selNode->anchorPoint.x * w, selNode->anchorPoint.y * h);
-    const QPointF anchorScreen = toScreen.map(anchorLocal);
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QColor(255, 195, 50), 1.5));
-    p.drawEllipse(anchorScreen, 5.5, 5.5);
-    p.drawLine(QPointF(anchorScreen.x() - 8.5, anchorScreen.y()),
-               QPointF(anchorScreen.x() + 8.5, anchorScreen.y()));
-    p.drawLine(QPointF(anchorScreen.x(), anchorScreen.y() - 8.5),
-               QPointF(anchorScreen.x(), anchorScreen.y() + 8.5));
+    if (singleSelection) {
+        const QPointF anchorLocal(selNode->anchorPoint.x * w, selNode->anchorPoint.y * h);
+        const QPointF anchorScreen = toScreen.map(anchorLocal);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(255, 195, 50), 1.5));
+        p.drawEllipse(anchorScreen, 5.5, 5.5);
+        p.drawLine(QPointF(anchorScreen.x() - 8.5, anchorScreen.y()),
+                   QPointF(anchorScreen.x() + 8.5, anchorScreen.y()));
+        p.drawLine(QPointF(anchorScreen.x(), anchorScreen.y() - 8.5),
+                   QPointF(anchorScreen.x(), anchorScreen.y() + 8.5));
+    }
     p.restore();
+}
+
+void SceneViewport::drawMarquee(QPainter& p) const {
+    if (!marqueeActive_) return;
+    const QRectF r = QRectF(marqueeStart_, marqueeEnd_).normalized();
+    if (r.width() < 1.0 && r.height() < 1.0) return;
+    p.save();
+    p.setBrush(QColor(79, 156, 255, 30));
+    p.setPen(QPen(QColor(79, 156, 255, 210), 1.0, Qt::DashLine));
+    p.drawRect(r);
+    p.restore();
+}
+
+void SceneViewport::finishMarqueeSelection() {
+    if (!doc_) return;
+    const QRectF marquee = QRectF(marqueeStart_, marqueeEnd_).normalized();
+    std::vector<std::vector<int>> paths =
+        marqueeAdditive_ ? doc_->selectionPaths() : std::vector<std::vector<int>>{};
+
+    auto alreadySelected = [&paths](const std::vector<int>& p) {
+        return std::find(paths.begin(), paths.end(), p) != paths.end();
+    };
+
+    if (marquee.width() >= 3.0 || marquee.height() >= 3.0) {
+        const QTransform toScreen = worldToScreenTransform();
+        for (const auto& item : pickItems_) {
+            if (doc_->isNodeLocked(item.scenePath)) continue;
+            const double w = item.effectiveSize.width();
+            const double h = item.effectiveSize.height();
+            QRectF worldRect;
+            if (w > 0.5 || h > 0.5) {
+                worldRect = (item.localToWorld * toScreen).mapRect(QRectF(0, 0, w, h));
+            } else {
+                const QPointF origin = (item.localToWorld * toScreen).map(QPointF(0, 0));
+                worldRect = QRectF(origin.x() - 10.0, origin.y() - 10.0, 20.0, 20.0);
+            }
+            if (marquee.intersects(worldRect.normalized()) && !alreadySelected(item.scenePath)) {
+                paths.push_back(item.scenePath);
+            }
+        }
+    }
+
+    doc_->setSelectionPaths(paths);
+    emit nodePicked(doc_->selectedPath());
+    update();
 }
 
 void SceneViewport::drawRulers(QPainter& p) {
@@ -904,6 +1024,182 @@ std::optional<std::vector<int>> SceneViewport::pickTopmostNode(QPointF screenPt)
     return std::nullopt;
 }
 
+const SceneViewport::RenderedItem* SceneViewport::renderedItemFor(
+    const std::vector<int>& scenePath) const {
+    for (const auto& item : pickItems_) {
+        if (item.scenePath == scenePath) return &item;
+    }
+    return nullptr;
+}
+
+QTransform SceneViewport::parentWorldFor(const std::vector<int>& scenePath) const {
+    if (scenePath.empty()) return QTransform();
+    std::vector<int> parentPath(scenePath.begin(), scenePath.end() - 1);
+    if (const RenderedItem* parent = renderedItemFor(parentPath)) {
+        return parent->localToWorld;
+    }
+    return QTransform();
+}
+
+bool SceneViewport::selectionIsMulti() const {
+    return doc_ && doc_->selectionPaths().size() > 1;
+}
+
+namespace {
+
+// Qt's Y-down rect vs Cocos' Y-up world: the visual top edge is the maximum world Y.
+double visualTop(const QRectF& worldRect) { return -worldRect.bottom(); }
+
+struct AlignBox {
+    std::vector<int> scenePath;
+    QRectF worldRect;
+    csdstudio::core::Vec2f startPosition;
+    QTransform parentWorldInv;
+};
+
+} // namespace
+
+bool SceneViewport::alignSelection(AlignMode mode) {
+    if (!doc_) return false;
+    const std::vector<std::vector<int>> paths = topLevelScenePaths(doc_->selectionPaths());
+    if (paths.size() < 2) return false;
+
+    std::vector<AlignBox> boxes;
+    boxes.reserve(paths.size());
+    QRectF bounds;
+    bool hasBounds = false;
+    for (const auto& path : paths) {
+        const auto* node = doc_->session().nodeAt(path);
+        if (!node || node->isSceneRoot || doc_->isNodeLocked(path)) continue;
+        const RenderedItem* item = renderedItemFor(path);
+        if (!item) continue;
+        const QRectF worldRect = item->localToWorld.mapRect(
+            QRectF(0, 0, item->effectiveSize.width(), item->effectiveSize.height()));
+        bool invertible = false;
+        const QTransform inv = parentWorldFor(path).inverted(&invertible);
+        boxes.push_back({path, worldRect, node->position, invertible ? inv : QTransform()});
+        bounds = hasBounds ? bounds.united(worldRect) : worldRect;
+        hasBounds = true;
+    }
+    if (boxes.size() < 2 || !hasBounds) return false;
+
+    auto localDelta = [](const QTransform& inv, double dx, double dy) {
+        return inv.map(QPointF(dx, dy)) - inv.map(QPointF(0, 0));
+    };
+
+    bool changed = false;
+    for (const AlignBox& box : boxes) {
+        double deltaX = 0.0;
+        double deltaY = 0.0;
+        switch (mode) {
+        case AlignMode::Left:
+            deltaX = bounds.left() - box.worldRect.left();
+            break;
+        case AlignMode::HorizontalCenter:
+            deltaX = bounds.center().x() - box.worldRect.center().x();
+            break;
+        case AlignMode::Right:
+            deltaX = bounds.right() - box.worldRect.right();
+            break;
+        case AlignMode::Top: {
+            // visual top = larger world Y
+            const double target = -bounds.bottom();
+            deltaY = -(target - (-box.worldRect.bottom()));
+            break;
+        }
+        case AlignMode::VerticalCenter:
+            deltaY = bounds.center().y() - box.worldRect.center().y();
+            break;
+        case AlignMode::Bottom: {
+            const double target = -bounds.top();
+            deltaY = -(target - (-box.worldRect.top()));
+            break;
+        }
+        }
+        const QPointF local = localDelta(box.parentWorldInv, deltaX, deltaY);
+        if (std::fabs(local.x()) < 1e-6 && std::fabs(local.y()) < 1e-6) continue;
+        changed = doc_->session().setNodePosition(
+                      box.scenePath,
+                      box.startPosition.x + static_cast<float>(local.x()),
+                      box.startPosition.y + static_cast<float>(local.y()),
+                      "align-selection") ||
+                  changed;
+    }
+    doc_->session().sealMergeGroup();
+    if (changed) {
+        emit documentMutated();
+        update();
+    }
+    return changed;
+}
+
+bool SceneViewport::distributeSelection(DistributeMode mode) {
+    if (!doc_) return false;
+    const std::vector<std::vector<int>> paths = topLevelScenePaths(doc_->selectionPaths());
+    if (paths.size() < 3) return false;
+
+    std::vector<AlignBox> boxes;
+    boxes.reserve(paths.size());
+    for (const auto& path : paths) {
+        const auto* node = doc_->session().nodeAt(path);
+        if (!node || node->isSceneRoot || doc_->isNodeLocked(path)) continue;
+        const RenderedItem* item = renderedItemFor(path);
+        if (!item) continue;
+        const QRectF worldRect = item->localToWorld.mapRect(
+            QRectF(0, 0, item->effectiveSize.width(), item->effectiveSize.height()));
+        bool invertible = false;
+        const QTransform inv = parentWorldFor(path).inverted(&invertible);
+        boxes.push_back({path, worldRect, node->position, invertible ? inv : QTransform()});
+    }
+    if (boxes.size() < 3) return false;
+
+    const bool horizontal = mode == DistributeMode::Horizontal;
+    auto axisStart = [horizontal](const QRectF& r) {
+        return horizontal ? r.left() : visualTop(r);
+    };
+    auto axisSize = [horizontal](const QRectF& r) {
+        return horizontal ? r.width() : r.height();
+    };
+    auto axisCenter = [horizontal](const QRectF& r) {
+        return horizontal ? r.center().x() : (visualTop(r) + r.height() * 0.5);
+    };
+
+    std::stable_sort(boxes.begin(), boxes.end(), [&axisCenter](const AlignBox& a, const AlignBox& b) {
+        return axisCenter(a.worldRect) < axisCenter(b.worldRect);
+    });
+
+    double span = axisStart(boxes.back().worldRect) +
+                  axisSize(boxes.back().worldRect) - axisStart(boxes.front().worldRect);
+    double sumSizes = 0.0;
+    for (const AlignBox& box : boxes) sumSizes += axisSize(box.worldRect);
+    const double gap = (span - sumSizes) / static_cast<double>(boxes.size() - 1);
+
+    bool changed = false;
+    double cursor = axisStart(boxes.front().worldRect);
+    for (const AlignBox& box : boxes) {
+        const double deltaAxis = cursor - axisStart(box.worldRect);
+        const QPointF worldDelta = horizontal ? QPointF(deltaAxis, 0.0)
+                                              : QPointF(0.0, -deltaAxis);
+        const QPointF local = box.parentWorldInv.map(worldDelta) -
+                              box.parentWorldInv.map(QPointF(0, 0));
+        if (std::fabs(local.x()) >= 1e-6 || std::fabs(local.y()) >= 1e-6) {
+            changed = doc_->session().setNodePosition(
+                          box.scenePath,
+                          box.startPosition.x + static_cast<float>(local.x()),
+                          box.startPosition.y + static_cast<float>(local.y()),
+                          "distribute-selection") ||
+                      changed;
+        }
+        cursor += axisSize(box.worldRect) + gap;
+    }
+    doc_->session().sealMergeGroup();
+    if (changed) {
+        emit documentMutated();
+        update();
+    }
+    return changed;
+}
+
 void SceneViewport::mousePressEvent(QMouseEvent* event) {
     setFocus();
     if (!doc_) return;
@@ -923,8 +1219,12 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
 
     if (event->button() != Qt::LeftButton) return;
 
-    // 1. Check resize handles on currently selected node first
-    if (doc_->hasSelection() && activeTool_ != ViewportTool::MoveOnly) {
+    const bool additive = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier |
+                                                Qt::ShiftModifier);
+
+    // 1. Check resize handles on the primary node (single selection only)
+    if (doc_->selectionPaths().size() == 1 && doc_->hasSelection() &&
+        activeTool_ != ViewportTool::MoveOnly) {
         for (const auto& item : pickItems_) {
             if (item.scenePath == doc_->selectedPath() && !doc_->isNodeLocked(item.scenePath)) {
                 int hIdx = hitTestResizeHandle(spt, item);
@@ -936,18 +1236,7 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
                         dragStartNodePos_ = selNode->position;
                         dragStartNodeSize_ = {static_cast<float>(item.effectiveSize.width()),
                                               static_cast<float>(item.effectiveSize.height())};
-                        // Compute parent world inverse
-                        QTransform parentWorld;
-                        if (item.scenePath.size() > 1) {
-                            std::vector<int> ppath(item.scenePath.begin(), item.scenePath.end() - 1);
-                            for (const auto& pi : pickItems_) {
-                                if (pi.scenePath == ppath) {
-                                    parentWorld = pi.localToWorld;
-                                    break;
-                                }
-                            }
-                        }
-                        dragParentWorldInv_ = parentWorld.inverted();
+                        dragParentWorldInv_ = parentWorldFor(item.scenePath).inverted();
                         return;
                     }
                 }
@@ -959,33 +1248,44 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
     // 2. Pick node under cursor (unless ResizeOnly mode)
     auto picked = pickTopmostNode(spt);
     if (picked) {
-        if (!doc_->hasSelection() || doc_->selectedPath() != *picked) {
+        if (additive) {
+            doc_->toggleSelected(*picked);
+            emit nodePicked(doc_->selectedPath());
+            update();
+            return;
+        }
+        if (!doc_->isSelected(*picked)) {
             doc_->setSelection(*picked);
             emit nodePicked(*picked);
         }
-        const auto* selNode = doc_->selectedNode();
-        if (selNode && !selNode->isSceneRoot && !doc_->isNodeLocked(*picked) &&
-            activeTool_ != ViewportTool::ResizeOnly) {
+
+        // Prepare a group drag for every top-level selected node.
+        dragNodes_.clear();
+        for (const auto& path : topLevelScenePaths(doc_->selectionPaths())) {
+            const auto* node = doc_->session().nodeAt(path);
+            if (!node || node->isSceneRoot || doc_->isNodeLocked(path)) continue;
+            bool invertible = false;
+            const QTransform inv = parentWorldFor(path).inverted(&invertible);
+            dragNodes_.push_back({path, node->position, invertible ? inv : QTransform()});
+        }
+        if (!dragNodes_.empty() && activeTool_ != ViewportTool::ResizeOnly) {
             dragMode_ = DragMode::MoveNode;
-            dragStartNodePos_ = selNode->position;
-            QTransform parentWorld;
-            if (picked->size() > 1) {
-                std::vector<int> ppath(picked->begin(), picked->end() - 1);
-                for (const auto& pi : pickItems_) {
-                    if (pi.scenePath == ppath) {
-                        parentWorld = pi.localToWorld;
-                        break;
-                    }
-                }
-            }
-            dragParentWorldInv_ = parentWorld.inverted();
+            dragWorldStart_ = screenToWorld(spt);
         }
         update();
-    } else {
+        return;
+    }
+
+    // 3. Empty canvas: begin rubber-band marquee selection.
+    if (!additive) {
         doc_->clearSelection();
         emit nodePicked({});
-        update();
     }
+    marqueeActive_ = true;
+    marqueeStart_ = spt;
+    marqueeEnd_ = spt;
+    marqueeAdditive_ = additive;
+    update();
 }
 
 void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
@@ -1006,55 +1306,82 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
-    if (dragMode_ == DragMode::MoveNode && doc_->hasSelection()) {
-        const QPointF w0 = dragParentWorldInv_.map(screenToWorld(dragStartScreen_));
-        const QPointF w1 = dragParentWorldInv_.map(screenToWorld(lastCursorScreen_));
-        double nx = dragStartNodePos_.x + (w1.x() - w0.x());
-        double ny = dragStartNodePos_.y + (w1.y() - w0.y());
+    if (marqueeActive_) {
+        marqueeEnd_ = lastCursorScreen_;
+        update();
+        return;
+    }
 
-        if (event->modifiers() & Qt::ShiftModifier) {
-            if (std::fabs(w1.x() - w0.x()) >= std::fabs(w1.y() - w0.y())) {
-                ny = dragStartNodePos_.y;
-            } else {
-                nx = dragStartNodePos_.x;
-            }
-        }
-
-        // Smart snap to parent origin (0,0) and parent center
+    if (dragMode_ == DragMode::MoveNode && !dragNodes_.empty()) {
+        const QPointF worldStart = dragWorldStart_;
+        const QPointF worldNow = screenToWorld(lastCursorScreen_);
         hasSnapGuideX_ = false;
         hasSnapGuideY_ = false;
-        const double snapTol = 5.0 / std::max(0.2, doc_->zoom());
-        std::vector<double> snapXs = {0.0};
-        std::vector<double> snapYs = {0.0};
-        if (const auto* parent = doc_->session().parentOf(doc_->selectedPath())) {
-            if (parent->size.x > 1.0f) snapXs.push_back(parent->size.x * 0.5);
-            if (parent->size.y > 1.0f) snapYs.push_back(parent->size.y * 0.5);
-        }
-        if (!(event->modifiers() & Qt::AltModifier)) {
-            for (double sx : snapXs) {
-                if (std::fabs(nx - sx) <= snapTol) {
-                    nx = sx;
-                    hasSnapGuideX_ = true;
-                    snapWorldX_ = dragParentWorldInv_.inverted().map(QPointF(sx, 0)).x();
-                    break;
+        bool changed = false;
+
+        if (dragNodes_.size() == 1) {
+            DragNodeState& entry = dragNodes_.front();
+            const QPointF local0 = entry.parentWorldInv.map(worldStart);
+            const QPointF local1 = entry.parentWorldInv.map(worldNow);
+            double nx = entry.startPosition.x + (local1.x() - local0.x());
+            double ny = entry.startPosition.y + (local1.y() - local0.y());
+
+            if (event->modifiers() & Qt::ShiftModifier) {
+                if (std::fabs(local1.x() - local0.x()) >= std::fabs(local1.y() - local0.y())) {
+                    ny = entry.startPosition.y;
+                } else {
+                    nx = entry.startPosition.x;
                 }
             }
-            for (double sy : snapYs) {
-                if (std::fabs(ny - sy) <= snapTol) {
-                    ny = sy;
-                    hasSnapGuideY_ = true;
-                    snapWorldY_ = dragParentWorldInv_.inverted().map(QPointF(0, sy)).y();
-                    break;
+
+            // Smart snap to parent origin (0,0) and parent center
+            const double snapTol = 5.0 / std::max(0.2, doc_->zoom());
+            std::vector<double> snapXs = {0.0};
+            std::vector<double> snapYs = {0.0};
+            if (const auto* parent = doc_->session().parentOf(entry.scenePath)) {
+                if (parent->size.x > 1.0f) snapXs.push_back(parent->size.x * 0.5);
+                if (parent->size.y > 1.0f) snapYs.push_back(parent->size.y * 0.5);
+            }
+            QTransform parentWorld = entry.parentWorldInv.inverted();
+            if (!(event->modifiers() & Qt::AltModifier)) {
+                for (double sx : snapXs) {
+                    if (std::fabs(nx - sx) <= snapTol) {
+                        nx = sx;
+                        hasSnapGuideX_ = true;
+                        snapWorldX_ = parentWorld.map(QPointF(sx, 0)).x();
+                        break;
+                    }
                 }
+                for (double sy : snapYs) {
+                    if (std::fabs(ny - sy) <= snapTol) {
+                        ny = sy;
+                        hasSnapGuideY_ = true;
+                        snapWorldY_ = parentWorld.map(QPointF(0, sy)).y();
+                        break;
+                    }
+                }
+            }
+
+            changed = doc_->session().setNodePosition(entry.scenePath,
+                                                      static_cast<float>(nx),
+                                                      static_cast<float>(ny),
+                                                      "viewport-move");
+        } else {
+            // Group move: translate every selected node by the same world delta.
+            const QPointF worldDelta = worldNow - worldStart;
+            for (const DragNodeState& entry : dragNodes_) {
+                const QPointF localDelta =
+                    entry.parentWorldInv.map(worldDelta) - entry.parentWorldInv.map(QPointF(0, 0));
+                changed = doc_->session().setNodePosition(
+                              entry.scenePath,
+                              entry.startPosition.x + static_cast<float>(localDelta.x()),
+                              entry.startPosition.y + static_cast<float>(localDelta.y()),
+                              "viewport-move") ||
+                          changed;
             }
         }
 
-        if (doc_->session().setNodePosition(doc_->selectedPath(),
-                                            static_cast<float>(nx),
-                                            static_cast<float>(ny),
-                                            "viewport-move")) {
-            emit documentMutated();
-        }
+        if (changed) emit documentMutated();
         update();
         return;
     }
@@ -1129,6 +1456,11 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void SceneViewport::mouseReleaseEvent(QMouseEvent* /*event*/) {
+    const bool hadMarquee = marqueeActive_;
+    if (hadMarquee) {
+        finishMarqueeSelection();
+        marqueeActive_ = false;
+    }
     if (dragMode_ != DragMode::None) {
         if (doc_) doc_->session().sealMergeGroup();
         dragMode_ = DragMode::None;
@@ -1137,7 +1469,10 @@ void SceneViewport::mouseReleaseEvent(QMouseEvent* /*event*/) {
         hasSnapGuideY_ = false;
         setCursor(spacePressed_ ? Qt::OpenHandCursor : Qt::ArrowCursor);
         update();
+    } else if (hadMarquee) {
+        update();
     }
+    dragNodes_.clear();
 }
 
 void SceneViewport::wheelEvent(QWheelEvent* event) {
@@ -1177,27 +1512,31 @@ void SceneViewport::keyPressEvent(QKeyEvent* event) {
         event->accept();
         return;
     }
-    // Arrow keys nudge selected node by 1px (or 10px with Shift), matching Cocos Studio!
+    // Arrow keys nudge selected node(s) by 1px (or 10px with Shift), matching Cocos Studio!
     if (doc_ && doc_->hasSelection()) {
-        const auto* selNode = doc_->selectedNode();
-        if (selNode && !selNode->isSceneRoot && !doc_->isNodeLocked(doc_->selectedPath())) {
-            const float step = (event->modifiers() & Qt::ShiftModifier) ? 10.0f : 1.0f;
-            float dx = 0.0f, dy = 0.0f;
-            if (event->key() == Qt::Key_Left) dx = -step;
-            else if (event->key() == Qt::Key_Right) dx = step;
-            else if (event->key() == Qt::Key_Up) dy = step;
-            else if (event->key() == Qt::Key_Down) dy = -step;
-            if (dx != 0.0f || dy != 0.0f) {
-                if (doc_->session().setNodePosition(doc_->selectedPath(),
-                                                    selNode->position.x + dx,
-                                                    selNode->position.y + dy,
-                                                    "key-nudge")) {
-                    emit documentMutated();
-                    update();
-                }
-                event->accept();
-                return;
+        const float step = (event->modifiers() & Qt::ShiftModifier) ? 10.0f : 1.0f;
+        float dx = 0.0f, dy = 0.0f;
+        if (event->key() == Qt::Key_Left) dx = -step;
+        else if (event->key() == Qt::Key_Right) dx = step;
+        else if (event->key() == Qt::Key_Up) dy = step;
+        else if (event->key() == Qt::Key_Down) dy = -step;
+        if (dx != 0.0f || dy != 0.0f) {
+            bool changed = false;
+            for (const auto& path : topLevelScenePaths(doc_->selectionPaths())) {
+                const auto* selNode = doc_->session().nodeAt(path);
+                if (!selNode || selNode->isSceneRoot || doc_->isNodeLocked(path)) continue;
+                changed = doc_->session().setNodePosition(path,
+                                                          selNode->position.x + dx,
+                                                          selNode->position.y + dy,
+                                                          "key-nudge") ||
+                          changed;
             }
+            if (changed) {
+                emit documentMutated();
+                update();
+            }
+            event->accept();
+            return;
         }
     }
     QWidget::keyPressEvent(event);

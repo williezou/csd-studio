@@ -54,6 +54,8 @@ add_executable(CSDStudio
     src/app/DragDrop.h
     src/app/ResourceAudit.h
     src/app/ResourceAudit.cpp
+    src/app/ProjectSettings.h
+    src/app/ProjectSettings.cpp
     src/app/Theme.h
     src/app/WidgetTypes.h
     src/app/MainWindow.h
@@ -118,6 +120,8 @@ enable_testing()
 add_executable(test_csdstudio_core
     tests/test_csdstudio_core.cpp
 )
+# The suite is assertion-based; keep asserts alive even in Release builds.
+target_compile_options(test_csdstudio_core PRIVATE -UNDEBUG)
 target_link_libraries(test_csdstudio_core PRIVATE csdstudio_core csd2csb_lib)
 add_test(NAME test_csdstudio_core COMMAND test_csdstudio_core)
 
@@ -189,3 +193,13 @@ target_include_directories(test_atlas_batch PRIVATE
 )
 target_link_libraries(test_atlas_batch PRIVATE csdstudio_core Qt6::Core Qt6::Gui)
 add_test(NAME test_atlas_batch COMMAND test_atlas_batch)
+
+add_executable(test_project_settings
+    tests/test_project_settings.cpp
+    src/app/ProjectSettings.cpp
+)
+target_include_directories(test_project_settings PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_project_settings PRIVATE csdstudio_core Qt6::Core)
+add_test(NAME test_project_settings COMMAND test_project_settings)

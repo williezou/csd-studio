@@ -48,6 +48,8 @@ struct SceneNode {
     std::string frameEvent;
     std::string callBackType;
     std::string callBackName;
+    // Cocos Studio custom control class (exported as NodeTree.customClassName in CSB).
+    std::string customClassName;
 
     // Transform & LayoutComponent
     Vec2f position{0.0f, 0.0f};
@@ -100,6 +102,7 @@ struct SceneNode {
     ResourceSpec disabledFileData;  // Button
     ResourceSpec fontResource;      // Text, Button, TextField
     ResourceSpec bmFontFileData;    // TextBMFont (<LabelBMFontFile_CNB>)
+    ResourceSpec labelAtlasFileData; // TextAtlas (<LabelAtlasFileImage_CNB>)
     ResourceSpec normalBackFileData;    // CheckBox
     ResourceSpec pressedBackFileData;   // CheckBox
     ResourceSpec nodeNormalFileData;    // CheckBox
@@ -126,6 +129,10 @@ struct SceneNode {
     bool shadowEnabled = false;
     Vec2f shadowOffset{2.0f, -2.0f};
     ColorRGBA shadowColor{0, 0, 0, 255};
+    // TextAtlas character grid
+    int charWidth = 24;
+    int charHeight = 32;
+    std::string startChar = "0";
     bool displayState = true;
     bool checkedState = false;
     bool passwordEnable = false;
@@ -142,8 +149,15 @@ struct SceneNode {
     ColorRGBA firstColor{150, 200, 255, 255};
     ColorRGBA endColor{255, 255, 255, 255};
     Vec2f colorVector{0.0f, 1.0f};
-    std::string scrollDirectionType = "Vertical";
+    std::string scrollDirectionType; // ScrollView Direction / PageView raw enum
     bool isBounceEnabled = false;
+    bool barEnabled = true;
+    bool barAutoHide = true;
+    float barAutoHideTime = 0.2f;
+    std::string listDirection = "Vertical"; // ListView DirectionType
+    int itemMargin = 0;
+    std::string listHorizontalType; // ListView HorizontalType (Align_Left/Center/Right)
+    std::string listVerticalType;   // ListView VerticalType (Align_Top/Center/Bottom)
     Vec2f innerNodeSize{200.0f, 300.0f};
     int progressInfo = 80;
     int percentInfo = 50;
@@ -279,6 +293,16 @@ public:
     // Deep-copies the node (and its subtree) as the next sibling, with unique Name/Tag/ActionTag.
     bool duplicateNode(const std::vector<int>& scenePath,
                        std::vector<int>* newScenePathOut = nullptr);
+
+    // Raw XML of one node and its subtree (used by the cross-document clipboard).
+    bool nodeXmlSlice(const std::vector<int>& scenePath, std::string* xmlOut) const;
+
+    // Inserts XML snippets copied from any document under `parentScenePath` as one atomic
+    // undo step. Snippets are re-indented, and every Name/Tag/ActionTag is made unique.
+    bool pasteNodesXml(const std::vector<int>& parentScenePath,
+                       const std::vector<std::string>& snippets,
+                       int insertIndex = -1,
+                       std::vector<std::vector<int>>* newScenePathsOut = nullptr);
 
     // Moves/reparents a node. `insertIndex` is expressed in the target parent's PRE-move
     // child indexing (-1 appends as the last child).

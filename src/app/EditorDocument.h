@@ -27,6 +27,13 @@ public:
     const std::vector<int>& selectedPath() const { return selectedPath_; }
     bool hasSelection() const { return hasSelection_; }
     void setSelection(const std::vector<int>& path);
+    // Multi-node selection (canvas marquee / hierarchy extended selection).
+    // The last path becomes the primary selection used by the inspector.
+    void setSelectionPaths(const std::vector<std::vector<int>>& paths);
+    const std::vector<std::vector<int>>& selectionPaths() const { return selectionPaths_; }
+    bool isSelected(const std::vector<int>& path) const;
+    void toggleSelected(const std::vector<int>& path);
+    void addToSelection(const std::vector<int>& path);
     void clearSelection();
     const csdstudio::core::SceneNode* selectedNode() const;
 
@@ -59,6 +66,7 @@ private:
     csdstudio::core::CsdEditorSession session_;
     bool hasSelection_ = false;
     std::vector<int> selectedPath_;
+    std::vector<std::vector<int>> selectionPaths_;
     std::set<std::string> lockedKeys_;
 
     double zoom_ = 1.0;

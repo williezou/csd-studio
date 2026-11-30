@@ -37,7 +37,9 @@ QString frameBasename(const QString& key) {
 
 bool isResourceTag(const QString& tag) {
     return tag.endsWith(QLatin1String("FileData")) || tag == QLatin1String("FontResource") ||
-           tag == QLatin1String("LabelBMFontFile_CNB") || tag == QLatin1String("BackGroundData") ||
+           tag == QLatin1String("LabelBMFontFile_CNB") ||
+           tag == QLatin1String("LabelAtlasFileImage_CNB") ||
+           tag == QLatin1String("BackGroundData") ||
            tag == QLatin1String("ProgressBarData") || tag == QLatin1String("BallNormalData") ||
            tag == QLatin1String("BallPressedData") || tag == QLatin1String("BallDisabledData");
 }
@@ -307,6 +309,55 @@ QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,
             result.push_back({doc, hit.nodeName, hit.path});
         });
     }
+    return result;
+}
+
+QStringList collectReferencedAssets(const core::WorkspacePaths& paths) {
+    QStringList result;
+    if (paths.csdRoot().empty()) return result;
+
+    QSet<QString> seen;
+    auto addAsset = [&](const QString& relative) {
+        QString normalized = relative;
+        normalized.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        while (normalized.startsWith(QLatin1Char('/'))) normalized.remove(0, 1);
+        if (normalized.isEmpty() || seen.contains(normalized)) return;
+        if (normalized.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) return; // exported to .csb
+        if (paths.resolveAsset(normalized.toStdString()).empty()) return;
+        seen.insert(normalized);
+        result.push_back(normalized);
+    };
+
+    for (const QString& doc : workspaceDocuments(paths, QStringLiteral("*.csd"))) {
+        forEachReference(doc, [&](const ReferenceHit& hit) {
+            if (hit.path.isEmpty()) return;
+            const bool directResolved = !paths.resolveAsset(hit.path.toStdString()).empty();
+            if (directResolved) {
+                addAsset(hit.path);
+                return;
+            }
+            if (hit.plist.isEmpty()) return;
+            addAsset(hit.plist);
+            const auto plistResolved = paths.resolveAsset(hit.plist.toStdString());
+            if (plistResolved.empty()) return;
+            const QString plistAbs = QString::fromStdString(plistResolved.string());
+            const PlistKeyInfo info = parsePlistKeys(plistAbs);
+            QString textureName = info.textureFileName;
+            if (textureName.isEmpty()) {
+                textureName = QFileInfo(plistAbs).completeBaseName() + QStringLiteral(".png");
+            }
+            textureName.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            const QString textureRel =
+                QDir(QFileInfo(hit.plist).path()).filePath(textureName);
+            addAsset(QDir::cleanPath(textureRel));
+        });
+    }
+
+    for (const QString& doc : workspaceDocuments(paths, QStringLiteral("*.csi"))) {
+        forEachReference(doc, [&](const ReferenceHit& hit) { addAsset(hit.path); });
+    }
+
+    result.sort(Qt::CaseInsensitive);
     return result;
 }
 

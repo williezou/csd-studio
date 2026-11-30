@@ -1,5 +1,6 @@
 #include "app/MainWindow.h"
 
+#include "app/ProjectSettings.h"
 #include "app/WidgetTypes.h"
 #include "app/ResourceAudit.h"
 #include "app/atlas/AtlasBatch.h"
@@ -7,28 +8,43 @@
 
 #include <QActionGroup>
 #include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QDirIterator>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QMenuBar>
-#include <QCheckBox>
-#include <QDoubleSpinBox>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPointer>
 #include <QProgressDialog>
+#include <QPushButton>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTimer>
 #include <QUuid>
 #include <QToolBar>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <filesystem>
+#include <functional>
 
 namespace csdstudio::app {
 
@@ -82,6 +98,7 @@ MainWindow::MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths, QW
         outputPanel_->appendLog(QStringLiteral("工程已挂载：%1").arg(csdRootStr));
     }
 
+    loadProjectSettings();
     syncAllViewsForActiveDocument(true, true);
 }
 
@@ -395,6 +412,10 @@ void MainWindow::setupMenusAndToolbar() {
     fileMenu->addAction(QStringLiteral("设置 CSB 导出目录…"), this, &MainWindow::onChooseExportCsbDir);
     fileMenu->addAction(QStringLiteral("恢复默认导出目录（工程 res）"), this, &MainWindow::onResetExportCsbDir);
     fileMenu->addSeparator();
+    fileMenu->addAction(QStringLiteral("工程设置…"), this, &MainWindow::onProjectSettings);
+    fileMenu->addAction(QStringLiteral("发布工程…"), QKeySequence(QStringLiteral("Ctrl+Shift+P")),
+                        this, &MainWindow::onPublishProject);
+    fileMenu->addSeparator();
     fileMenu->addAction(QStringLiteral("关闭当前标签"), QKeySequence::Close, this, [this]() {
         if (activeTabIndex_ >= 0) closeTabAt(activeTabIndex_);
     });
@@ -403,10 +424,50 @@ void MainWindow::setupMenusAndToolbar() {
     actUndo_ = editMenu->addAction(QStringLiteral("撤销"), QKeySequence::Undo, this, &MainWindow::onUndo);
     actRedo_ = editMenu->addAction(QStringLiteral("重做"), QKeySequence::Redo, this, &MainWindow::onRedo);
     editMenu->addSeparator();
-    actDuplicateNode_ = editMenu->addAction(QStringLiteral("复制选中节点"), QKeySequence(QStringLiteral("Ctrl+D")),
+    editMenu->addAction(QStringLiteral("复制节点"), QKeySequence::Copy, this,
+                        &MainWindow::copySelectedNodes);
+    editMenu->addAction(QStringLiteral("粘贴节点"), QKeySequence::Paste, this,
+                        &MainWindow::pasteNodes);
+    actDuplicateNode_ = editMenu->addAction(QStringLiteral("再制节点"), QKeySequence(QStringLiteral("Ctrl+D")),
                                             this, &MainWindow::duplicateSelectedNode);
     actDeleteNode_ = editMenu->addAction(QStringLiteral("删除选中节点"), QKeySequence(Qt::Key_Delete),
                                          this, &MainWindow::deleteSelectedNode);
+    editMenu->addSeparator();
+    QMenu* alignMenu = editMenu->addMenu(QStringLiteral("对齐与分布"));
+    alignMenu->addAction(QStringLiteral("左对齐"), this, [this]() {
+        viewport_->alignSelection(AlignMode::Left);
+    });
+    alignMenu->addAction(QStringLiteral("水平居中"), this, [this]() {
+        if (activeDocument() && activeDocument()->selectionPaths().size() > 1) {
+            viewport_->alignSelection(AlignMode::HorizontalCenter);
+        } else {
+            alignSelectedInParent(true, 0.5);
+        }
+    });
+    alignMenu->addAction(QStringLiteral("右对齐"), this, [this]() {
+        viewport_->alignSelection(AlignMode::Right);
+    });
+    alignMenu->addSeparator();
+    alignMenu->addAction(QStringLiteral("顶对齐"), this, [this]() {
+        viewport_->alignSelection(AlignMode::Top);
+    });
+    alignMenu->addAction(QStringLiteral("垂直居中"), this, [this]() {
+        if (activeDocument() && activeDocument()->selectionPaths().size() > 1) {
+            viewport_->alignSelection(AlignMode::VerticalCenter);
+        } else {
+            alignSelectedInParent(false, 0.5);
+        }
+    });
+    alignMenu->addAction(QStringLiteral("底对齐"), this, [this]() {
+        viewport_->alignSelection(AlignMode::Bottom);
+    });
+    alignMenu->addSeparator();
+    alignMenu->addAction(QStringLiteral("水平等距分布"), this, [this]() {
+        viewport_->distributeSelection(DistributeMode::Horizontal);
+    });
+    alignMenu->addAction(QStringLiteral("垂直等距分布"), this, [this]() {
+        viewport_->distributeSelection(DistributeMode::Vertical);
+    });
 
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("视图(&V)"));
     viewMenu->addAction(hierarchyDock_->toggleViewAction());
@@ -488,13 +549,14 @@ void MainWindow::setupMenusAndToolbar() {
     });
 
     tb->addSeparator();
-    tb->addAction(QStringLiteral("水平居中"), this, [this]() { alignSelectedInParent(true, 0.5); });
-    tb->addAction(QStringLiteral("垂直居中"), this, [this]() { alignSelectedInParent(false, 0.5); });
+    tb->addAction(QStringLiteral("水平居中"), this, [this]() { alignOrCenter(true); });
+    tb->addAction(QStringLiteral("垂直居中"), this, [this]() { alignOrCenter(false); });
     tb->addSeparator();
 
-    // Design resolution selector
+    // Design resolution selector (editor reference frame; project-wide value lives in 工程设置)
     tb->addWidget(new QLabel(QStringLiteral(" 画布参考框: "), tb));
     auto* resCombo = new QComboBox(tb);
+    designResCombo_ = resCombo;
     resCombo->addItem(QStringLiteral("1334 × 750 (横屏)"), QSize(1334, 750));
     resCombo->addItem(QStringLiteral("750 × 1334 (竖屏)"), QSize(750, 1334));
     resCombo->addItem(QStringLiteral("1280 × 720 (HD)"), QSize(1280, 720));
@@ -741,7 +803,9 @@ void MainWindow::updateWindowAndTabTitles() {
     if (actExport_) actExport_->setEnabled(hasDoc);
     if (actUndo_) actUndo_->setEnabled(hasDoc && doc->session().canUndo());
     if (actRedo_) actRedo_->setEnabled(hasDoc && doc->session().canRedo());
-    const bool canEditSelection = hasDoc && doc->hasSelection() && !doc->selectedPath().empty();
+    const bool canEditSelection =
+        hasDoc && doc->hasSelection() &&
+        (doc->selectionPaths().size() > 1 || !doc->selectedPath().empty());
     if (actDeleteNode_) actDeleteNode_->setEnabled(canEditSelection);
     if (actDuplicateNode_) actDuplicateNode_->setEnabled(canEditSelection);
 
@@ -795,6 +859,10 @@ void MainWindow::refreshAfterStructuralChange(const std::vector<int>& selection)
 void MainWindow::createNodeUnder(const std::vector<int>& parentScenePath, const QString& ctype) {
     auto* doc = activeDocument();
     if (!doc) return;
+    if (ctype == QLatin1String(kCustomWidgetCtype)) {
+        createCustomWidgetUnder(parentScenePath, false, QPointF());
+        return;
+    }
 
     std::vector<int> newPath;
     csdstudio::core::CsdEditorSession::AddNodeOptions options;
@@ -816,6 +884,10 @@ void MainWindow::createNodeFromWidgetDrop(const QString& ctype,
                                           QPointF parentLocalPos) {
     auto* doc = activeDocument();
     if (!doc) return;
+    if (ctype == QLatin1String(kCustomWidgetCtype)) {
+        createCustomWidgetUnder(parentScenePath, true, parentLocalPos);
+        return;
+    }
 
     csdstudio::core::CsdEditorSession::AddNodeOptions options;
     options.hasPosition = true;
@@ -844,40 +916,204 @@ void MainWindow::createNodeFromWidgetDrop(const QString& ctype,
 void MainWindow::deleteSelectedNode() {
     auto* doc = activeDocument();
     if (!doc || !doc->hasSelection()) return;
-    const std::vector<int> path = doc->selectedPath();
-    if (path.empty()) return;
-    const auto* node = doc->session().nodeAt(path);
-    const QString nodeName = node ? QString::fromStdString(node->name) : QString();
+    std::vector<std::vector<int>> paths = topLevelScenePaths(doc->selectionPaths());
+    if (paths.empty()) return;
+    // Remove later siblings first so earlier scene paths stay valid.
+    std::sort(paths.begin(), paths.end(), std::greater<std::vector<int>>());
 
-    if (!doc->session().removeNode(path)) {
+    int removed = 0;
+    std::vector<int> fallbackParent;
+    for (const auto& path : paths) {
+        const auto* node = doc->session().nodeAt(path);
+        if (!node || node->isSceneRoot) continue;
+        std::vector<int> parentPath(path.begin(), path.end() - 1);
+        if (doc->session().removeNode(path)) {
+            ++removed;
+            if (fallbackParent.empty()) fallbackParent = parentPath;
+        }
+    }
+    if (removed == 0) {
         outputPanel_->appendLog(QStringLiteral("删除节点失败（根节点不可删除）"), true);
         return;
     }
-
-    std::vector<int> parentPath(path.begin(), path.end() - 1);
-    if (!doc->session().nodeAt(parentPath)) {
-        parentPath.clear();
-    }
-    refreshAfterStructuralChange(parentPath);
-    outputPanel_->appendLog(QStringLiteral("已删除节点 %1（⌘Z 可撤销）").arg(nodeName));
+    if (!doc->session().nodeAt(fallbackParent)) fallbackParent.clear();
+    refreshAfterStructuralChange(fallbackParent);
+    outputPanel_->appendLog(removed == 1
+                                ? QStringLiteral("已删除节点（⌘Z 可撤销）")
+                                : QStringLiteral("已删除 %1 个节点（⌘Z 可撤销）").arg(removed));
 }
 
 void MainWindow::duplicateSelectedNode() {
     auto* doc = activeDocument();
     if (!doc || !doc->hasSelection()) return;
-    const std::vector<int> path = doc->selectedPath();
-    if (path.empty()) return;
+    std::vector<std::vector<int>> paths = topLevelScenePaths(doc->selectionPaths());
+    if (paths.empty()) return;
+    std::sort(paths.begin(), paths.end(), std::greater<std::vector<int>>());
 
-    std::vector<int> newPath;
-    if (!doc->session().duplicateNode(path, &newPath)) {
+    struct CreatedNode {
+        std::vector<int> path;
+        std::vector<int> parent;
+    };
+    std::vector<CreatedNode> created;
+    for (const auto& path : paths) {
+        const auto* node = doc->session().nodeAt(path);
+        if (!node || node->isSceneRoot) continue;
+        std::vector<int> parentPath(path.begin(), path.end() - 1);
+        std::vector<int> newPath;
+        if (!doc->session().duplicateNode(path, &newPath)) continue;
+        // Earlier (in document order) insertions shift every later sibling by one.
+        for (CreatedNode& prior : created) {
+            if (prior.parent == parentPath && prior.path.back() > path.back()) {
+                ++prior.path.back();
+            }
+        }
+        created.push_back({newPath, parentPath});
+    }
+    if (created.empty()) {
         outputPanel_->appendLog(QStringLiteral("复制节点失败"), true);
         return;
     }
-    refreshAfterStructuralChange(newPath);
-    if (const auto* created = doc->session().nodeAt(newPath)) {
-        outputPanel_->appendLog(QStringLiteral("已复制节点为 %1")
-                                    .arg(QString::fromStdString(created->name)));
+    doc->pruneNodeLocks();
+    std::vector<std::vector<int>> newPaths;
+    for (const CreatedNode& c : created) newPaths.push_back(c.path);
+    doc->setSelectionPaths(newPaths);
+    hierarchyPanel_->refreshTree();
+    hierarchyPanel_->syncSelectionFromDocument();
+    inspectorPanel_->refreshInspector(true);
+    viewport_->update();
+    updateWindowAndTabTitles();
+    outputPanel_->appendLog(
+        created.size() == 1
+            ? QStringLiteral("已复制节点为 %1")
+                  .arg(QString::fromStdString(doc->session().nodeAt(created.front().path)
+                                                  ? doc->session().nodeAt(created.front().path)->name
+                                                  : std::string()))
+            : QStringLiteral("已复制 %1 个节点").arg(created.size()));
+}
+
+void MainWindow::copySelectedNodes() {
+    auto* doc = activeDocument();
+    if (!doc || !doc->hasSelection()) return;
+    const std::vector<std::vector<int>> paths =
+        topLevelScenePaths(doc->selectionPaths());
+    QJsonArray nodes;
+    QStringList plain;
+    for (const auto& path : paths) {
+        std::string xml;
+        if (!doc->session().nodeXmlSlice(path, &xml) || xml.empty()) continue;
+        nodes.append(QString::fromStdString(xml));
+        plain << QString::fromStdString(xml);
     }
+    if (nodes.isEmpty()) return;
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("version"), 1);
+    payload.insert(QStringLiteral("source"), doc->filePath());
+    payload.insert(QStringLiteral("nodes"), nodes);
+
+    auto* mime = new QMimeData;
+    mime->setData(QString::fromLatin1(kNodeClipboardMimeType),
+                  QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    mime->setText(plain.join(QLatin1Char('\n')));
+    QApplication::clipboard()->setMimeData(mime);
+    outputPanel_->appendLog(QStringLiteral("已复制 %1 个节点到剪贴板").arg(nodes.size()));
+}
+
+void MainWindow::pasteNodes() {
+    auto* doc = activeDocument();
+    if (!doc) return;
+    const QMimeData* mime = QApplication::clipboard()->mimeData();
+    if (!mime) return;
+
+    std::vector<std::string> snippets;
+    if (mime->hasFormat(QString::fromLatin1(kNodeClipboardMimeType))) {
+        const QJsonDocument json =
+            QJsonDocument::fromJson(mime->data(QString::fromLatin1(kNodeClipboardMimeType)));
+        const QJsonArray nodes = json.object().value(QStringLiteral("nodes")).toArray();
+        for (const QJsonValue& value : nodes) {
+            const QString xml = value.toString();
+            if (!xml.trimmed().isEmpty()) snippets.push_back(xml.toStdString());
+        }
+    } else if (mime->hasText()) {
+        // Also accept a plain XML snippet copied from an editor.
+        const QString text = mime->text().trimmed();
+        if (text.startsWith(QLatin1String("<")) &&
+            text.contains(QLatin1String("AbstractNodeData"))) {
+            snippets.push_back(text.toStdString());
+        }
+    }
+    if (snippets.empty()) {
+        outputPanel_->appendLog(QStringLiteral("剪贴板中没有可粘贴的 CSD 节点"), true);
+        return;
+    }
+
+    const std::vector<int> parentPath = activeInsertionParent();
+    std::vector<std::vector<int>> newPaths;
+    if (!doc->session().pasteNodesXml(parentPath, snippets, -1, &newPaths) ||
+        newPaths.empty()) {
+        outputPanel_->appendLog(QStringLiteral("粘贴节点失败（目标不是可容纳子节点的容器）"), true);
+        return;
+    }
+
+    doc->pruneNodeLocks();
+    doc->setSelectionPaths(newPaths);
+    hierarchyPanel_->refreshTree();
+    hierarchyPanel_->syncSelectionFromDocument();
+    inspectorPanel_->refreshInspector(true);
+    viewport_->update();
+    updateWindowAndTabTitles();
+    outputPanel_->appendLog(
+        newPaths.size() == 1
+            ? QStringLiteral("已粘贴节点")
+            : QStringLiteral("已粘贴 %1 个节点").arg(newPaths.size()));
+}
+
+void MainWindow::alignOrCenter(bool horizontal) {
+    auto* doc = activeDocument();
+    if (!doc) return;
+    if (doc->selectionPaths().size() > 1) {
+        const bool changed =
+            viewport_->alignSelection(horizontal ? AlignMode::HorizontalCenter
+                                                 : AlignMode::VerticalCenter);
+        if (changed) {
+            inspectorPanel_->refreshInspector(false);
+            updateWindowAndTabTitles();
+        } else {
+            statusBar()->showMessage(QStringLiteral("当前选择无法对齐"), 2500);
+        }
+        return;
+    }
+    alignSelectedInParent(horizontal, 0.5);
+}
+
+bool MainWindow::createCustomWidgetUnder(const std::vector<int>& parentScenePath,
+                                         bool hasPosition,
+                                         QPointF position) {
+    auto* doc = activeDocument();
+    if (!doc) return false;
+    bool ok = false;
+    const QString className = QInputDialog::getText(
+        this,
+        QStringLiteral("自定义控件 (CustomClass)"),
+        QStringLiteral("CustomClassName（对应运行时注册的自定义控件类）："),
+        QLineEdit::Normal, QString(), &ok).trimmed();
+    if (!ok || className.isEmpty()) return false;
+
+    csdstudio::core::CsdEditorSession::AddNodeOptions options;
+    options.hasPosition = hasPosition;
+    if (hasPosition) {
+        options.position = {static_cast<float>(position.x()), static_cast<float>(position.y())};
+    }
+    std::vector<int> newPath;
+    if (!doc->session().addNode(parentScenePath, "SingleNodeObjectData", options, &newPath)) {
+        outputPanel_->appendLog(QStringLiteral("创建自定义控件失败"), true);
+        return false;
+    }
+    doc->session().setNodeAttr(newPath, "CustomClassName", className.toStdString(),
+                               "Set CustomClassName");
+    refreshAfterStructuralChange(newPath);
+    outputPanel_->appendLog(QStringLiteral("已创建自定义控件 CustomClassName=%1").arg(className));
+    return true;
 }
 
 void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
@@ -1096,7 +1332,372 @@ void MainWindow::onChangeWorkspaceDir() {
     inspectorPanel_->setWorkspacePaths(paths_);
     resourcePanel_->setRootPath(dir);
     viewport_->update();
+    loadProjectSettings();
     outputPanel_->appendLog(QStringLiteral("已切换工程目录至：%1").arg(dir));
+}
+
+void MainWindow::applyDesignResolution(const QSize& size) {
+    if (!size.isValid() || size.width() <= 0 || size.height() <= 0) return;
+    if (designResCombo_) {
+        int index = designResCombo_->findData(size);
+        if (index < 0) {
+            designResCombo_->addItem(
+                QStringLiteral("%1 × %2 (工程)").arg(size.width()).arg(size.height()), size);
+            index = designResCombo_->count() - 1;
+        }
+        designResCombo_->setCurrentIndex(index);
+    }
+    if (viewport_) viewport_->setDesignResolution(size);
+}
+
+void MainWindow::loadProjectSettings() {
+    if (paths_.csdRoot().empty()) return;
+    const ProjectSettings settings = csdstudio::app::loadProjectSettings(paths_);
+    projectDesignResolution_ = settings.designResolution;
+    projectPublishDir_ = settings.publishDirectory;
+    projectCfgPath_ = settings.cfgPath;
+    applyDesignResolution(projectDesignResolution_);
+}
+
+void MainWindow::onProjectSettings() {
+    if (paths_.csdRoot().empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("工程设置"),
+            QStringLiteral("请先通过「文件 → 切换工程 cocosstudio 目录…」挂载工程目录"));
+        return;
+    }
+
+    ProjectSettings settings = csdstudio::app::loadProjectSettings(paths_);
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("工程设置"));
+    auto* rootLayout = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout;
+    rootLayout->addLayout(form);
+
+    auto* widthSpin = new QSpinBox(&dialog);
+    widthSpin->setRange(100, 10000);
+    widthSpin->setValue(settings.designResolution.width());
+    auto* heightSpin = new QSpinBox(&dialog);
+    heightSpin->setRange(100, 10000);
+    heightSpin->setValue(settings.designResolution.height());
+    auto* sizeRow = new QWidget(&dialog);
+    auto* sizeLayout = new QHBoxLayout(sizeRow);
+    sizeLayout->setContentsMargins(0, 0, 0, 0);
+    sizeLayout->addWidget(widthSpin, 1);
+    sizeLayout->addWidget(new QLabel(QStringLiteral("×"), sizeRow));
+    sizeLayout->addWidget(heightSpin, 1);
+    form->addRow(QStringLiteral("设计分辨率 (SolutionSize)"), sizeRow);
+
+    // One resource tree can be shared by several .ccs solutions, each with its own .cfg.
+    const QStringList cfgFiles = csdstudio::app::listProjectCfgFiles(paths_);
+    auto* cfgCombo = new QComboBox(&dialog);
+    for (const QString& cfg : cfgFiles) {
+        cfgCombo->addItem(QFileInfo(cfg).fileName(), cfg);
+        cfgCombo->setItemData(cfgCombo->count() - 1, QDir::toNativeSeparators(cfg),
+                              Qt::ToolTipRole);
+    }
+    int cfgIndex = cfgCombo->findData(settings.cfgPath);
+    if (cfgIndex >= 0) cfgCombo->setCurrentIndex(cfgIndex);
+    if (!cfgFiles.isEmpty()) form->addRow(QStringLiteral("工程配置 (.cfg)"), cfgCombo);
+
+    auto* publishEdit = new QLineEdit(resolvePublishDirectory(paths_, settings), &dialog);
+    auto* publishRow = new QWidget(&dialog);
+    auto* publishLayout = new QHBoxLayout(publishRow);
+    publishLayout->setContentsMargins(0, 0, 0, 0);
+    auto* browse = new QPushButton(QStringLiteral("…"), publishRow);
+    browse->setFixedWidth(28);
+    connect(browse, &QPushButton::clicked, this, [this, publishEdit]() {
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("选择发布目录"), publishEdit->text());
+        if (!dir.isEmpty()) publishEdit->setText(dir);
+    });
+    publishLayout->addWidget(publishEdit, 1);
+    publishLayout->addWidget(browse);
+    form->addRow(QStringLiteral("发布目录 (PublishDirectory)"), publishRow);
+
+    if (!cfgFiles.isEmpty()) {
+        connect(cfgCombo, &QComboBox::currentIndexChanged, this,
+                [widthSpin, heightSpin, publishEdit, cfgCombo](int) {
+                    const ProjectSettings picked = csdstudio::app::readProjectCfg(
+                        cfgCombo->currentData().toString());
+                    widthSpin->setValue(picked.designResolution.width());
+                    heightSpin->setValue(picked.designResolution.height());
+                    publishEdit->setText(picked.publishDirectory);
+                });
+    }
+
+    auto* writeCfg = new QCheckBox(QStringLiteral("同步写入所选 Cocos Studio .cfg"), &dialog);
+    writeCfg->setEnabled(!cfgFiles.isEmpty());
+    writeCfg->setChecked(!cfgFiles.isEmpty());
+    form->addRow(writeCfg);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    rootLayout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    ProjectSettings next = settings;
+    next.designResolution = QSize(widthSpin->value(), heightSpin->value());
+    if (!cfgFiles.isEmpty()) next.cfgPath = cfgCombo->currentData().toString();
+    const QString chosen = QDir::cleanPath(publishEdit->text().trimmed());
+    const QString projectRoot =
+        QString::fromStdString(paths_.csdRoot().parent_path().string());
+    if (!chosen.isEmpty() && chosen.startsWith(projectRoot + QLatin1Char('/'))) {
+        next.publishDirectory = QDir(projectRoot).relativeFilePath(chosen);
+    } else {
+        next.publishDirectory = chosen;
+    }
+
+    QString error;
+    if (!csdstudio::app::saveProjectSettings(paths_, next, writeCfg->isChecked(), &error)) {
+        QMessageBox::critical(this, QStringLiteral("工程设置"), error);
+        return;
+    }
+    projectDesignResolution_ = next.designResolution;
+    projectPublishDir_ = next.publishDirectory;
+    projectCfgPath_ = next.cfgPath;
+    applyDesignResolution(projectDesignResolution_);
+    outputPanel_->appendLog(
+        QStringLiteral("工程设置已保存：设计分辨率 %1 × %2，发布目录 %3%4")
+            .arg(next.designResolution.width())
+            .arg(next.designResolution.height())
+            .arg(next.publishDirectory)
+            .arg(writeCfg->isChecked() ? QStringLiteral("（已写入 .cfg）") : QString()));
+}
+
+void MainWindow::onPublishProject() {
+    if (paths_.csdRoot().empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("发布工程"),
+            QStringLiteral("请先通过「文件 → 切换工程 cocosstudio 目录…」挂载工程目录"));
+        return;
+    }
+    const ProjectSettings settings = csdstudio::app::loadProjectSettings(paths_);
+    const QString defaultOut = resolvePublishDirectory(paths_, settings);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("发布工程"));
+    auto* rootLayout = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout;
+    rootLayout->addLayout(form);
+
+    auto* outEdit = new QLineEdit(defaultOut, &dialog);
+    auto* outRow = new QWidget(&dialog);
+    auto* outLayout = new QHBoxLayout(outRow);
+    outLayout->setContentsMargins(0, 0, 0, 0);
+    auto* browse = new QPushButton(QStringLiteral("…"), outRow);
+    browse->setFixedWidth(28);
+    connect(browse, &QPushButton::clicked, this, [this, outEdit]() {
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("选择发布目录"), outEdit->text());
+        if (!dir.isEmpty()) outEdit->setText(dir);
+    });
+    outLayout->addWidget(outEdit, 1);
+    outLayout->addWidget(browse);
+    form->addRow(QStringLiteral("输出目录"), outRow);
+
+    auto* atlasCheck = new QCheckBox(QStringLiteral("重新生成全部图集 (.csi → 工程 res)"), &dialog);
+    atlasCheck->setChecked(true);
+    auto* copyCheck = new QCheckBox(
+        QStringLiteral("复制 CSD 引用的图片 / 字体 / 图集资源"), &dialog);
+    copyCheck->setChecked(true);
+    auto* checkCheck = new QCheckBox(
+        QStringLiteral("发布后运行静态检查与资源引用检查"), &dialog);
+    checkCheck->setChecked(true);
+    form->addRow(atlasCheck);
+    form->addRow(copyCheck);
+    form->addRow(checkCheck);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    rootLayout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    const QString outDir = QDir::cleanPath(outEdit->text().trimmed());
+    if (outDir.isEmpty()) return;
+    if (!onSaveAll()) {
+        QMessageBox::warning(this, QStringLiteral("发布工程"),
+                             QStringLiteral("存在保存失败的文档，已取消发布。"));
+        return;
+    }
+    QDir().mkpath(outDir);
+
+    QProgressDialog progress(QStringLiteral("正在发布工程…"), QStringLiteral("取消"), 0, 4, this);
+    progress.setWindowTitle(QStringLiteral("发布工程"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(300);
+    auto step = [&progress](int value, const QString& label) {
+        progress.setValue(value);
+        progress.setLabelText(label);
+        QApplication::processEvents();
+        return !progress.wasCanceled();
+    };
+
+    const std::filesystem::path csdRoot = paths_.csdRoot();
+    csd2csb::BatchRunner runner(csdSerializer_, csdLinter_);
+
+    int atlasFailed = 0;
+    if (atlasCheck->isChecked()) {
+        if (!step(0, QStringLiteral("正在生成图集…"))) {
+            progress.close();
+            outputPanel_->appendLog(QStringLiteral("发布已取消（已生成的文件保留）"));
+            return;
+        }
+        AtlasBatchOptions options;
+        options.overwriteExisting = true;
+        const AtlasBatchResult batch = generateAllAtlases(paths_, options);
+        atlasFailed = batch.failed;
+        outputPanel_->appendLog(QStringLiteral("发布 · 图集：成功 %1，失败 %2")
+                                    .arg(batch.succeeded)
+                                    .arg(batch.failed),
+                                batch.failed > 0);
+    }
+
+    if (!step(1, QStringLiteral("正在导出 CSB…"))) {
+        progress.close();
+        outputPanel_->appendLog(QStringLiteral("发布已取消（已导出的文件保留）"));
+        return;
+    }
+    const csd2csb::BatchSummary exported =
+        runner.exportDirectory(csdRoot.string(), outDir.toStdString(), true);
+    outputPanel_->appendLog(
+        QStringLiteral("发布 · CSB：扫描 %1，成功 %2，失败 %3 → %4")
+            .arg(exported.total)
+            .arg(exported.exported)
+            .arg(exported.failed)
+            .arg(QDir::toNativeSeparators(outDir)),
+        exported.failed > 0);
+
+    int copied = 0;
+    int skipped = 0;
+    QStringList copyErrors;
+    if (copyCheck->isChecked()) {
+        if (!step(2, QStringLiteral("正在复制引用资源…"))) {
+            progress.close();
+            outputPanel_->appendLog(QStringLiteral("发布已取消（已复制的文件保留）"));
+            return;
+        }
+        auto canonicalOrClean = [](const QString& p) {
+            const QString canonical = QFileInfo(p).canonicalFilePath();
+            return canonical.isEmpty() ? QFileInfo(p).absoluteFilePath() : canonical;
+        };
+        std::function<void(const QString&)> copyAsset = [&](const QString& relative) {
+            const std::string src = paths_.resolveAsset(relative.toStdString()).string();
+            if (src.empty()) {
+                copyErrors << QStringLiteral("源文件缺失：%1").arg(relative);
+                return;
+            }
+            const QString srcPath = QString::fromStdString(src);
+            const QString dstPath = QDir(outDir).filePath(QDir::cleanPath(relative));
+            const QFileInfo srcInfo(srcPath);
+            const QFileInfo dstInfo(dstPath);
+            if (dstInfo.exists() && canonicalOrClean(srcPath) == canonicalOrClean(dstPath)) {
+                ++skipped;
+                return;
+            }
+            if (dstInfo.exists() && dstInfo.size() == srcInfo.size() &&
+                dstInfo.lastModified() >= srcInfo.lastModified()) {
+                ++skipped;
+                return;
+            }
+            QDir().mkpath(dstInfo.absolutePath());
+            if (dstInfo.exists() && !QFile::remove(dstPath)) {
+                copyErrors << QStringLiteral("无法覆盖：%1").arg(relative);
+                return;
+            }
+            if (QFile::copy(srcPath, dstPath)) {
+                ++copied;
+            } else {
+                copyErrors << QStringLiteral("复制失败：%1").arg(relative);
+            }
+        };
+
+        const QStringList assets = collectReferencedAssets(paths_);
+        for (const QString& relative : assets) {
+            copyAsset(relative);
+            if (relative.endsWith(QLatin1String(".plist"), Qt::CaseInsensitive)) {
+                QFile plist(QDir(outDir).filePath(relative));
+                if (plist.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    const QString text = QString::fromUtf8(plist.readAll());
+                    static const QRegularExpression textureRe(
+                        QStringLiteral("<key>(?:realTextureFileName|textureFileName)</key>\\s*"
+                                       "<string>([^<]+)</string>"));
+                    if (const auto m = textureRe.match(text); m.hasMatch()) {
+                        QString texture = m.captured(1);
+                        texture.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                        copyAsset(QDir(QFileInfo(relative).path()).filePath(texture));
+                    }
+                }
+            } else if (relative.endsWith(QLatin1String(".fnt"), Qt::CaseInsensitive)) {
+                QFile fnt(QDir(outDir).filePath(relative));
+                if (fnt.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    const QString text = QString::fromUtf8(fnt.readAll());
+                    static const QRegularExpression pageRe(
+                        QStringLiteral("page\\s+file=\"([^\"]+)\""));
+                    if (const auto m = pageRe.match(text); m.hasMatch()) {
+                        copyAsset(QDir(QFileInfo(relative).path()).filePath(m.captured(1)));
+                    }
+                }
+            }
+        }
+        outputPanel_->appendLog(
+            QStringLiteral("发布 · 资源：更新 %1，跳过 %2，失败 %3")
+                .arg(copied)
+                .arg(skipped)
+                .arg(copyErrors.size()),
+            !copyErrors.isEmpty());
+        for (int i = 0; i < copyErrors.size() && i < 20; ++i) {
+            outputPanel_->appendLog(QStringLiteral("  · %1").arg(copyErrors[i]), true);
+        }
+    }
+
+    int auditIssues = 0;
+    int checkIssues = 0;
+    if (checkCheck->isChecked()) {
+        if (!step(3, QStringLiteral("正在检查资源与 CSD…"))) {
+            progress.close();
+            outputPanel_->appendLog(QStringLiteral("发布已取消（检查未完成）"));
+            return;
+        }
+        const ResourceAuditResult audit = auditWorkspaceResources(paths_);
+        auditIssues = audit.issues.size();
+        const csd2csb::BatchSummary checked = runner.checkDirectory(csdRoot.string());
+        checkIssues = checked.issueCount;
+        outputPanel_->appendLog(
+            QStringLiteral("发布 · 检查：资源问题 %1，CSD 静态告警 %2")
+                .arg(auditIssues)
+                .arg(checkIssues),
+            auditIssues > 0);
+    }
+    step(4, QStringLiteral("发布完成"));
+
+    const bool failed = exported.failed > 0 || atlasFailed > 0 || !copyErrors.isEmpty() ||
+                        auditIssues > 0;
+    const QString summary =
+        QStringLiteral("发布完成。\n\n输出目录：%1\nCSB：成功 %2 / 失败 %3\n"
+                       "图集失败：%4\n复制资源：更新 %5 / 失败 %6\n"
+                       "资源引用问题：%7，CSD 静态告警：%8")
+            .arg(QDir::toNativeSeparators(outDir))
+            .arg(exported.exported)
+            .arg(exported.failed)
+            .arg(atlasFailed)
+            .arg(copied)
+            .arg(copyErrors.size())
+            .arg(auditIssues)
+            .arg(checkIssues);
+    if (failed) {
+        QMessageBox::warning(this, QStringLiteral("发布工程"), summary);
+    } else {
+        QMessageBox::information(this, QStringLiteral("发布工程"), summary);
+    }
+    outputDock_->raise();
+    statusBar()->showMessage(QStringLiteral("发布完成：%1").arg(QDir::toNativeSeparators(outDir)),
+                             5000);
 }
 
 void MainWindow::onSaveCurrent() {

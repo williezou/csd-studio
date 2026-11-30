@@ -20,6 +20,20 @@ enum class ViewportTool {
     ResizeOnly,
 };
 
+enum class AlignMode {
+    Left,
+    HorizontalCenter,
+    Right,
+    Top,
+    VerticalCenter,
+    Bottom,
+};
+
+enum class DistributeMode {
+    Horizontal,
+    Vertical,
+};
+
 class SceneViewport : public QWidget {
     Q_OBJECT
 
@@ -50,6 +64,10 @@ public:
     // Debug/automation helper: performs the same widget drop as a real drag at `screenPt`.
     // With commit=false it only shows the dashed drop preview (as dragMoveEvent would).
     bool simulateWidgetDropForSmoke(const QString& ctype, QPointF screenPt, bool commit = true);
+
+    // Batch transforms for the current multi-node selection.
+    bool alignSelection(AlignMode mode);
+    bool distributeSelection(DistributeMode mode);
 
 signals:
     void nodePicked(const std::vector<int>& scenePath);
@@ -125,6 +143,25 @@ private:
 
     int hitTestResizeHandle(QPointF screenPt, const RenderedItem& selItem) const;
     std::optional<std::vector<int>> pickTopmostNode(QPointF screenPt) const;
+    const RenderedItem* renderedItemFor(const std::vector<int>& scenePath) const;
+    QTransform parentWorldFor(const std::vector<int>& scenePath) const;
+    bool selectionIsMulti() const;
+
+    struct DragNodeState {
+        std::vector<int> scenePath;
+        csdstudio::core::Vec2f startPosition;
+        QTransform parentWorldInv;
+    };
+    std::vector<DragNodeState> dragNodes_;
+    QPointF dragWorldStart_;
+
+    // Rubber-band marquee (drag on empty canvas)
+    bool marqueeActive_ = false;
+    QPointF marqueeStart_;
+    QPointF marqueeEnd_;
+    bool marqueeAdditive_ = false;
+    void finishMarqueeSelection();
+    void drawMarquee(QPainter& p) const;
 
     // Drop targeting helpers (parent = nearest container under the cursor, or the scene root)
     std::vector<int> dropParentPathFor(QPointF screenPt) const;

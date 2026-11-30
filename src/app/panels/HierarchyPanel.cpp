@@ -68,6 +68,7 @@ const CtypeEntry kCreatableTypes[] = {
     {"ProjectNodeObjectData", "[↗] ProjectNode 嵌套CSD"},
     {"ParticleObjectData", "[*] Particle 粒子"},
     {"TextAtlasObjectData", "[TA] TextAtlas 数字图集"},
+    {"CustomWidgetData", "[C] 自定义控件 (CustomClass)"},
 };
 
 QVariant encodePath(const std::vector<int>& p) {
@@ -106,6 +107,7 @@ BadgeSpec badgeForType(const std::string& ctype) {
     if (ctype == "CheckBoxObjectData") return {QStringLiteral("CB"), QColor(214, 140, 69)};
     if (ctype == "ProjectNodeObjectData") return {QStringLiteral("↗"), QColor(0, 180, 216)};
     if (ctype == "ParticleObjectData") return {QStringLiteral("*"), QColor(255, 190, 11)};
+    if (ctype == "CustomWidgetData") return {QStringLiteral("C"), QColor(0, 150, 136)};
     if (ctype == "GameNodeObjectData" || ctype == "GameLayerObjectData") {
         return {QStringLiteral("R"), QColor(90, 125, 165)};
     }
@@ -132,7 +134,7 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
     tree_->setIndentation(15);
     tree_->setIconSize(QSize(16, 16));
     tree_->setAlternatingRowColors(false);
-    tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+    tree_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     tree_->setDragEnabled(true);
@@ -191,13 +193,18 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
         });
     });
 
-    connect(tree_, &QTreeWidget::currentItemChanged, this,
-            [this](QTreeWidgetItem* current, QTreeWidgetItem* /*previous*/) {
-                if (updatingUi_ || !doc_ || !current) return;
-                const auto path = decodePath(current->data(0, kRoleScenePath));
-                doc_->setSelection(path);
-                emit nodeSelected(path);
-            });
+    connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this]() {
+        if (updatingUi_ || !doc_) return;
+        const QList<QTreeWidgetItem*> items = tree_->selectedItems();
+        std::vector<std::vector<int>> paths;
+        paths.reserve(static_cast<size_t>(items.size()));
+        for (QTreeWidgetItem* item : items) {
+            if (!item) continue;
+            paths.push_back(decodePath(item->data(0, kRoleScenePath)));
+        }
+        doc_->setSelectionPaths(paths);
+        emit nodeSelected(doc_->selectedPath());
+    });
 
     connect(tree_, &QTreeWidget::itemClicked, this,
             [this](QTreeWidgetItem* item, int column) {
@@ -255,7 +262,8 @@ void HierarchyPanel::showContextMenuAtSelectionForSmoke() {
 void HierarchyPanel::showContextMenu(const QPoint& viewportPos) {
     if (!doc_) return;
     QTreeWidgetItem* item = tree_->itemAt(viewportPos);
-    if (item) {
+    if (item && !item->isSelected()) {
+        tree_->clearSelection();
         tree_->setCurrentItem(item);
     }
     const std::vector<int> path = item ? decodePath(item->data(0, kRoleScenePath)) : std::vector<int>{};
@@ -425,6 +433,17 @@ void HierarchyPanel::setDocument(EditorDocument* doc) {
 
 namespace {
 
+QTreeWidgetItem* findItemByPath(QTreeWidget* tree, const std::vector<int>& path) {
+    if (!tree) return nullptr;
+    QTreeWidgetItem* cur = tree->topLevelItem(0);
+    if (!cur) return nullptr;
+    for (int idx : path) {
+        if (!cur || idx < 0 || idx >= cur->childCount()) return nullptr;
+        cur = cur->child(idx);
+    }
+    return cur;
+}
+
 void collectExpandedPaths(QTreeWidgetItem* item, QSet<QString>& out) {
     if (!item) return;
     if (item->isExpanded()) out.insert(item->data(0, kRoleScenePath).toString());
@@ -475,12 +494,17 @@ void HierarchyPanel::populateItemRecursive(QTreeWidgetItem* parentItem,
                                     ? QString::fromStdString("<" + node.shortTypeName() + ">")
                                     : QString::fromStdString(node.name);
     item->setText(0, displayName);
-    item->setIcon(0, makeTypeBadgeIcon(node.ctype));
+    item->setIcon(0, makeTypeBadgeIcon(node.customClassName.empty() ? node.ctype
+                                                                   : std::string("CustomWidgetData")));
     item->setData(0, kRoleScenePath, encodePath(node.scenePath));
-    item->setToolTip(0, QStringLiteral("%1  [%2]  Tag: %3")
-                            .arg(displayName,
-                                 QString::fromStdString(node.shortTypeName()),
-                                 QString::number(node.tag)));
+    QString tip = QStringLiteral("%1  [%2]  Tag: %3")
+                      .arg(displayName,
+                           QString::fromStdString(node.shortTypeName()),
+                           QString::number(node.tag));
+    if (!node.customClassName.empty()) {
+        tip += QStringLiteral("\n自定义类: %1").arg(QString::fromStdString(node.customClassName));
+    }
+    item->setToolTip(0, tip);
 
     if (!node.isSceneRoot) {
         item->setFlags(item->flags() | Qt::ItemIsEditable);
@@ -504,27 +528,29 @@ void HierarchyPanel::populateItemRecursive(QTreeWidgetItem* parentItem,
 void HierarchyPanel::syncSelectionFromDocument() {
     const bool prev = updatingUi_;
     updatingUi_ = true;
+    tree_->clearSelection();
     if (!doc_ || !doc_->hasSelection()) {
-        tree_->clearSelection();
         tree_->setCurrentItem(nullptr);
         updatingUi_ = prev;
         return;
     }
 
-    const auto& target = doc_->selectedPath();
-    QTreeWidgetItem* cur = tree_->topLevelItem(0);
-    for (int idx : target) {
-        if (!cur || idx < 0 || idx >= cur->childCount()) {
-            cur = nullptr;
-            break;
-        }
-        cur->setExpanded(true);
-        cur = cur->child(idx);
+    QVector<QTreeWidgetItem*> items;
+    QTreeWidgetItem* primary = nullptr;
+    for (const auto& path : doc_->selectionPaths()) {
+        QTreeWidgetItem* item = findItemByPath(tree_, path);
+        if (!item) continue;
+        // Reveal the node if its ancestors are collapsed.
+        for (QTreeWidgetItem* p = item->parent(); p; p = p->parent()) p->setExpanded(true);
+        items.push_back(item);
+        if (path == doc_->selectedPath()) primary = item;
     }
-    if (cur) {
-        tree_->setCurrentItem(cur);
-        tree_->scrollToItem(cur, QAbstractItemView::PositionAtCenter);
+    if (!primary && !items.isEmpty()) primary = items.back();
+    if (primary) {
+        tree_->setCurrentItem(primary);
+        tree_->scrollToItem(primary, QAbstractItemView::PositionAtCenter);
     }
+    for (QTreeWidgetItem* item : items) item->setSelected(true);
     updatingUi_ = prev;
 }
 

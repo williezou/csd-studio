@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iterator>
 
 #include "core/xml/AttributeCodec.h"
@@ -138,6 +139,7 @@ std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
         else if (k == "FrameEvent") node->frameEvent = val;
         else if (k == "CallBackType") node->callBackType = val;
         else if (k == "CallBackName") node->callBackName = val;
+        else if (k == "CustomClassName") node->customClassName = val;
         else if (k == "Alpha") node->alpha = static_cast<uint8_t>(parseInt(val, 255));
         else if (k == "CascadeColorEnabled") node->cascadeColor = parseBool(val);
         else if (k == "CascadeOpacityEnabled") node->cascadeOpacity = parseBool(val);
@@ -192,10 +194,20 @@ std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
         else if (k == "ColorAngle") node->colorAngle = parseFloat(val, 90.0f);
         else if (k == "ScrollDirectionType") node->scrollDirectionType = val;
         else if (k == "IsBounceEnabled") node->isBounceEnabled = parseBool(val, true);
+        else if (k == "BarEnabled") node->barEnabled = parseBool(val, true);
+        else if (k == "BarAutoHide") node->barAutoHide = parseBool(val, true);
+        else if (k == "BarAutoHideTime") node->barAutoHideTime = parseFloat(val, 0.2f);
+        else if (k == "DirectionType") node->listDirection = val;
+        else if (k == "ItemMargin") node->itemMargin = parseInt(val, 0);
+        else if (k == "HorizontalType") node->listHorizontalType = val;
+        else if (k == "VerticalType") node->listVerticalType = val;
         else if (k == "ProgressInfo") node->progressInfo = parseInt(val, 80);
         else if (k == "PercentInfo") node->percentInfo = parseInt(val, 50);
         else if (k == "ProgressType") node->loadingBarDirection = val;
         else if (k == "InnerActionSpeed") node->innerActionSpeed = parseFloat(val, 1.0f);
+        else if (k == "CharWidth") node->charWidth = parseInt(val, node->charWidth);
+        else if (k == "CharHeight") node->charHeight = parseInt(val, node->charHeight);
+        else if (k == "StartChar") node->startChar = val;
     }
 
     for (const auto& child : el.children) {
@@ -254,6 +266,8 @@ std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
             node->fontResource = readResource(*child);
         } else if (cn == "LabelBMFontFile_CNB") {
             node->bmFontFileData = readResource(*child);
+        } else if (cn == "LabelAtlasFileImage_CNB") {
+            node->labelAtlasFileData = readResource(*child);
         } else if (cn == "NormalBackFileData") {
             node->normalBackFileData = readResource(*child);
         } else if (cn == "PressedBackFileData") {
@@ -364,6 +378,63 @@ std::string uniqueChildName(const SceneNode* parent, const std::string& base) {
         const std::string candidate = base + "_" + std::to_string(i);
         if (!taken(candidate)) return candidate;
     }
+}
+
+std::string uniqueNameAgainst(const std::vector<std::string>& taken, const std::string& base) {
+    auto exists = [&taken](const std::string& candidate) {
+        return std::find(taken.begin(), taken.end(), candidate) != taken.end();
+    };
+    if (!exists(base)) return base;
+    for (int i = 1;; ++i) {
+        const std::string candidate = base + "_" + std::to_string(i);
+        if (!exists(candidate)) return candidate;
+    }
+}
+
+// Re-indents a copied `<AbstractNodeData>` slice for insertion at `indent`.
+// The slice starts at '<' and its continuation lines still carry their source indentation.
+std::string reindentXmlSnippet(const std::string& snippet,
+                               const std::string& indent,
+                               const std::string& lineEnding) {
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start <= snippet.size()) {
+        const size_t newline = snippet.find('\n', start);
+        const size_t end = newline == std::string::npos ? snippet.size() : newline;
+        std::string line = snippet.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(std::move(line));
+        if (newline == std::string::npos) break;
+        start = newline + 1;
+    }
+    if (lines.empty()) return snippet;
+
+    // The shallowest continuation line (usually the closing tag) defines the source base indent.
+    size_t baseIndent = std::string::npos;
+    for (size_t i = 1; i < lines.size(); ++i) {
+        if (lines[i].find_first_not_of(" \t") == std::string::npos) continue;
+        const size_t lead = lines[i].find_first_not_of(" \t");
+        baseIndent = std::min(baseIndent, lead);
+    }
+    if (baseIndent == std::string::npos) baseIndent = 0;
+
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string& line = lines[i];
+        if (i > 0) out += lineEnding;
+        out += indent;
+        if (i == 0) {
+            out += line;
+        } else if (line.empty()) {
+            // keep blank line empty (no trailing indent)
+            out.resize(out.size() - indent.size());
+        } else if (line.size() >= baseIndent) {
+            out += line.substr(baseIndent);
+        } else {
+            out += line;
+        }
+    }
+    return out;
 }
 
 void scanTagsRec(const SceneNode* n, int& maxTag, long& maxAbsActionTag) {
@@ -1168,6 +1239,137 @@ bool CsdEditorSession::duplicateNode(const std::vector<int>& scenePath,
     if (newScenePathOut) {
         *newScenePathOut = scenePath;
         newScenePathOut->back() = insertIndex;
+    }
+    return true;
+}
+
+bool CsdEditorSession::nodeXmlSlice(const std::vector<int>& scenePath,
+                                    std::string* xmlOut) const {
+    const SceneNode* node = nodeAt(scenePath);
+    if (!node || node->isSceneRoot || !xmlOut) return false;
+    const XmlElement* el = xmlDoc_.elementAt(node->xmlPath);
+    if (!el) return false;
+    *xmlOut = xmlDoc_.source().substr(el->openStart, el->closeEnd - el->openStart);
+    return true;
+}
+
+bool CsdEditorSession::pasteNodesXml(const std::vector<int>& parentScenePath,
+                                     const std::vector<std::string>& snippets,
+                                     int insertIndex,
+                                     std::vector<std::vector<int>>* newScenePathsOut) {
+    const SceneNode* parent = nodeAt(parentScenePath);
+    if (!parent || snippets.empty()) return false;
+    const XmlElement* parentEl0 = xmlDoc_.elementAt(parent->xmlPath);
+    if (!parentEl0) return false;
+    if (parentEl0->name != "ObjectData" && parentEl0->name != "AbstractNodeData") return false;
+
+    std::vector<std::string> takenNames;
+    takenNames.reserve(parent->children.size() + snippets.size());
+    for (const auto& child : parent->children) {
+        if (child) takenNames.push_back(child->name);
+    }
+
+    int maxTag = 0;
+    long maxAbsActionTag = 0;
+    scanTagsRec(sceneRoot_.get(), maxTag, maxAbsActionTag);
+
+    XmlDocument working = xmlDoc_;
+    UndoStep step;
+    step.label = snippets.size() > 1
+                     ? "Paste " + std::to_string(snippets.size()) + " Nodes"
+                     : "Paste Node";
+    std::vector<int> insertedIndices;
+    insertedIndices.reserve(snippets.size());
+
+    struct Replacement {
+        size_t start = 0;
+        size_t end = 0;
+        std::string text;
+    };
+
+    for (size_t si = 0; si < snippets.size(); ++si) {
+        if (snippets[si].empty()) continue;
+        XmlDocument fragment = XmlDocument::parse(snippets[si]);
+        const XmlElement* rootEl = fragment.root();
+        if (!rootEl || rootEl->name != "AbstractNodeData") continue;
+
+        std::string snippet = snippets[si];
+        const std::string ctype = rootEl->getDecodedAttr("ctype", "SingleNodeObjectData");
+        const std::string newName = uniqueNameAgainst(takenNames, ctypeBaseName(ctype));
+        takenNames.push_back(newName);
+
+        std::vector<Replacement> replacements;
+        if (const XmlAttr* nameAttr = rootEl->findAttr("Name")) {
+            replacements.push_back({nameAttr->valueStart, nameAttr->valueEnd,
+                                    AttributeCodec::encode(newName)});
+        }
+
+        int nextTag = maxTag + 1;
+        long nextActionTag = -(maxAbsActionTag + 1);
+        std::function<void(const XmlElement&, bool)> assignIds =
+            [&](const XmlElement& el, bool isRoot) {
+                if (const XmlAttr* tagAttr = el.findAttr("Tag")) {
+                    replacements.push_back({tagAttr->valueStart, tagAttr->valueEnd,
+                                            std::to_string(nextTag++)});
+                } else if (isRoot) {
+                    // Keep the unique Tag invariant even for hand-written fragments.
+                    (void)nextTag++;
+                }
+                if (const XmlAttr* actionAttr = el.findAttr("ActionTag")) {
+                    replacements.push_back({actionAttr->valueStart, actionAttr->valueEnd,
+                                            std::to_string(nextActionTag--)});
+                } else if (isRoot) {
+                    (void)nextActionTag--;
+                }
+                for (const auto& child : el.children) {
+                    if (child) assignIds(*child, false);
+                }
+            };
+        assignIds(*rootEl, true);
+        maxTag = nextTag - 1;
+        maxAbsActionTag = std::max(maxAbsActionTag, -nextActionTag - 1);
+
+        std::sort(replacements.begin(), replacements.end(),
+                  [](const Replacement& a, const Replacement& b) { return a.start > b.start; });
+        for (const auto& rep : replacements) {
+            if (rep.end <= snippet.size()) {
+                snippet.replace(rep.start, rep.end - rep.start, rep.text);
+            }
+        }
+
+        const XmlElement* targetParentEl = working.elementAt(parent->xmlPath);
+        if (!targetParentEl) return false;
+        const std::string indent = working.childElementIndent(*targetParentEl);
+        const std::string elementText =
+            reindentXmlSnippet(snippet, indent, working.lineEnding());
+
+        const int index = insertIndex >= 0 ? insertIndex + static_cast<int>(si) : -1;
+        const size_t effectiveIndex =
+            index >= 0 ? static_cast<size_t>(index) : parent->children.size() + si;
+        const BytePatch patch =
+            working.makeInsertChildElementPatch(*targetParentEl, elementText, index);
+        BytePatch inverse;
+        XmlDocument next = working.applyPatch(patch, &inverse);
+        if (!next.root()) return false;
+        step.forwardPatches.push_back(patch);
+        step.inversePatches.push_back(std::move(inverse));
+        working = std::move(next);
+        insertedIndices.push_back(static_cast<int>(effectiveIndex));
+    }
+
+    if (step.forwardPatches.empty()) return false;
+
+    xmlDoc_ = std::move(working);
+    undoStack_.pushExecuted(std::move(step));
+    rebuildSceneTree();
+
+    if (newScenePathsOut) {
+        newScenePathsOut->clear();
+        for (int idx : insertedIndices) {
+            std::vector<int> path = parentScenePath;
+            path.push_back(idx);
+            if (nodeAt(path)) newScenePathsOut->push_back(std::move(path));
+        }
     }
     return true;
 }

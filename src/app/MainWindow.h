@@ -103,6 +103,18 @@ private:
     void onUndo();
     void onRedo();
     void alignSelectedInParent(bool horizontal, double anchorRatio);
+    // Multi-selection: aligns/distributes through the viewport when >1 node is selected.
+    void alignOrCenter(bool horizontal);
+
+    // Clipboard (internal node XMl payload, works across open documents).
+    void copySelectedNodes();
+    void pasteNodes();
+
+    // 工程设置 / 发布流程
+    void onProjectSettings();
+    void onPublishProject();
+    void loadProjectSettings();
+    void applyDesignResolution(const QSize& size);
 
     // Structural editing (hierarchy / widget box)
     void createNodeUnder(const std::vector<int>& parentScenePath, const QString& ctype);
@@ -113,6 +125,9 @@ private:
                                   QPointF parentLocalPos);
     void deleteSelectedNode();
     void duplicateSelectedNode();
+    bool createCustomWidgetUnder(const std::vector<int>& parentScenePath,
+                                 bool hasPosition,
+                                 QPointF position);
     void refreshAfterStructuralChange(const std::vector<int>& selection);
     std::vector<int> activeInsertionParent() const;
 
@@ -135,9 +150,15 @@ private:
     // Empty -> export into the workspace CSB root. Persisted in QSettings.
     QString exportCsbDir_;
 
+    // 工程设置（设计分辨率 / 发布目录），按 cocosstudio 根目录记忆。
+    QSize projectDesignResolution_{1334, 750};
+    QString projectPublishDir_;
+    QString projectCfgPath_;
+
     // Center Workspace
     QTabBar* docTabBar_ = nullptr;
     SceneViewport* viewport_ = nullptr;
+    QComboBox* designResCombo_ = nullptr;
     QLabel* zoomStatusLabel_ = nullptr;
     QLabel* cursorCoordLabel_ = nullptr;
     QLabel* nodeSummaryLabel_ = nullptr;

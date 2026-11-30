@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace csdstudio::core {
@@ -48,5 +49,10 @@ QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,
                                             const QString& absoluteTarget);
 
 QString resourceIssueKindLabel(ResourceIssueKind kind);
+
+// Every resource (images, fonts, atlases + textures, bitmap-font pages) referenced by
+// .csd/.csi documents, as workspace-relative paths. Nested .csd references are skipped
+// because publishing exports them to .csb separately.
+QStringList collectReferencedAssets(const core::WorkspacePaths& paths);
 
 } // namespace csdstudio::app

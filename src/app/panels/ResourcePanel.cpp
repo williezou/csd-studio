@@ -60,6 +60,23 @@ public:
     Qt::DropActions supportedDragActions() const override { return Qt::CopyAction; }
 };
 
+// Sorts folders before files, then by name. QFileSystemModel interleaves both kinds in
+// its own name sort, which makes the asset tree hard to scan.
+class ResourceSortProxyModel : public QSortFilterProxyModel {
+public:
+    using QSortFilterProxyModel::QSortFilterProxyModel;
+
+protected:
+    bool lessThan(const QModelIndex& left, const QModelIndex& right) const override {
+        auto* fsModel = qobject_cast<QFileSystemModel*>(sourceModel());
+        if (!fsModel) return QSortFilterProxyModel::lessThan(left, right);
+        const bool leftIsDir = fsModel->isDir(left);
+        const bool rightIsDir = fsModel->isDir(right);
+        if (leftIsDir != rightIsDir) return leftIsDir;
+        return QSortFilterProxyModel::lessThan(left, right);
+    }
+};
+
 } // namespace
 
 ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
@@ -98,15 +115,19 @@ ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
     });
     fsModel_->setNameFilterDisables(false);
 
-    proxyModel_ = new QSortFilterProxyModel(this);
+    proxyModel_ = new ResourceSortProxyModel(this);
     proxyModel_->setSourceModel(fsModel_);
     proxyModel_->setRecursiveFilteringEnabled(true);
     proxyModel_->setFilterCaseSensitivity(Qt::CaseInsensitive);
     proxyModel_->setFilterKeyColumn(0);
+    proxyModel_->setSortCaseSensitivity(Qt::CaseInsensitive);
+    proxyModel_->setSortLocaleAware(true);
 
     treeView_ = new QTreeView(this);
     treeView_->setModel(proxyModel_);
     treeView_->setHeaderHidden(true);
+    treeView_->setSortingEnabled(true);
+    treeView_->sortByColumn(0, Qt::AscendingOrder);
     treeView_->setUniformRowHeights(true);
     treeView_->setIndentation(14);
     treeView_->setAnimated(false);

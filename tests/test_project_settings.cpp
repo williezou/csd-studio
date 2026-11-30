@@ -1,0 +1,114 @@
+#include <cassert>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
+#include <QSettings>
+#include <QString>
+
+#include "app/ProjectSettings.h"
+#include "core/workspace/WorkspacePaths.h"
+
+namespace fs = std::filesystem;
+using namespace csdstudio::app;
+using csdstudio::core::WorkspacePaths;
+
+namespace {
+
+void writeFile(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    assert(out.good());
+    out << text;
+}
+
+std::string readFile(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+std::string cfgText(const std::string& size, const std::string& publishDir) {
+    return "<SolutionConfig Version=\"3.10.0.0\">\n"
+           "  <PublishDirectory Value=\"" + publishDir + "\" />\n"
+           "  <PublishType Value=\"Reference\" />\n"
+           "  <SolutionSize Value=\"" + size + "\" />\n"
+           "  <ResolutionName Value=\"iPhone 6\" />\n"
+           "</SolutionConfig>\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    app.setOrganizationName(QStringLiteral("CSDStudioTest"));
+    app.setApplicationName(QStringLiteral("CSDStudioTest"));
+
+    const fs::path root =
+        fs::temp_directory_path() /
+        ("csdstudio_settings_" + std::to_string(
+                                     std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root / "cocosstudio");
+    const fs::path projectDir = root;
+    const fs::path cfgA = projectDir / "alpha.cfg";
+    const fs::path cfgB = projectDir / "beta.cfg";
+    writeFile(cfgA, cfgText("1334 * 750", "res/"));
+    writeFile(cfgB, cfgText("960 * 640", "res1/"));
+    writeFile(projectDir / "alpha.ccs", "<Solution />");
+    writeFile(projectDir / "beta.ccs", "<Solution />");
+
+    // Isolate QSettings from the user's real configuration.
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                       QString::fromStdString((root / "settings").string()));
+
+    WorkspacePaths paths(projectDir);
+    assert(paths.csdRoot() == fs::weakly_canonical(root / "cocosstudio"));
+
+    const QStringList cfgs = listProjectCfgFiles(paths);
+    assert(cfgs.size() == 2);
+    assert(QFileInfo(cfgs.front()).fileName() == QStringLiteral("alpha.cfg"));
+
+    const ProjectSettings direct =
+        readProjectCfg(QString::fromStdString(cfgB.string()));
+    assert(direct.designResolution == QSize(960, 640));
+    assert(direct.publishDirectory == QStringLiteral("res1/"));
+
+    // Detection prefers the solution whose .ccs was modified most recently.
+    const auto future = fs::file_time_type::clock::now() + std::chrono::hours(1);
+    fs::last_write_time(projectDir / "beta.ccs", future);
+    ProjectSettings loaded = loadProjectSettings(paths);
+    assert(loaded.cfgPath == QString::fromStdString(cfgB.string()));
+
+    // Writing patches only the two attributes and preserves the rest of the file.
+    loaded.designResolution = QSize(1920, 1080);
+    loaded.publishDirectory = QStringLiteral("build/res/");
+    QString error;
+    assert(saveProjectSettings(paths, loaded, true, &error));
+    assert(error.isEmpty());
+    const std::string patched = readFile(cfgB);
+    assert(patched.find("<SolutionSize Value=\"1920 * 1080\" />") != std::string::npos);
+    assert(patched.find("<PublishDirectory Value=\"build/res/\" />") != std::string::npos);
+    assert(patched.find("<ResolutionName Value=\"iPhone 6\" />") != std::string::npos);
+
+    // The chosen .cfg and values round-trip through QSettings.
+    const ProjectSettings reloaded = loadProjectSettings(paths);
+    assert(reloaded.cfgPath == QString::fromStdString(cfgB.string()));
+    assert(reloaded.designResolution == QSize(1920, 1080));
+    assert(reloaded.publishDirectory == QStringLiteral("build/res/"));
+    assert(resolvePublishDirectory(paths, reloaded) ==
+           QString::fromStdString(fs::weakly_canonical(root / "build" / "res").string()));
+
+    // Configs without a matching .ccs still parse and list.
+    assert(readProjectCfg(QString::fromStdString((projectDir / "missing.cfg").string()))
+               .designResolution == QSize(1334, 750));
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::cout << "[test_project_settings] All tests passed!" << std::endl;
+    return 0;
+}

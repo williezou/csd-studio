@@ -1,6 +1,7 @@
 #include "app/panels/WidgetBoxPanel.h"
 
 #include <QColor>
+#include <QDrag>
 #include <QFont>
 #include <QHash>
 #include <QIcon>
@@ -21,19 +22,18 @@ constexpr int kRoleCtype = Qt::UserRole + 1;
 
 // Small vector glyphs that sketch each widget's real UI shape (button pill, progress bar,
 // list rows, …) so the 控件 palette reads as a picture palette instead of plain text.
-QIcon makeWidgetIcon(const QString& ctype) {
-    static QHash<QString, QIcon> cache;
-    if (const auto it = cache.constFind(ctype); it != cache.constEnd()) {
-        return it.value();
-    }
-
-    QPixmap pm(40, 40); // 20x20 logical at 2x for crisp retina rendering
-    pm.setDevicePixelRatio(2.0);
+// Draws the widget glyph in a 20x20 logical coordinate space. Callers scale the painter
+// for larger renderings (palette icon vs. drag thumbnail).
+QPixmap renderWidgetPixmap(const QString& ctype, qreal logicalSize, qreal devicePixelRatio) {
+    const int pixels = qRound(logicalSize * devicePixelRatio);
+    QPixmap pm(pixels, pixels);
+    pm.setDevicePixelRatio(devicePixelRatio);
     pm.fill(Qt::transparent);
 
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
+    p.scale(logicalSize / 20.0, logicalSize / 20.0);
 
     const QColor stroke(150, 184, 228);
     const QColor accent(79, 156, 255);
@@ -145,6 +145,10 @@ QIcon makeWidgetIcon(const QString& ctype) {
         p.drawEllipse(QPointF(13, 12), 2.6, 2.6);
     } else if (ctype == QLatin1String("TextAtlasObjectData")) {
         glyph(QStringLiteral("123"), 8);
+    } else if (ctype == QLatin1String("CustomWidgetData")) {
+        frame(2.5, 2.5, 15, 15, 3);
+        p.setBrush(Qt::NoBrush);
+        glyph(QStringLiteral("C"), 11);
     } else if (ctype == QLatin1String("PanelObjectData")) {
         frame(2, 3, 16, 14, 3);
         p.setBrush(Qt::NoBrush);
@@ -173,8 +177,16 @@ QIcon makeWidgetIcon(const QString& ctype) {
         frame(2.5, 2.5, 15, 15, 3);
     }
     p.end();
+    return pm;
+}
 
-    const QIcon icon(pm);
+QIcon makeWidgetIcon(const QString& ctype) {
+    static QHash<QString, QIcon> cache;
+    if (const auto it = cache.constFind(ctype); it != cache.constEnd()) {
+        return it.value();
+    }
+    // 20x20 logical at 2x for crisp retina rendering in the palette list.
+    const QIcon icon(renderWidgetPixmap(ctype, 20.0, 2.0));
     cache.insert(ctype, icon);
     return icon;
 }
@@ -199,6 +211,27 @@ protected:
         mime->setData(kWidgetCtypeMimeType, ctype.toUtf8());
         mime->setText(items.front()->text(0));
         return mime;
+    }
+
+    // Show only an enlarged widget thumbnail while dragging; the default QTreeWidget
+    // drag image includes the row text, which is noise over the canvas.
+    void startDrag(Qt::DropActions supportedActions) override {
+        QTreeWidgetItem* item = currentItem();
+        if (!item) return;
+        const QString ctype = item->data(0, kRoleCtype).toString();
+        if (ctype.isEmpty()) return;
+        QMimeData* mime = mimeData({item});
+        if (!mime) return;
+
+        auto* drag = new QDrag(this);
+        drag->setMimeData(mime);
+        constexpr qreal kThumbnailSize = 64.0;
+        const qreal dpr = devicePixelRatioF();
+        const QPixmap thumbnail = renderWidgetPixmap(ctype, kThumbnailSize, dpr);
+        drag->setPixmap(thumbnail);
+        drag->setHotSpot(QPoint(qRound(kThumbnailSize * 0.5), qRound(kThumbnailSize * 0.5)));
+        drag->exec(supportedActions & Qt::CopyAction ? Qt::CopyAction : supportedActions,
+                   Qt::CopyAction);
     }
 };
 
@@ -225,6 +258,8 @@ const std::vector<WidgetGroup>& widgetCatalog() {
               "ProjectNodeObjectData — 引用其它 .csd 子界面"},
              {"ParticleObjectData", "Particle (粒子)",
               "ParticleObjectData — .plist 粒子特效"},
+             {"CustomWidgetData", "自定义控件 (CustomClass)",
+              "CustomWidgetData — 输入自定义类名创建带 CustomClassName 的控件"},
          }},
         {"常用 UI 控件 (Widgets)",
          {

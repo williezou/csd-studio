@@ -2,6 +2,8 @@
 
 #include <QFileInfo>
 
+#include <algorithm>
+
 namespace csdstudio::app {
 
 bool EditorDocument::openFile(const QString& filePath, QString* errorOut) {
@@ -35,17 +37,56 @@ QString EditorDocument::displayTitle() const {
 }
 
 void EditorDocument::setSelection(const std::vector<int>& path) {
-    if (session_.nodeAt(path) != nullptr) {
-        hasSelection_ = true;
-        selectedPath_ = path;
-    } else {
-        clearSelection();
+    setSelectionPaths({path});
+}
+
+void EditorDocument::setSelectionPaths(const std::vector<std::vector<int>>& paths) {
+    selectionPaths_.clear();
+    for (const auto& path : paths) {
+        if (!session_.nodeAt(path)) continue;
+        if (isSelected(path)) continue;
+        selectionPaths_.push_back(path);
     }
+    if (selectionPaths_.empty()) {
+        hasSelection_ = false;
+        selectedPath_.clear();
+        return;
+    }
+    hasSelection_ = true;
+    selectedPath_ = selectionPaths_.back();
+}
+
+bool EditorDocument::isSelected(const std::vector<int>& path) const {
+    return std::find(selectionPaths_.begin(), selectionPaths_.end(), path) !=
+           selectionPaths_.end();
+}
+
+void EditorDocument::addToSelection(const std::vector<int>& path) {
+    if (!session_.nodeAt(path) || isSelected(path)) return;
+    selectionPaths_.push_back(path);
+    hasSelection_ = true;
+    selectedPath_ = path;
+}
+
+void EditorDocument::toggleSelected(const std::vector<int>& path) {
+    if (!session_.nodeAt(path)) return;
+    auto it = std::find(selectionPaths_.begin(), selectionPaths_.end(), path);
+    if (it != selectionPaths_.end()) {
+        selectionPaths_.erase(it);
+        if (selectionPaths_.empty()) {
+            clearSelection();
+        } else {
+            selectedPath_ = selectionPaths_.back();
+        }
+        return;
+    }
+    addToSelection(path);
 }
 
 void EditorDocument::clearSelection() {
     hasSelection_ = false;
     selectedPath_.clear();
+    selectionPaths_.clear();
 }
 
 const csdstudio::core::SceneNode* EditorDocument::selectedNode() const {

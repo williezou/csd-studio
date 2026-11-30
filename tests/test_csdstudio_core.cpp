@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -459,6 +460,150 @@ void testBatchExportAndCheck() {
     std::filesystem::remove_all(dir);
 }
 
+void testTextAtlasAndCustomClassParsing() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="extras" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="alChips" ActionTag="705720344" Tag="171" CharWidth="48" CharHeight="124" LabelText="/100.000" StartChar="." ctype="TextAtlasObjectData">
+            <Size X="576.0000" Y="124.0000" />
+            <AnchorPoint ScaleX="0.5000" ScaleY="0.5000" />
+            <Position X="0.0000" Y="0.0000" />
+            <LabelAtlasFileImage_CNB Type="Normal" Path="shop/image_chipblood/bh_xb_sz.png" Plist="" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="custom" ActionTag="-5" Tag="172" CustomClassName="MyWidget" ctype="SingleNodeObjectData">
+            <Size X="10.0000" Y="10.0000" />
+            <AnchorPoint ScaleX="0.5000" ScaleY="0.5000" />
+            <Position X="0.0000" Y="0.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    std::string err;
+    assert(session.loadFromString(fixture, "", &err) && err.empty());
+
+    const SceneNode* atlas = session.nodeAt({0});
+    assert(atlas && atlas->ctype == "TextAtlasObjectData");
+    assert(atlas->charWidth == 48);
+    assert(atlas->charHeight == 124);
+    assert(atlas->startChar == ".");
+    assert(atlas->labelText == "/100.000");
+    assert(atlas->labelAtlasFileData.path == "shop/image_chipblood/bh_xb_sz.png");
+
+    const SceneNode* custom = session.nodeAt({1});
+    assert(custom && custom->customClassName == "MyWidget");
+
+    assert(session.setNodeAttr({1}, "CustomClassName", "OtherWidget", "Set CustomClassName"));
+    assert(session.nodeAt({1})->customClassName == "OtherWidget");
+    assert(session.undo());
+    assert(session.nodeAt({1})->customClassName == "MyWidget");
+}
+
+void testClipboardPasteAcrossDocuments() {
+    CsdEditorSession source;
+    assert(source.loadFromString(kFixtureCsd));
+    std::string slice;
+    assert(source.nodeXmlSlice({0}, &slice));
+    assert(slice.find("<AbstractNodeData") == 0);
+    assert(slice.find("TextObjectData") != std::string::npos);
+
+    CsdEditorSession target;
+    assert(target.loadFromString(kFixtureCsd));
+    const std::string originalBytes = target.xmlDocument().source();
+    const size_t baseCount = target.sceneNodeCount();
+
+    // Two pasted copies become one atomic undo step.
+    std::vector<std::vector<int>> newPaths;
+    assert(target.pasteNodesXml({}, {slice, slice}, -1, &newPaths));
+    assert(newPaths.size() == 2);
+    assert(target.sceneNodeCount() == baseCount + 2);
+
+    const SceneNode* root = target.sceneRoot();
+    assert(root->children.size() == 3);
+    std::vector<int> tags;
+    std::vector<long> actionTags;
+    for (const auto& child : root->children) {
+        tags.push_back(child->tag);
+        actionTags.push_back(child->actionTag);
+    }
+    std::sort(tags.begin(), tags.end());
+    assert(std::unique(tags.begin(), tags.end()) == tags.end());
+    std::sort(actionTags.begin(), actionTags.end());
+    assert(std::unique(actionTags.begin(), actionTags.end()) == actionTags.end());
+    // Re-indented to the destination depth.
+    assert(target.xmlDocument().source().find("\n          <AbstractNodeData Name=\"Text\"") !=
+           std::string::npos);
+    assert(target.xmlDocument().source().find("Name=\"Text_1\"") != std::string::npos);
+
+    assert(target.undo());
+    assert(target.xmlDocument().source() == originalBytes);
+    assert(target.sceneNodeCount() == baseCount);
+}
+
+void testContainerScrollProperties() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="containers" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="scroll" ActionTag="1" Tag="2" TouchEnable="True" ClipAble="True" IsBounceEnabled="False" BarEnabled="False" BarAutoHide="False" BarAutoHideTime="0.5000" ScrollDirectionType="Horizontal" ctype="ScrollViewObjectData">
+            <Size X="300.0000" Y="200.0000" />
+            <AnchorPoint />
+            <Position X="0.0000" Y="0.0000" />
+            <InnerNodeSize Width="600" Height="200" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="list" ActionTag="2" Tag="3" TouchEnable="True" ClipAble="True" IsBounceEnabled="True" ScrollDirectionType="0" ItemMargin="12" DirectionType="Horizontal" HorizontalType="Align_HorizontalCenter" VerticalType="Align_Bottom" ctype="ListViewObjectData">
+            <Size X="300.0000" Y="200.0000" />
+            <AnchorPoint />
+            <Position X="0.0000" Y="0.0000" />
+            <InnerNodeSize Width="900" Height="200" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    assert(session.loadFromString(fixture));
+
+    const SceneNode* scroll = session.nodeAt({0});
+    assert(scroll && scroll->ctype == "ScrollViewObjectData");
+    assert(scroll->scrollDirectionType == "Horizontal");
+    assert(!scroll->isBounceEnabled);
+    assert(!scroll->barEnabled);
+    assert(!scroll->barAutoHide);
+    assert(scroll->barAutoHideTime > 0.49f && scroll->barAutoHideTime < 0.51f);
+    assert(scroll->innerNodeSize.x == 600.0f);
+    assert(scroll->innerNodeSize.y == 200.0f);
+
+    const SceneNode* list = session.nodeAt({1});
+    assert(list && list->ctype == "ListViewObjectData");
+    assert(list->listDirection == "Horizontal");
+    assert(list->itemMargin == 12);
+    assert(list->isBounceEnabled);
+    assert(list->listHorizontalType == "Align_HorizontalCenter");
+    assert(list->listVerticalType == "Align_Bottom");
+
+    assert(session.setNodeAttr({0}, "ScrollDirectionType", "Vertical", "Change Direction"));
+    assert(session.nodeAt({0})->scrollDirectionType == "Vertical");
+    assert(session.setNodeAttr({1}, "ItemMargin", "4", "Change ItemMargin"));
+    assert(session.nodeAt({1})->itemMargin == 4);
+    assert(session.undo());
+    assert(session.nodeAt({1})->itemMargin == 12);
+    assert(session.undo());
+    assert(session.nodeAt({0})->scrollDirectionType == "Horizontal");
+}
+
 void testRealRepositoryCsdRoundtrip() {
     // Optional corpus sweep: when a Cocos Studio workspace is discoverable (set
     // COCOS_STUDIO_ROOT or keep a sibling `cocosstudio/` tree), parse every .csd read-only
@@ -499,6 +644,9 @@ int main() {
     testDropStyleNodeCreation();
     testMoveNodeAndReparent();
     testBatchExportAndCheck();
+    testTextAtlasAndCustomClassParsing();
+    testClipboardPasteAcrossDocuments();
+    testContainerScrollProperties();
     testRealRepositoryCsdRoundtrip();
     std::cout << "[test_csdstudio_core] All tests passed!\n";
     return 0;

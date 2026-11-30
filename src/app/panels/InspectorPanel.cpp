@@ -233,6 +233,12 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     titleLbl->setStyleSheet(QStringLiteral("font-weight: 600; font-size: 13px; border: none;"));
     headerLayout->addWidget(typeTag);
     headerLayout->addWidget(titleLbl, 1);
+    const size_t selectedCount = doc_ ? doc_->selectionPaths().size() : 1;
+    if (selectedCount > 1) {
+        auto* multiTag = new QLabel(QStringLiteral("已选中 %1 个节点").arg(selectedCount), headerFrame);
+        multiTag->setStyleSheet(QStringLiteral("color: #9fb4d4; border: none;"));
+        headerLayout->addWidget(multiTag);
+    }
     mainLayout->addWidget(headerFrame);
 
     // ==================== 1. 常规 (General) ====================
@@ -307,6 +313,21 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         if (changed) emit propertyEdited();
     });
     genForm->addRow(QStringLiteral("用户数据"), userDataEdit);
+
+    auto* customClassEdit = new QLineEdit(QString::fromStdString(node.customClassName), genBox);
+    customClassEdit->setPlaceholderText(QStringLiteral("自定义控件类名 CustomClassName（可留空）"));
+    connect(customClassEdit, &QLineEdit::editingFinished, this,
+            [this, path, customClassEdit]() {
+                if (!doc_) return;
+                const std::string value = customClassEdit->text().trimmed().toStdString();
+                const bool changed = value.empty()
+                                         ? doc_->session().removeNodeAttr(path, "CustomClassName",
+                                                                          "Clear CustomClassName")
+                                         : doc_->session().setNodeAttr(path, "CustomClassName", value,
+                                                                       "Set CustomClassName");
+                if (changed) emit propertyEdited();
+            });
+    genForm->addRow(QStringLiteral("自定义类 (CustomClass)"), customClassEdit);
     mainLayout->addWidget(genBox);
 
     // ==================== 2. 位置与尺寸 (Transform & Layout) ====================
@@ -1026,6 +1047,192 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             ih->addWidget(spIH, 1);
             pnForm->addRow(QStringLiteral("滚动内尺寸"), innerRow);
         }
+
+        if (ct == "ScrollViewObjectData") {
+            auto* cbDir = new QComboBox(pnBox);
+            cbDir->addItem(QStringLiteral("垂直 (Vertical)"), QStringLiteral("Vertical"));
+            cbDir->addItem(QStringLiteral("水平 (Horizontal)"), QStringLiteral("Horizontal"));
+            cbDir->addItem(QStringLiteral("双向 (Vertical_Horizontal)"),
+                           QStringLiteral("Vertical_Horizontal"));
+            const QString dir = QString::fromStdString(node.scrollDirectionType);
+            int dirIndex = cbDir->findData(dir);
+            if (dirIndex < 0 && !dir.isEmpty()) {
+                cbDir->addItem(dir, dir);
+                dirIndex = cbDir->count() - 1;
+            }
+            cbDir->setCurrentIndex(std::max(0, dirIndex));
+            connect(cbDir, &QComboBox::currentIndexChanged, this, [this, path, cbDir](int) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "ScrollDirectionType",
+                               cbDir->currentData().toString().toStdString(),
+                               "Change ScrollDirectionType")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(QStringLiteral("滚动方向 (Scroll Direction)"), cbDir);
+
+            auto* chkBounce = new QCheckBox(QStringLiteral("启用回弹 (Bounce)"), pnBox);
+            chkBounce->setChecked(node.isBounceEnabled);
+            connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "IsBounceEnabled",
+                               csdstudio::core::CsdEditorSession::formatBool(checked),
+                               "Toggle IsBounceEnabled")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(chkBounce);
+
+            auto* barRow = new QWidget(pnBox);
+            auto* barLayout = new QHBoxLayout(barRow);
+            barLayout->setContentsMargins(0, 0, 0, 0);
+            auto* chkBar = new QCheckBox(QStringLiteral("显示滚动条"), barRow);
+            chkBar->setChecked(node.barEnabled);
+            auto* chkAutoHide = new QCheckBox(QStringLiteral("自动隐藏"), barRow);
+            chkAutoHide->setChecked(node.barAutoHide);
+            barLayout->addWidget(chkBar);
+            barLayout->addWidget(chkAutoHide);
+            barLayout->addStretch(1);
+            connect(chkBar, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "BarEnabled",
+                               csdstudio::core::CsdEditorSession::formatBool(checked),
+                               "Toggle BarEnabled")) {
+                    emit propertyEdited();
+                }
+            });
+            connect(chkAutoHide, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "BarAutoHide",
+                               csdstudio::core::CsdEditorSession::formatBool(checked),
+                               "Toggle BarAutoHide")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(QStringLiteral("滚动条"), barRow);
+
+            auto* spHideTime = new QDoubleSpinBox(pnBox);
+            spHideTime->setRange(0.0, 10.0);
+            spHideTime->setDecimals(2);
+            spHideTime->setSingleStep(0.1);
+            spHideTime->setValue(node.barAutoHideTime);
+            connect(spHideTime, &QDoubleSpinBox::valueChanged, this,
+                    [this, path](double v) {
+                        if (doc_ && doc_->session().setNodeAttr(
+                                       path, "BarAutoHideTime",
+                                       QString::number(v, 'f', 2).toStdString(),
+                                       "Change BarAutoHideTime", "bar-hide-time")) {
+                            emit propertyEdited();
+                        }
+                    });
+            pnForm->addRow(QStringLiteral("滚动条隐藏延时 (秒)"), spHideTime);
+        } else if (ct == "ListViewObjectData") {
+            auto* cbDir = new QComboBox(pnBox);
+            cbDir->addItem(QStringLiteral("垂直 (Vertical)"), QStringLiteral("Vertical"));
+            cbDir->addItem(QStringLiteral("水平 (Horizontal)"), QStringLiteral("Horizontal"));
+            const QString dir = QString::fromStdString(node.listDirection);
+            int dirIndex = cbDir->findData(dir);
+            if (dirIndex < 0 && !dir.isEmpty()) {
+                cbDir->addItem(dir, dir);
+                dirIndex = cbDir->count() - 1;
+            }
+            cbDir->setCurrentIndex(std::max(0, dirIndex));
+            connect(cbDir, &QComboBox::currentIndexChanged, this, [this, path, cbDir](int) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "DirectionType",
+                               cbDir->currentData().toString().toStdString(),
+                               "Change ListView Direction")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(QStringLiteral("滚动方向 (Direction)"), cbDir);
+
+            auto* chkBounce = new QCheckBox(QStringLiteral("启用回弹 (Bounce)"), pnBox);
+            chkBounce->setChecked(node.isBounceEnabled);
+            connect(chkBounce, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "IsBounceEnabled",
+                               csdstudio::core::CsdEditorSession::formatBool(checked),
+                               "Toggle IsBounceEnabled")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(chkBounce);
+
+            auto* spMargin = makeIntSpin(0, 9999, node.itemMargin, pnBox);
+            connect(spMargin, &QSpinBox::valueChanged, this, [this, path](int v) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "ItemMargin", std::to_string(v),
+                               "Change ItemMargin", "list-margin")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(QStringLiteral("项间距 (Item Margin)"), spMargin);
+
+            auto addAlignRow = [this, path, pnBox, pnForm](const QString& label,
+                                                           const QString& attr,
+                                                           const QString& current,
+                                                           const QStringList& values) {
+                auto* combo = new QComboBox(pnBox);
+                combo->addItem(QStringLiteral("默认 (不写入)"), QString());
+                for (const QString& value : values) {
+                    combo->addItem(value, value);
+                }
+                int index = combo->findData(current);
+                if (index < 0 && !current.isEmpty()) {
+                    combo->addItem(current, current);
+                    index = combo->count() - 1;
+                }
+                combo->setCurrentIndex(std::max(0, index));
+                connect(combo, &QComboBox::currentIndexChanged, this,
+                        [this, path, attr, combo](int) {
+                            if (!doc_) return;
+                            const QString value = combo->currentData().toString();
+                            const bool changed =
+                                value.isEmpty()
+                                    ? doc_->session().removeNodeAttr(
+                                          path, attr.toStdString(),
+                                          (QStringLiteral("Clear ") + attr).toStdString())
+                                    : doc_->session().setNodeAttr(
+                                          path, attr.toStdString(), value.toStdString(),
+                                          (QStringLiteral("Change ") + attr).toStdString());
+                            if (changed) emit propertyEdited();
+                        });
+                pnForm->addRow(label, combo);
+            };
+            addAlignRow(QStringLiteral("水平排列 (Horizontal Type)"), QStringLiteral("HorizontalType"),
+                        QString::fromStdString(node.listHorizontalType),
+                        {QStringLiteral("Align_Left"), QStringLiteral("Align_HorizontalCenter"),
+                         QStringLiteral("Align_Right")});
+            addAlignRow(QStringLiteral("垂直排列 (Vertical Type)"), QStringLiteral("VerticalType"),
+                        QString::fromStdString(node.listVerticalType),
+                        {QStringLiteral("Align_Top"), QStringLiteral("Align_VerticalCenter"),
+                         QStringLiteral("Align_Bottom")});
+        } else if (ct == "PageViewObjectData") {
+            auto* cbDir = new QComboBox(pnBox);
+            cbDir->addItem(QStringLiteral("水平 (Horizontal)"), QStringLiteral("0"));
+            cbDir->addItem(QStringLiteral("垂直 (Vertical)"), QStringLiteral("1"));
+            cbDir->setToolTip(QStringLiteral(
+                "写入 CSD 的 ScrollDirectionType；当前 3.10 CSB 架构未包含 PageView 方向字段，"
+                "因此导出 CSB 时不会改变引擎方向"));
+            QString dir = QString::fromStdString(node.scrollDirectionType);
+            if (dir.isEmpty()) dir = QStringLiteral("0");
+            int dirIndex = cbDir->findData(dir);
+            if (dirIndex < 0) {
+                cbDir->addItem(dir, dir);
+                dirIndex = cbDir->count() - 1;
+            }
+            cbDir->setCurrentIndex(dirIndex);
+            connect(cbDir, &QComboBox::currentIndexChanged, this, [this, path, cbDir](int) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "ScrollDirectionType",
+                               cbDir->currentData().toString().toStdString(),
+                               "Change PageView Direction")) {
+                    emit propertyEdited();
+                }
+            });
+            pnForm->addRow(QStringLiteral("滚动方向 (Scroll Direction)"), cbDir);
+        }
         mainLayout->addWidget(pnBox);
     } else if (ct == "ProjectNodeObjectData") {
         QFormLayout* pjForm = nullptr;
@@ -1043,6 +1250,58 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             pjForm->addRow(btnOpenSub);
         }
         mainLayout->addWidget(pjBox);
+    } else if (ct == "TextAtlasObjectData") {
+        QFormLayout* taForm = nullptr;
+        auto* taBox = makeSectionBox(QStringLiteral("数字图集特性 (TextAtlas)"), taForm, container);
+
+        auto* txtEdit = new QLineEdit(QString::fromStdString(node.labelText), taBox);
+        connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
+            if (doc_ && doc_->session().setNodeAttr(path, "LabelText",
+                                                    txtEdit->text().toStdString(), "Edit LabelText")) {
+                emit propertyEdited();
+            }
+        });
+        taForm->addRow(QStringLiteral("显示文本"), txtEdit);
+
+        addResourcePickerRow(taForm, QStringLiteral("字符图集图片"), "LabelAtlasFileImage_CNB",
+                             node.labelAtlasFileData, imgFilter, taBox, true);
+
+        auto* gridRow = new QWidget(taBox);
+        auto* gridLayout = new QHBoxLayout(gridRow);
+        gridLayout->setContentsMargins(0, 0, 0, 0);
+        gridLayout->setSpacing(4);
+        auto* spCw = makeIntSpin(1, 4096, node.charWidth, gridRow);
+        auto* spCh = makeIntSpin(1, 4096, node.charHeight, gridRow);
+        connect(spCw, &QSpinBox::valueChanged, this, [this, path](int v) {
+            if (doc_ && doc_->session().setNodeAttr(path, "CharWidth", std::to_string(v),
+                                                    "Change CharWidth", "ta-cw")) {
+                emit propertyEdited();
+            }
+        });
+        connect(spCh, &QSpinBox::valueChanged, this, [this, path](int v) {
+            if (doc_ && doc_->session().setNodeAttr(path, "CharHeight", std::to_string(v),
+                                                    "Change CharHeight", "ta-ch")) {
+                emit propertyEdited();
+            }
+        });
+        gridLayout->addWidget(new QLabel(QStringLiteral("字宽"), gridRow));
+        gridLayout->addWidget(spCw, 1);
+        gridLayout->addWidget(new QLabel(QStringLiteral("字高"), gridRow));
+        gridLayout->addWidget(spCh, 1);
+        taForm->addRow(QStringLiteral("字符格 CharWidth/Height"), gridRow);
+
+        auto* startEdit = new QLineEdit(QString::fromStdString(node.startChar), taBox);
+        startEdit->setMaxLength(1);
+        startEdit->setToolTip(QStringLiteral("图集第一个字符（StartChar），后续字符按 Unicode 顺延"));
+        connect(startEdit, &QLineEdit::editingFinished, this, [this, path, startEdit]() {
+            if (doc_ && doc_->session().setNodeAttr(path, "StartChar",
+                                                    startEdit->text().toStdString(),
+                                                    "Change StartChar")) {
+                emit propertyEdited();
+            }
+        });
+        taForm->addRow(QStringLiteral("起始字符 StartChar"), startEdit);
+        mainLayout->addWidget(taBox);
     }
 
     mainLayout->addStretch(1);
