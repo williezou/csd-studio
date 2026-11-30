@@ -284,6 +284,10 @@ std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
             node->progressBarData = readResource(*child);
         } else if (cn == "BallNormalData") {
             node->ballNormalData = readResource(*child);
+        } else if (cn == "BallPressedData") {
+            node->ballPressedData = readResource(*child);
+        } else if (cn == "BallDisabledData") {
+            node->ballDisabledData = readResource(*child);
         }
     }
 
@@ -324,21 +328,63 @@ std::string ctypeBaseName(const std::string& ctype) {
     return "Node";
 }
 
-// Approximate world offset of a parent chain (sum of local positions; ignores rotation/scale,
-// which is accurate for the overwhelmingly common untransformed container hierarchies).
+// Exact local-to-parent affine transform (position + anchor + rotation + scale), matching
+// SceneViewport's rendering math so default placements stay correct inside transformed parents.
+struct Affine2 {
+    double a = 1.0;
+    double b = 0.0;
+    double c = 0.0;
+    double d = 1.0;
+    double tx = 0.0;
+    double ty = 0.0;
+};
+
+Affine2 nodeLocalToParent(const SceneNode& node) {
+    if (node.isSceneRoot) return Affine2{};
+    const double ax = node.anchorPoint.x * node.size.x;
+    const double ay = node.anchorPoint.y * node.size.y;
+    const double radX = -node.rotationSkew.x * (3.14159265358979323846 / 180.0);
+    const double radY = -node.rotationSkew.y * (3.14159265358979323846 / 180.0);
+    const double cx = std::cos(radX);
+    const double sx = std::sin(radX);
+    const double cy = std::cos(radY);
+    const double sy = std::sin(radY);
+
+    const double m11 = cy * node.scale.x;
+    const double m12 = sy * node.scale.x;
+    const double m21 = -sx * node.scale.y;
+    const double m22 = cx * node.scale.y;
+    return Affine2{m11,
+                   m12,
+                   m21,
+                   m22,
+                   node.position.x - m11 * ax - m21 * ay,
+                   node.position.y - m12 * ax - m22 * ay};
+}
+
+Affine2 concatAffine(const Affine2& parent, const Affine2& local) {
+    return Affine2{parent.a * local.a + parent.c * local.b,
+                   parent.b * local.a + parent.d * local.b,
+                   parent.a * local.c + parent.c * local.d,
+                   parent.b * local.c + parent.d * local.d,
+                   parent.a * local.tx + parent.c * local.ty + parent.tx,
+                   parent.b * local.tx + parent.d * local.ty + parent.ty};
+}
+
+// World offset of a parent chain's origin, including rotation/scale and anchor offsets.
 Vec2f cumulativeParentPosition(const CsdEditorSession& session, const std::vector<int>& parentPath) {
-    Vec2f sum{0.0f, 0.0f};
+    Affine2 world;
     std::vector<int> prefix;
-    const csdstudio::core::SceneNode* root = session.nodeAt({});
-    if (root && !root->isSceneRoot) sum = root->position;
+    if (const csdstudio::core::SceneNode* root = session.nodeAt({})) {
+        world = nodeLocalToParent(*root);
+    }
     for (int idx : parentPath) {
         prefix.push_back(idx);
         if (const auto* node = session.nodeAt(prefix)) {
-            sum.x += node->position.x;
-            sum.y += node->position.y;
+            world = concatAffine(world, nodeLocalToParent(*node));
         }
     }
-    return sum;
+    return {static_cast<float>(world.tx), static_cast<float>(world.ty)};
 }
 
 Vec2f ctypeDefaultSize(const std::string& ctype) {
@@ -592,9 +638,16 @@ bool CsdEditorSession::applyNodeOps(const std::vector<int>& scenePath,
                                     const std::vector<ChildPatchSpec>& ops,
                                     const std::string& label,
                                     const std::string& mergeKey) {
-    const SceneNode* target = nodeAt(scenePath);
-    if (!target || ops.empty()) return false;
-    const std::vector<int> xmlPath = target->xmlPath;
+    NodeOpsSpec single;
+    single.scenePath = scenePath;
+    single.ops = ops;
+    return applyBatchNodeOps({std::move(single)}, label, mergeKey);
+}
+
+bool CsdEditorSession::applyBatchNodeOps(const std::vector<NodeOpsSpec>& batch,
+                                         const std::string& label,
+                                         const std::string& mergeKey) {
+    if (batch.empty()) return false;
 
     UndoStep step;
     step.label = label;
@@ -603,26 +656,32 @@ bool CsdEditorSession::applyNodeOps(const std::vector<int>& scenePath,
     XmlDocument working = xmlDoc_;
     bool anyChanged = false;
 
-    for (const auto& op : ops) {
-        const XmlElement* el = working.elementAt(xmlPath);
-        if (!el) return false;
+    for (const auto& nodeOps : batch) {
+        const SceneNode* target = nodeAt(nodeOps.scenePath);
+        if (!target) return false;
+        const std::vector<int> xmlPath = target->xmlPath;
 
-        BytePatch patch;
-        if (op.childTag.empty()) {
-            patch = working.makeSetAttrPatch(*el, op.attrName, op.value);
-        } else {
-            patch = working.makeSetChildAttrPatch(*el, op.childTag, op.attrName, op.value);
-        }
-        const std::string oldSlice = working.source().substr(patch.start, patch.end - patch.start);
-        if (oldSlice == patch.text) {
-            continue;
-        }
+        for (const auto& op : nodeOps.ops) {
+            const XmlElement* el = working.elementAt(xmlPath);
+            if (!el) return false;
 
-        BytePatch inv;
-        working = working.applyPatch(patch, &inv);
-        step.forwardPatches.push_back(std::move(patch));
-        step.inversePatches.push_back(std::move(inv));
-        anyChanged = true;
+            BytePatch patch;
+            if (op.childTag.empty()) {
+                patch = working.makeSetAttrPatch(*el, op.attrName, op.value);
+            } else {
+                patch = working.makeSetChildAttrPatch(*el, op.childTag, op.attrName, op.value);
+            }
+            const std::string oldSlice = working.source().substr(patch.start, patch.end - patch.start);
+            if (oldSlice == patch.text) {
+                continue;
+            }
+
+            BytePatch inv;
+            working = working.applyPatch(patch, &inv);
+            step.forwardPatches.push_back(std::move(patch));
+            step.inversePatches.push_back(std::move(inv));
+            anyChanged = true;
+        }
     }
 
     if (!anyChanged) return false;
@@ -631,6 +690,7 @@ bool CsdEditorSession::applyNodeOps(const std::vector<int>& scenePath,
     rebuildSceneTree();
     return true;
 }
+
 
 bool CsdEditorSession::setNodeAttr(const std::vector<int>& scenePath,
                                    const std::string& attrName,
@@ -798,6 +858,117 @@ bool CsdEditorSession::setNodeResource(const std::vector<int>& scenePath,
                         "");
 }
 
+bool CsdEditorSession::setNodesAttr(const std::vector<std::vector<int>>& scenePaths,
+                                    const std::string& attrName,
+                                    const std::string& decodedValue,
+                                    const std::string& label,
+                                    const std::string& mergeKey) {
+    std::vector<NodeOpsSpec> batch;
+    batch.reserve(scenePaths.size());
+    for (const auto& path : scenePaths) {
+        batch.push_back(NodeOpsSpec{path, {{std::string{}, attrName, decodedValue}}});
+    }
+    return applyBatchNodeOps(batch, label.empty() ? ("Set " + attrName) : label, mergeKey);
+}
+
+bool CsdEditorSession::setNodesPosition(const std::vector<std::vector<int>>& scenePaths,
+                                        float x,
+                                        float y,
+                                        const std::string& mergeKey) {
+    std::vector<NodeOpsSpec> batch;
+    batch.reserve(scenePaths.size());
+    for (const auto& path : scenePaths) {
+        const SceneNode* node = nodeAt(path);
+        if (!node) continue;
+
+        std::vector<ChildPatchSpec> ops = {
+            {"Position", "X", formatFloat4(x)},
+            {"Position", "Y", formatFloat4(y)},
+        };
+        if (const SceneNode* parent = parentOf(path)) {
+            const float pw = parent->size.x;
+            const float ph = parent->size.y;
+            const float left = x - node->anchorPoint.x * node->size.x;
+            const float bottom = y - node->anchorPoint.y * node->size.y;
+            const float right = pw - (left + node->size.x);
+            const float top = ph - (bottom + node->size.y);
+
+            const XmlElement* xmlEl = xmlDoc_.elementAt(node->xmlPath);
+            if (xmlEl) {
+                if (xmlEl->findAttr("LeftMargin")) ops.push_back({"", "LeftMargin", formatFloat4(left)});
+                if (xmlEl->findAttr("RightMargin")) ops.push_back({"", "RightMargin", formatFloat4(right)});
+                if (xmlEl->findAttr("TopMargin")) ops.push_back({"", "TopMargin", formatFloat4(top)});
+                if (xmlEl->findAttr("BottomMargin")) ops.push_back({"", "BottomMargin", formatFloat4(bottom)});
+                if (pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PrePosition")) {
+                    const XmlElement* pre = xmlEl->findFirstChild("PrePosition");
+                    if (!pre->attrs.empty() || node->posPercentXEnabled || node->posPercentYEnabled) {
+                        ops.push_back({"PrePosition", "X", formatFloat4(x / pw)});
+                        ops.push_back({"PrePosition", "Y", formatFloat4(y / ph)});
+                    }
+                }
+            }
+        }
+        batch.push_back(NodeOpsSpec{path, std::move(ops)});
+    }
+    return applyBatchNodeOps(batch, "Move Node", mergeKey);
+}
+
+bool CsdEditorSession::setNodesSize(const std::vector<std::vector<int>>& scenePaths,
+                                    float w,
+                                    float h,
+                                    const std::string& mergeKey) {
+    std::vector<NodeOpsSpec> batch;
+    batch.reserve(scenePaths.size());
+    for (const auto& path : scenePaths) {
+        const SceneNode* node = nodeAt(path);
+        if (!node) continue;
+        std::vector<ChildPatchSpec> ops = {
+            {"Size", "X", formatFloat4(w)},
+            {"Size", "Y", formatFloat4(h)},
+        };
+        if (const SceneNode* parent = parentOf(path)) {
+            const float pw = parent->size.x;
+            const float ph = parent->size.y;
+            const XmlElement* xmlEl = xmlDoc_.elementAt(node->xmlPath);
+            if (xmlEl && pw > 0.0f && ph > 0.0f && xmlEl->findFirstChild("PreSize")) {
+                ops.push_back({"PreSize", "X", formatFloat4(w / pw)});
+                ops.push_back({"PreSize", "Y", formatFloat4(h / ph)});
+            }
+        }
+        batch.push_back(NodeOpsSpec{path, std::move(ops)});
+    }
+    return applyBatchNodeOps(batch, "Resize Node", mergeKey);
+}
+
+bool CsdEditorSession::setNodesScale(const std::vector<std::vector<int>>& scenePaths,
+                                     float sx,
+                                     float sy,
+                                     const std::string& mergeKey) {
+    std::vector<NodeOpsSpec> batch;
+    batch.reserve(scenePaths.size());
+    for (const auto& path : scenePaths) {
+        batch.push_back(NodeOpsSpec{path,
+                                    {{"Scale", "ScaleX", formatFloat4(sx)},
+                                     {"Scale", "ScaleY", formatFloat4(sy)}}});
+    }
+    return applyBatchNodeOps(batch, "Scale Node", mergeKey);
+}
+
+bool CsdEditorSession::setNodesRotationSkew(const std::vector<std::vector<int>>& scenePaths,
+                                            float rx,
+                                            float ry,
+                                            const std::string& mergeKey) {
+    std::vector<NodeOpsSpec> batch;
+    batch.reserve(scenePaths.size());
+    for (const auto& path : scenePaths) {
+        batch.push_back(NodeOpsSpec{path,
+                                    {{std::string{}, "RotationSkewX", formatFloat4(rx)},
+                                     {std::string{}, "RotationSkewY", formatFloat4(ry)}}});
+    }
+    return applyBatchNodeOps(batch, "Rotate Node", mergeKey);
+}
+
+
 std::string CsdEditorSession::buildNewNodeXmlSnippet(const std::string& ctype,
                                                      const std::string& name,
                                                      int tag,
@@ -898,6 +1069,8 @@ std::string CsdEditorSession::buildNewNodeXmlSnippet(const std::string& ctype,
         line("<BackGroundData Type=\"Default\" Path=\"\" Plist=\"\" />");
         line("<ProgressBarData Type=\"Default\" Path=\"\" Plist=\"\" />");
         line("<BallNormalData Type=\"Default\" Path=\"\" Plist=\"\" />");
+        line("<BallPressedData Type=\"Default\" Path=\"\" Plist=\"\" />");
+        line("<BallDisabledData Type=\"Default\" Path=\"\" Plist=\"\" />");
     } else if (ctype == "CheckBoxObjectData") {
         line("<NormalBackFileData Type=\"Default\" Path=\"\" Plist=\"\" />");
         line("<PressedBackFileData Type=\"Default\" Path=\"\" Plist=\"\" />");

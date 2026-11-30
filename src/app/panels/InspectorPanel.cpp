@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <utility>
 
 #include "app/DragDrop.h"
 #include "app/atlas/PlistFramePickerDialog.h"
@@ -183,7 +184,8 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
     const auto* node = doc_->selectedNode();
     // Fast in-place update for live canvas drag / resize / inspector typing on the same selected node
     if (!forceRebuild && hasBuiltPath_ && builtScenePath_ == node->scenePath &&
-        builtCtype_ == node->ctype && formContainer_) {
+        builtCtype_ == node->ctype && formContainer_ &&
+        doc_->selectionPaths().size() <= 1) {
         auto syncDouble = [&](const QString& objName, double val) {
             if (auto* sb = formContainer_->findChild<QDoubleSpinBox*>(objName)) {
                 if (!sb->hasFocus() && std::fabs(sb->value() - val) > 1e-4) {
@@ -241,6 +243,155 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     }
     mainLayout->addWidget(headerFrame);
 
+    // Multi-selection: expose batch edits for the common transform/visibility fields.
+    // Every change is applied to all selected nodes as one undo step.
+    if (selectedCount > 1 && doc_) {
+        const std::vector<std::vector<int>> selection = doc_->selectionPaths();
+        const size_t batchCount = selectedCount;
+
+        auto* batchBox = new QGroupBox(QStringLiteral("批量编辑 (Batch)"), container);
+        auto* batchLayout = new QVBoxLayout(batchBox);
+        batchLayout->setContentsMargins(8, 8, 8, 8);
+        batchLayout->setSpacing(6);
+        auto* info = new QLabel(
+            QStringLiteral("修改会应用到全部 %1 个选中节点；数值以主选中节点为基准。")
+                .arg(batchCount),
+            batchBox);
+        info->setWordWrap(true);
+        info->setStyleSheet(QStringLiteral("color: #8b919d; font-size: 11px; border: none;"));
+        batchLayout->addWidget(info);
+
+        auto makeRow = [batchBox](const QString& label) {
+            auto* row = new QWidget(batchBox);
+            auto* layout = new QHBoxLayout(row);
+            layout->setContentsMargins(0, 0, 0, 0);
+            layout->setSpacing(4);
+            layout->addWidget(new QLabel(label, row));
+            return std::make_pair(row, layout);
+        };
+
+        auto posPair = makeRow(QStringLiteral("位置 X/Y"));
+        auto* posX = makeFloatSpin(-99999, 99999, 1, 2, node.position.x, posPair.first);
+        auto* posY = makeFloatSpin(-99999, 99999, 1, 2, node.position.y, posPair.first);
+        auto applyPosition = [this, selection, posX, posY]() {
+            if (doc_ && doc_->session().setNodesPosition(
+                           selection, static_cast<float>(posX->value()),
+                           static_cast<float>(posY->value()), "batch-position")) {
+                emit propertyEdited();
+            }
+        };
+        connect(posX, &QDoubleSpinBox::valueChanged, this, [applyPosition](double) { applyPosition(); });
+        connect(posY, &QDoubleSpinBox::valueChanged, this, [applyPosition](double) { applyPosition(); });
+        posPair.second->addWidget(posX, 1);
+        posPair.second->addWidget(posY, 1);
+        batchLayout->addWidget(posPair.first);
+
+        auto sizePair = makeRow(QStringLiteral("尺寸 W/H"));
+        auto* sizeW = makeFloatSpin(0, 99999, 1, 2, node.size.x, sizePair.first);
+        auto* sizeH = makeFloatSpin(0, 99999, 1, 2, node.size.y, sizePair.first);
+        auto applySize = [this, selection, sizeW, sizeH]() {
+            if (doc_ && doc_->session().setNodesSize(
+                           selection, static_cast<float>(sizeW->value()),
+                           static_cast<float>(sizeH->value()), "batch-size")) {
+                emit propertyEdited();
+            }
+        };
+        connect(sizeW, &QDoubleSpinBox::valueChanged, this, [applySize](double) { applySize(); });
+        connect(sizeH, &QDoubleSpinBox::valueChanged, this, [applySize](double) { applySize(); });
+        sizePair.second->addWidget(sizeW, 1);
+        sizePair.second->addWidget(sizeH, 1);
+        batchLayout->addWidget(sizePair.first);
+
+        auto rotPair = makeRow(QStringLiteral("旋转 X/Y"));
+        auto* rotX = makeFloatSpin(-3600, 3600, 1, 2, node.rotationSkew.x, rotPair.first);
+        auto* rotY = makeFloatSpin(-3600, 3600, 1, 2, node.rotationSkew.y, rotPair.first);
+        auto applyRotation = [this, selection, rotX, rotY]() {
+            if (doc_ && doc_->session().setNodesRotationSkew(
+                           selection, static_cast<float>(rotX->value()),
+                           static_cast<float>(rotY->value()), "batch-rotation")) {
+                emit propertyEdited();
+            }
+        };
+        connect(rotX, &QDoubleSpinBox::valueChanged, this, [applyRotation](double) { applyRotation(); });
+        connect(rotY, &QDoubleSpinBox::valueChanged, this, [applyRotation](double) { applyRotation(); });
+        rotPair.second->addWidget(rotX, 1);
+        rotPair.second->addWidget(rotY, 1);
+        batchLayout->addWidget(rotPair.first);
+
+        auto scalePair = makeRow(QStringLiteral("缩放 X/Y"));
+        auto* scaleX = makeFloatSpin(0.01, 100, 0.1, 3, node.scale.x, scalePair.first);
+        auto* scaleY = makeFloatSpin(0.01, 100, 0.1, 3, node.scale.y, scalePair.first);
+        auto applyScale = [this, selection, scaleX, scaleY]() {
+            if (doc_ && doc_->session().setNodesScale(
+                           selection, static_cast<float>(scaleX->value()),
+                           static_cast<float>(scaleY->value()), "batch-scale")) {
+                emit propertyEdited();
+            }
+        };
+        connect(scaleX, &QDoubleSpinBox::valueChanged, this, [applyScale](double) { applyScale(); });
+        connect(scaleY, &QDoubleSpinBox::valueChanged, this, [applyScale](double) { applyScale(); });
+        scalePair.second->addWidget(scaleX, 1);
+        scalePair.second->addWidget(scaleY, 1);
+        batchLayout->addWidget(scalePair.first);
+
+        auto* alphaRow = new QWidget(batchBox);
+        auto* alphaLayout = new QHBoxLayout(alphaRow);
+        alphaLayout->setContentsMargins(0, 0, 0, 0);
+        alphaLayout->setSpacing(4);
+        alphaLayout->addWidget(new QLabel(QStringLiteral("不透明度"), alphaRow));
+        auto* alphaSpin = makeIntSpin(0, 255, node.alpha, alphaRow);
+        connect(alphaSpin, &QSpinBox::valueChanged, this, [this, selection](int v) {
+            if (doc_ && doc_->session().setNodesAttr(
+                           selection, "Alpha", std::to_string(v), "Change Alpha", "batch-alpha")) {
+                emit propertyEdited();
+            }
+        });
+        auto* zSpin = makeIntSpin(-99999, 99999, node.zOrder, alphaRow);
+        connect(zSpin, &QSpinBox::valueChanged, this, [this, selection](int v) {
+            if (doc_ && doc_->session().setNodesAttr(
+                           selection, "ZOrder", std::to_string(v), "Change ZOrder", "batch-z")) {
+                emit propertyEdited();
+            }
+        });
+        alphaLayout->addWidget(alphaSpin, 1);
+        alphaLayout->addWidget(new QLabel(QStringLiteral("层级Z"), alphaRow));
+        alphaLayout->addWidget(zSpin, 1);
+        batchLayout->addWidget(alphaRow);
+
+        auto* flagsRow = new QWidget(batchBox);
+        auto* flagsLayout = new QHBoxLayout(flagsRow);
+        flagsLayout->setContentsMargins(0, 0, 0, 0);
+        flagsLayout->setSpacing(10);
+        auto makeBatchCheck = [&](const QString& text, bool checked, const char* attr,
+                                  const std::string& mergeKey) {
+            auto* check = new QCheckBox(text, flagsRow);
+            check->setChecked(checked);
+            connect(check, &QCheckBox::toggled, this,
+                    [this, selection, attr, mergeKey](bool value) {
+                        if (doc_ && doc_->session().setNodesAttr(
+                                       selection, attr,
+                                       csdstudio::core::CsdEditorSession::formatBool(value),
+                                       "Toggle " + std::string(attr), mergeKey)) {
+                            emit propertyEdited();
+                        }
+                    });
+            flagsLayout->addWidget(check);
+        };
+        makeBatchCheck(QStringLiteral("可见"), node.visibleForFrame, "VisibleForFrame", "batch-vis");
+        makeBatchCheck(QStringLiteral("级联颜色"), node.cascadeColor, "CascadeColorEnabled",
+                       "batch-cascade-color");
+        makeBatchCheck(QStringLiteral("级联透明度"), node.cascadeOpacity, "CascadeOpacityEnabled",
+                       "batch-cascade-opacity");
+        flagsLayout->addStretch(1);
+        batchLayout->addWidget(flagsRow);
+
+        mainLayout->addWidget(batchBox);
+        mainLayout->addStretch(1);
+        scrollArea_->setWidget(container);
+        formContainer_ = container;
+        return;
+    }
+
     // ==================== 1. 常规 (General) ====================
     QFormLayout* genForm = nullptr;
     auto* genBox = makeSectionBox(QStringLiteral("常规 (General)"), genForm, container);
@@ -275,6 +426,20 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     tagLayout->addWidget(zSpin, 1);
     genForm->addRow(QStringLiteral("逻辑标签 (Tag)"), tagRow);
 
+    auto* actionTagSpin = makeIntSpin(-2147483647, 2147483647,
+                                      static_cast<int>(std::clamp<long>(
+                                          node.actionTag, -2147483647L, 2147483647L)),
+                                      genBox);
+    actionTagSpin->setToolTip(
+        QStringLiteral("动画/动作索引 ActionTag（与 Tag 一起用于 getActionByTag）"));
+    connect(actionTagSpin, &QSpinBox::valueChanged, this, [this, path](int v) {
+        if (doc_ && doc_->session().setNodeAttr(path, "ActionTag", std::to_string(v),
+                                                "Change ActionTag", "spin-action-tag")) {
+            emit propertyEdited();
+        }
+    });
+    genForm->addRow(QStringLiteral("动作标签 (ActionTag)"), actionTagSpin);
+
     if (!node.isSceneRoot) {
         auto* flagsRow = new QWidget(genBox);
         auto* flagsLayout = new QHBoxLayout(flagsRow);
@@ -301,6 +466,36 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         flagsLayout->addWidget(chkTouch);
         flagsLayout->addStretch(1);
         genForm->addRow(QStringLiteral("状态"), flagsRow);
+
+        auto* cascadeRow = new QWidget(genBox);
+        auto* cascadeLayout = new QHBoxLayout(cascadeRow);
+        cascadeLayout->setContentsMargins(0, 0, 0, 0);
+        auto* chkCascadeColor = new QCheckBox(QStringLiteral("级联颜色"), cascadeRow);
+        chkCascadeColor->setChecked(node.cascadeColor);
+        chkCascadeColor->setToolTip(QStringLiteral("CascadeColorEnabled"));
+        connect(chkCascadeColor, &QCheckBox::toggled, this, [this, path](bool checked) {
+            if (doc_ && doc_->session().setNodeAttr(
+                           path, "CascadeColorEnabled",
+                           csdstudio::core::CsdEditorSession::formatBool(checked),
+                           "Toggle CascadeColorEnabled")) {
+                emit propertyEdited();
+            }
+        });
+        auto* chkCascadeOpacity = new QCheckBox(QStringLiteral("级联透明度"), cascadeRow);
+        chkCascadeOpacity->setChecked(node.cascadeOpacity);
+        chkCascadeOpacity->setToolTip(QStringLiteral("CascadeOpacityEnabled"));
+        connect(chkCascadeOpacity, &QCheckBox::toggled, this, [this, path](bool checked) {
+            if (doc_ && doc_->session().setNodeAttr(
+                           path, "CascadeOpacityEnabled",
+                           csdstudio::core::CsdEditorSession::formatBool(checked),
+                           "Toggle CascadeOpacityEnabled")) {
+                emit propertyEdited();
+            }
+        });
+        cascadeLayout->addWidget(chkCascadeColor);
+        cascadeLayout->addWidget(chkCascadeOpacity);
+        cascadeLayout->addStretch(1);
+        genForm->addRow(QStringLiteral("级联"), cascadeRow);
     }
 
     auto* userDataEdit = new QLineEdit(QString::fromStdString(node.userData), genBox);
@@ -993,6 +1188,55 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         lbForm->addRow(QStringLiteral("当前进度 (%)"), spProg);
         mainLayout->addWidget(lbBox);
+    } else if (ct == "CheckBoxObjectData") {
+        QFormLayout* cbForm = nullptr;
+        auto* cbBox = makeSectionBox(QStringLiteral("复选框特性 (CheckBox)"), cbForm, container);
+        addResourcePickerRow(cbForm, QStringLiteral("正常态背景"), "NormalBackFileData",
+                             node.normalBackFileData, imgFilter, cbBox, true);
+        addResourcePickerRow(cbForm, QStringLiteral("按下态背景"), "PressedBackFileData",
+                             node.pressedBackFileData, imgFilter, cbBox, true);
+        addResourcePickerRow(cbForm, QStringLiteral("禁用态背景"), "DisableBackFileData",
+                             node.disableBackFileData, imgFilter, cbBox, true);
+        addResourcePickerRow(cbForm, QStringLiteral("选中态前景"), "NodeNormalFileData",
+                             node.nodeNormalFileData, imgFilter, cbBox, true);
+        addResourcePickerRow(cbForm, QStringLiteral("禁用态前景"), "NodeDisableFileData",
+                             node.nodeDisableFileData, imgFilter, cbBox, true);
+
+        auto* chkChecked = new QCheckBox(QStringLiteral("默认选中 (CheckedState)"), cbBox);
+        chkChecked->setChecked(node.checkedState);
+        connect(chkChecked, &QCheckBox::toggled, this, [this, path](bool checked) {
+            if (doc_ && doc_->session().setNodeAttr(
+                           path, "CheckedState",
+                           csdstudio::core::CsdEditorSession::formatBool(checked),
+                           "Toggle CheckedState")) {
+                emit propertyEdited();
+            }
+        });
+        cbForm->addRow(chkChecked);
+        mainLayout->addWidget(cbBox);
+    } else if (ct == "SliderObjectData") {
+        QFormLayout* slForm = nullptr;
+        auto* slBox = makeSectionBox(QStringLiteral("滑动条特性 (Slider)"), slForm, container);
+        addResourcePickerRow(slForm, QStringLiteral("背景条"), "BackGroundData",
+                             node.barFileData, imgFilter, slBox, true);
+        addResourcePickerRow(slForm, QStringLiteral("进度条"), "ProgressBarData",
+                             node.progressBarData, imgFilter, slBox, true);
+        addResourcePickerRow(slForm, QStringLiteral("滑块常态"), "BallNormalData",
+                             node.ballNormalData, imgFilter, slBox, true);
+        addResourcePickerRow(slForm, QStringLiteral("滑块按下态"), "BallPressedData",
+                             node.ballPressedData, imgFilter, slBox, true);
+        addResourcePickerRow(slForm, QStringLiteral("滑块禁用态"), "BallDisabledData",
+                             node.ballDisabledData, imgFilter, slBox, true);
+
+        auto* spPercent = makeIntSpin(0, 100, node.percentInfo, slBox);
+        connect(spPercent, &QSpinBox::valueChanged, this, [this, path](int v) {
+            if (doc_ && doc_->session().setNodeAttr(path, "PercentInfo", std::to_string(v),
+                                                    "Change PercentInfo", "sl-percent")) {
+                emit propertyEdited();
+            }
+        });
+        slForm->addRow(QStringLiteral("当前百分比 (%)"), spPercent);
+        mainLayout->addWidget(slBox);
     } else if (ct == "PanelObjectData" || ct == "ScrollViewObjectData" ||
                ct == "ListViewObjectData" || ct == "PageViewObjectData") {
         QFormLayout* pnForm = nullptr;

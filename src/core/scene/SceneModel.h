@@ -111,6 +111,8 @@ struct SceneNode {
     ResourceSpec barFileData;           // Slider (<BackGroundData>)
     ResourceSpec progressBarData;       // Slider (<ProgressBarData>)
     ResourceSpec ballNormalData;        // Slider (<BallNormalData>)
+    ResourceSpec ballPressedData;       // Slider (<BallPressedData>)
+    ResourceSpec ballDisabledData;      // Slider (<BallDisabledData>)
 
     // Text / Button / TextField properties
     std::string labelText;
@@ -268,6 +270,33 @@ public:
                          const std::string& resourceChildTag,
                          const ResourceSpec& spec);
 
+    // Multi-node edits applied as a single undo step (inspector batch editing).
+    bool setNodesAttr(const std::vector<std::vector<int>>& scenePaths,
+                      const std::string& attrName,
+                      const std::string& decodedValue,
+                      const std::string& label = "",
+                      const std::string& mergeKey = "");
+
+    bool setNodesPosition(const std::vector<std::vector<int>>& scenePaths,
+                          float x,
+                          float y,
+                          const std::string& mergeKey = "");
+
+    bool setNodesSize(const std::vector<std::vector<int>>& scenePaths,
+                      float w,
+                      float h,
+                      const std::string& mergeKey = "");
+
+    bool setNodesScale(const std::vector<std::vector<int>>& scenePaths,
+                       float sx,
+                       float sy,
+                       const std::string& mergeKey = "");
+
+    bool setNodesRotationSkew(const std::vector<std::vector<int>>& scenePaths,
+                              float rx,
+                              float ry,
+                              const std::string& mergeKey = "");
+
     // ---------------------------------------------------------------------
     // Structural editing (byte-exact, fully undoable):
     // ---------------------------------------------------------------------
@@ -318,10 +347,19 @@ private:
         std::string value;
     };
 
+    struct NodeOpsSpec {
+        std::vector<int> scenePath;
+        std::vector<ChildPatchSpec> ops;
+    };
+
     bool applyNodeOps(const std::vector<int>& scenePath,
                       const std::vector<ChildPatchSpec>& ops,
                       const std::string& label,
                       const std::string& mergeKey);
+
+    bool applyBatchNodeOps(const std::vector<NodeOpsSpec>& batch,
+                           const std::string& label,
+                           const std::string& mergeKey);
 
     void rebuildSceneTree();
 

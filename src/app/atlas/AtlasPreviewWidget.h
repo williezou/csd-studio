@@ -29,6 +29,8 @@ public:
 
     // Invoked when the user clicks a packed sprite (-1 for empty space).
     std::function<void(int row, Qt::KeyboardModifiers modifiers)> imageClicked;
+    // Invoked when the user double-clicks a packed sprite.
+    std::function<void(int row)> imageDoubleClicked;
 
     QSize packedSize() const { return pack_.usedSize; }
     int overflowCount() const { return pack_.overflow.size(); }
@@ -45,6 +47,11 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
     void leaveEvent(QEvent* event) override;
 
 private:
@@ -60,12 +67,18 @@ private:
     void rebuild();
     QRectF atlasRect(double* scale) const;
     int rowAt(const QPointF& pos) const;
+    void resetView();
 
     const core::WorkspacePaths& paths_;
     const SpriteSheetDocument* document_ = nullptr;
     QVector<Entry> entries_;
     QVector<int> selectedRows_;
     int hoveredRow_ = -1;
+    double zoom_ = 1.0;
+    QPointF panOffset_{0.0, 0.0};
+    bool spacePan_ = false;
+    bool panning_ = false;
+    QPointF lastPanPos_;
     AtlasPackResult pack_;
     QHash<QString, QImage> imageCache_;
     QHash<QString, QRect> trimCache_;

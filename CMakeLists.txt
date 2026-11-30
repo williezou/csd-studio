@@ -72,6 +72,8 @@ add_executable(CSDStudio
     src/app/panels/InspectorPanel.cpp
     src/app/panels/OutputPanel.h
     src/app/panels/OutputPanel.cpp
+    src/app/ImageViewerDialog.h
+    src/app/ImageViewerDialog.cpp
     src/app/atlas/SpriteSheetDocument.h
     src/app/atlas/SpriteSheetDocument.cpp
     src/app/atlas/AtlasPacker.h

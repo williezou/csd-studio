@@ -38,6 +38,8 @@ public:
     CsiProperties& properties() { return properties_; }
 
     const QVector<QString>& images() const { return images_; }
+    void setImages(const QVector<QString>& images);
+    void setProperties(const CsiProperties& properties);
 
     // Paths are stored as forward-slash relative paths (e.g. "cnpolicy/foo.png").
     bool addImage(const QString& relativePath);

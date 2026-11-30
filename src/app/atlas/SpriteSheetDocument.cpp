@@ -63,6 +63,27 @@ void SpriteSheetDocument::setName(const QString& name) {
     dirty_ = true;
 }
 
+void SpriteSheetDocument::setImages(const QVector<QString>& images) {
+    QVector<QString> normalized;
+    normalized.reserve(images.size());
+    for (const QString& image : images) {
+        const QString path = normalizedRelativePath(image);
+        if (!path.isEmpty() && !normalized.contains(path)) normalized.push_back(path);
+    }
+    if (images_ == normalized) return;
+    images_ = normalized;
+    dirty_ = true;
+}
+
+void SpriteSheetDocument::setProperties(const CsiProperties& properties) {
+    CsiProperties next = properties;
+    const int side = normalizedSquareSide(next.maxWidth, next.maxHeight);
+    next.maxWidth = side;
+    next.maxHeight = side;
+    properties_ = next;
+    dirty_ = true;
+}
+
 bool SpriteSheetDocument::loadFromFile(const QString& filePath, QString* errorOut) {
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {

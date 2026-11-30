@@ -74,9 +74,22 @@ private:
     bool maybeSave();
     bool generateAtlas();
 
+    struct Snapshot {
+        QVector<QString> images;
+        CsiProperties properties;
+    };
+    void pushUndoSnapshot();
+    void applySnapshot(const Snapshot& snapshot);
+    void undo();
+    void redo();
+    void updateUndoButtons();
+    Snapshot currentSnapshot() const;
+
     const core::WorkspacePaths& paths_;
     SpriteSheetDocument document_;
     bool valid_ = false;
+    QVector<Snapshot> undoStack_;
+    QVector<Snapshot> redoStack_;
 
     QLineEdit* nameEdit_ = nullptr;
     QComboBox* exportTypeCombo_ = nullptr;
@@ -93,6 +106,8 @@ private:
     AtlasImageTable* imageTable_ = nullptr;
     AtlasPreviewWidget* preview_ = nullptr;
     QPushButton* saveButton_ = nullptr;
+    QPushButton* undoButton_ = nullptr;
+    QPushButton* redoButton_ = nullptr;
     QPushButton* removeButton_ = nullptr;
     QPushButton* upButton_ = nullptr;
     QPushButton* downButton_ = nullptr;

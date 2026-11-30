@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "app/DragDrop.h"
+#include "app/ImageViewerDialog.h"
 #include "app/ResourceAudit.h"
 
 namespace csdstudio::app {
@@ -245,6 +246,13 @@ ResourcePanel::ResourcePanel(QWidget* parent) : QWidget(parent) {
                     emit csdFileActivated(path);
                 } else if (path.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) {
                     emit csiFileActivated(path);
+                } else if (path.endsWith(QLatin1String(".png"), Qt::CaseInsensitive) ||
+                           path.endsWith(QLatin1String(".jpg"), Qt::CaseInsensitive) ||
+                           path.endsWith(QLatin1String(".jpeg"), Qt::CaseInsensitive) ||
+                           path.endsWith(QLatin1String(".bmp"), Qt::CaseInsensitive) ||
+                           path.endsWith(QLatin1String(".webp"), Qt::CaseInsensitive) ||
+                           path.endsWith(QLatin1String(".tiff"), Qt::CaseInsensitive)) {
+                    showImagePreview(path, this);
                 }
             });
 }

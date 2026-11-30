@@ -8,6 +8,7 @@
 #include <filesystem>
 
 #include "app/MainWindow.h"
+#include "app/ImageViewerDialog.h"
 #include "app/ResourceAudit.h"
 #include "app/atlas/AtlasPreviewWidget.h"
 #include "app/atlas/PlistFramePickerDialog.h"
@@ -84,6 +85,7 @@ int main(int argc, char* argv[]) {
     double smokeSkewX = 0.0;
     double smokeSkewY = 0.0;
     int smokeAtlasClickRow = -1;
+    QString smokeImageViewer;  // --smoke-image-viewer <path>: open an image and verify
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == QLatin1String("--smoke-screenshot") && i + 1 < argc) {
@@ -122,6 +124,8 @@ int main(int argc, char* argv[]) {
             smokeSkewSet = true;
         } else if (arg == QLatin1String("--smoke-atlas-click-row") && i + 1 < argc) {
             smokeAtlasClickRow = QString::fromLocal8Bit(argv[++i]).toInt();
+        } else if (arg == QLatin1String("--smoke-image-viewer") && i + 1 < argc) {
+            smokeImageViewer = QString::fromLocal8Bit(argv[++i]);
         } else if (arg == QLatin1String("--smoke-context-menu")) {
             smokeContextMenu = true;
         } else if (arg == QLatin1String("--smoke-help-menu")) {
@@ -154,7 +158,7 @@ int main(int argc, char* argv[]) {
     if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || smokeHelpMenu ||
         !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() ||
         !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty() ||
-        !smokeAtlasPlist.isEmpty() || smokeAtlasClickRow >= 0) {
+        !smokeAtlasPlist.isEmpty() || smokeAtlasClickRow >= 0 || !smokeImageViewer.isEmpty()) {
         app.setProperty("csdstudioSmoke", true);
     }
 
@@ -208,6 +212,44 @@ int main(int argc, char* argv[]) {
                                 Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(preview, &press);
             QApplication::sendEvent(preview, &release);
+        });
+    }
+
+    if (!smokeImageViewer.isEmpty()) {
+        QTimer::singleShot(300, &win, [&win, &app, smokeImageViewer]() {
+            csdstudio::app::showImagePreview(smokeImageViewer, &win);
+            QTimer::singleShot(400, &app, [&app]() {
+                int viewers = 0;
+                csdstudio::app::ImageViewerDialog* viewer = nullptr;
+                for (QWidget* widget : QApplication::topLevelWidgets()) {
+                    if (auto* v = qobject_cast<csdstudio::app::ImageViewerDialog*>(widget)) {
+                        ++viewers;
+                        viewer = v;
+                    }
+                }
+                if (viewers != 1 || !viewer || !viewer->isVisible()) {
+                    qCritical("--smoke-image-viewer failed: expected exactly one visible "
+                              "image viewer, found %d", viewers);
+                    app.exit(1);
+                } else if (!viewer->hasImage()) {
+                    qCritical("--smoke-image-viewer failed: image did not load");
+                    app.exit(1);
+                } else {
+                    // Exercise zoom-in, zoom-out, and reset to confirm the canvas works.
+                    viewer->stepZoom(1.5);
+                    const double zoomed = viewer->zoomScale();
+                    viewer->stepZoom(1.0 / 1.5);
+                    viewer->resetView();
+                    if (zoomed <= 0.0 ||
+                        viewer->zoomScale() <= 0.0) {
+                        qCritical("--smoke-image-viewer failed: zoom did not move");
+                        app.exit(1);
+                    } else {
+                        qDebug("--smoke-image-viewer ok");
+                        app.quit();
+                    }
+                }
+            });
         });
     }
 

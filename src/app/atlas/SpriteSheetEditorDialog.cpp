@@ -1,6 +1,7 @@
 #include "app/atlas/SpriteSheetEditorDialog.h"
 
 #include "app/DragDrop.h"
+#include "app/ImageViewerDialog.h"
 #include "app/atlas/AtlasExporter.h"
 #include "app/atlas/AtlasPreviewWidget.h"
 #include "core/workspace/WorkspacePaths.h"
@@ -305,11 +306,19 @@ void SpriteSheetEditorDialog::buildUi() {
     statusLabel_->setWordWrap(true);
     statusLabel_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
     footer->addWidget(statusLabel_, 1);
+    undoButton_ = new QPushButton(QStringLiteral("撤销"), this);
+    redoButton_ = new QPushButton(QStringLiteral("重做"), this);
+    undoButton_->setToolTip(QStringLiteral("撤销子图/图集属性修改 (⌘Z)"));
+    redoButton_->setToolTip(QStringLiteral("重做 (⇧⌘Z)"));
+    undoButton_->setEnabled(false);
+    redoButton_->setEnabled(false);
     saveButton_ = new QPushButton(QStringLiteral("保存"), this);
     auto* generateButton = new QPushButton(QStringLiteral("生成图集"), this);
     generateButton->setToolTip(
         QStringLiteral("按当前属性打包 PNG + plist，输出到工程的 res 对应目录"));
     auto* closeButton = new QPushButton(QStringLiteral("关闭"), this);
+    footer->addWidget(undoButton_);
+    footer->addWidget(redoButton_);
     footer->addWidget(saveButton_);
     footer->addWidget(generateButton);
     footer->addWidget(closeButton);
@@ -320,12 +329,21 @@ void SpriteSheetEditorDialog::buildUi() {
     auto* generateShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+G")), this);
     connect(generateShortcut, &QShortcut::activated, this,
             [this]() { generateAtlas(); });
+    auto* undoShortcut = new QShortcut(QKeySequence::Undo, imageTable_);
+    undoShortcut->setContext(Qt::WidgetShortcut);
+    connect(undoShortcut, &QShortcut::activated, this, [this]() { undo(); });
+    auto* redoShortcut = new QShortcut(QKeySequence::Redo, imageTable_);
+    redoShortcut->setContext(Qt::WidgetShortcut);
+    connect(redoShortcut, &QShortcut::activated, this, [this]() { redo(); });
     auto* deleteShortcut = new QShortcut(QKeySequence::Delete, imageTable_);
     deleteShortcut->setContext(Qt::WidgetShortcut);
     connect(deleteShortcut, &QShortcut::activated, this,
             &SpriteSheetEditorDialog::removeSelectedImages);
 
     connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
+    connect(undoButton_, &QPushButton::clicked, this, [this]() { undo(); });
+    connect(redoButton_, &QPushButton::clicked, this, [this]() { redo(); });
+    saveButton_->setToolTip(QStringLiteral("保存图集工程 (⌘S)"));
     connect(saveButton_, &QPushButton::clicked, this, [this]() { saveDocument(true); });
     connect(generateButton, &QPushButton::clicked, this, [this]() { generateAtlas(); });
     connect(addButton, &QPushButton::clicked, this,
@@ -374,6 +392,23 @@ void SpriteSheetEditorDialog::buildUi() {
     };
     imageTable_->filesDropped = [this](const QStringList& paths) { addPaths(paths); };
 
+    // Double-click a row to open the large image preview.
+    connect(imageTable_, &QTableWidget::cellDoubleClicked, this,
+            [this](int row, int /*column*/) {
+                if (row < 0 || row >= document_.images().size()) return;
+                const QString absolutePath = resolvedPath(paths_, document_.images().at(row));
+                if (absolutePath.isEmpty()) return;
+                showImagePreview(absolutePath, this);
+            });
+
+    // Double-click a packed sprite in the preview to open the large image preview.
+    preview_->imageDoubleClicked = [this](int row) {
+        if (row < 0 || row >= document_.images().size()) return;
+        const QString absolutePath = resolvedPath(paths_, document_.images().at(row));
+        if (absolutePath.isEmpty()) return;
+        showImagePreview(absolutePath, this);
+    };
+
     connect(nameEdit_, &QLineEdit::textEdited, this, [this](const QString& text) {
         document_.setName(text);
         updateTitle();
@@ -387,17 +422,20 @@ void SpriteSheetEditorDialog::buildUi() {
     connect(exportTypeCombo_, &QComboBox::currentTextChanged, this,
             [this, markPropertyChanged](const QString& text) {
                 if (text.trimmed().isEmpty()) return;
+                pushUndoSnapshot();
                 document_.properties().exportType = text.trimmed();
                 markPropertyChanged();
             });
     connect(sortAlgorithmCombo_, &QComboBox::currentTextChanged, this,
             [this, markPropertyChanged](const QString& text) {
                 if (text.trimmed().isEmpty()) return;
+                pushUndoSnapshot();
                 document_.properties().sortAlgorithm = text.trimmed();
                 markPropertyChanged();
             });
     connect(paddingSpin_, qOverload<int>(&QSpinBox::valueChanged), this,
             [this, markPropertyChanged](int value) {
+                pushUndoSnapshot();
                 document_.properties().picturePadding = value;
                 markPropertyChanged();
             });
@@ -405,22 +443,26 @@ void SpriteSheetEditorDialog::buildUi() {
             [this, markPropertyChanged](int index) {
                 const int side = maxSizeCombo_->itemData(index).toInt();
                 if (side <= 0) return;
+                pushUndoSnapshot();
                 document_.properties().maxWidth = side;
                 document_.properties().maxHeight = side;
                 markPropertyChanged();
             });
     connect(allowRotationCheck_, &QCheckBox::toggled, this,
             [this, markPropertyChanged](bool checked) {
+                pushUndoSnapshot();
                 document_.properties().allowRotation = checked;
                 markPropertyChanged();
             });
     connect(allowAnySizeCheck_, &QCheckBox::toggled, this,
             [this, markPropertyChanged](bool checked) {
+                pushUndoSnapshot();
                 document_.properties().allowAnySize = checked;
                 markPropertyChanged();
             });
     connect(allowTrimCheck_, &QCheckBox::toggled, this,
             [this, markPropertyChanged](bool checked) {
+                pushUndoSnapshot();
                 document_.properties().allowTrim = checked;
                 markPropertyChanged();
             });
@@ -521,6 +563,7 @@ void SpriteSheetEditorDialog::refreshPreview() {
     preview_->setDocument(document_);
     preview_->setSelectedRows(selectedRows());
     refreshStatus();
+    updateUndoButtons();
 }
 
 void SpriteSheetEditorDialog::refreshStatus() {
@@ -590,10 +633,11 @@ void SpriteSheetEditorDialog::addImagesFromDialog() {
 }
 
 void SpriteSheetEditorDialog::addPaths(const QStringList& paths) {
-    int added = 0;
     int duplicates = 0;
     int unsupported = 0;
     int outside = 0;
+    QVector<QString> relativePaths;
+    relativePaths.reserve(paths.size());
 
     for (const QString& path : paths) {
         const QFileInfo info(path);
@@ -614,10 +658,18 @@ void SpriteSheetEditorDialog::addPaths(const QStringList& paths) {
             ++outside;
             continue;
         }
-        if (document_.addImage(relative)) {
-            ++added;
-        } else {
+        if (document_.images().contains(relative) || relativePaths.contains(relative)) {
             ++duplicates;
+            continue;
+        }
+        relativePaths.push_back(relative);
+    }
+
+    int added = 0;
+    if (!relativePaths.isEmpty()) {
+        pushUndoSnapshot();
+        for (const QString& relative : relativePaths) {
+            if (document_.addImage(relative)) ++added;
         }
     }
 
@@ -626,6 +678,12 @@ void SpriteSheetEditorDialog::addPaths(const QStringList& paths) {
         refreshPreview();
         updateTitle();
         imageTable_->selectRow(document_.images().size() - 1);
+    } else if (!relativePaths.isEmpty()) {
+        // Nothing could be added (all duplicates already reported): drop the unused snapshot.
+        if (!undoStack_.isEmpty()) {
+            undoStack_.pop_back();
+        }
+        updateUndoButtons();
     }
 
     QStringList message;
@@ -642,7 +700,12 @@ void SpriteSheetEditorDialog::removeSelectedImages() {
     const QVector<int> rows = selectedRows();
     if (rows.isEmpty()) return;
     const int anchor = rows.first();
-    if (!document_.removeImages(rows)) return;
+    pushUndoSnapshot();
+    if (!document_.removeImages(rows)) {
+        if (!undoStack_.isEmpty()) undoStack_.pop_back();
+        updateUndoButtons();
+        return;
+    }
     refreshTable();
     refreshPreview();
     updateTitle();
@@ -655,7 +718,13 @@ void SpriteSheetEditorDialog::moveSelectedImage(int delta) {
     const int row = imageTable_->currentRow();
     if (row < 0) return;
     const int target = row + delta;
-    if (!document_.moveImage(row, target)) return;
+    if (target < 0 || target >= document_.images().size()) return;
+    pushUndoSnapshot();
+    if (!document_.moveImage(row, target)) {
+        if (!undoStack_.isEmpty()) undoStack_.pop_back();
+        updateUndoButtons();
+        return;
+    }
     refreshTable();
     refreshPreview();
     updateTitle();
@@ -761,6 +830,77 @@ void SpriteSheetEditorDialog::dropEvent(QDropEvent* event) {
         return;
     }
     QDialog::dropEvent(event);
+}
+
+SpriteSheetEditorDialog::Snapshot SpriteSheetEditorDialog::currentSnapshot() const {
+    return Snapshot{document_.images(), document_.properties()};
+}
+
+namespace {
+
+bool sameProperties(const CsiProperties& a, const CsiProperties& b) {
+    return a.exportType == b.exportType && a.sortAlgorithm == b.sortAlgorithm &&
+           a.picturePadding == b.picturePadding && a.allowRotation == b.allowRotation &&
+           a.allowAnySize == b.allowAnySize && a.allowTrim == b.allowTrim &&
+           a.maxWidth == b.maxWidth && a.maxHeight == b.maxHeight;
+}
+
+} // namespace
+
+void SpriteSheetEditorDialog::pushUndoSnapshot() {
+    const Snapshot snapshot = currentSnapshot();
+    if (!undoStack_.isEmpty()) {
+        const Snapshot& previous = undoStack_.last();
+        if (previous.images == snapshot.images &&
+            sameProperties(previous.properties, snapshot.properties)) {
+            return;
+        }
+    }
+    undoStack_.push_back(snapshot);
+    while (undoStack_.size() > 100) undoStack_.removeFirst();
+    redoStack_.clear();
+    updateUndoButtons();
+}
+
+void SpriteSheetEditorDialog::applySnapshot(const Snapshot& snapshot) {
+    document_.setImages(snapshot.images);
+    document_.setProperties(snapshot.properties);
+    populateForm();
+    refreshTable();
+    refreshPreview();
+    updateTitle();
+    updateUndoButtons();
+}
+
+void SpriteSheetEditorDialog::undo() {
+    if (undoStack_.isEmpty()) return;
+    redoStack_.push_back(currentSnapshot());
+    const Snapshot snapshot = undoStack_.takeLast();
+    applySnapshot(snapshot);
+    statusLabel_->setText(QStringLiteral("已撤销上一步图集修改"));
+}
+
+void SpriteSheetEditorDialog::redo() {
+    if (redoStack_.isEmpty()) return;
+    undoStack_.push_back(currentSnapshot());
+    const Snapshot snapshot = redoStack_.takeLast();
+    applySnapshot(snapshot);
+    statusLabel_->setText(QStringLiteral("已重做图集修改"));
+}
+
+void SpriteSheetEditorDialog::updateUndoButtons() {
+    if (undoButton_) undoButton_->setEnabled(!undoStack_.isEmpty());
+    if (redoButton_) redoButton_->setEnabled(!redoStack_.isEmpty());
+    if (undoButton_) {
+        undoButton_->setToolTip(undoStack_.isEmpty()
+                                    ? QStringLiteral("没有可撤销的图集修改")
+                                    : QStringLiteral("撤销图集修改 (⌘Z)"));
+    }
+    if (redoButton_) {
+        redoButton_->setToolTip(redoStack_.isEmpty()
+                                    ? QStringLiteral("没有可重做的图集修改")
+                                    : QStringLiteral("重做图集修改 (⇧⌘Z)"));
+    }
 }
 
 void SpriteSheetEditorDialog::closeEvent(QCloseEvent* event) {
