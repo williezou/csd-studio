@@ -4,6 +4,8 @@
 #include <iostream>
 #include <string>
 
+#include "csd2csb/BatchRunner.h"
+#include "csd2csb/CsdLinter.h"
 #include "csd2csb/CsdSerializer.h"
 #include "core/scene/CsdTemplates.h"
 #include "core/scene/SceneModel.h"
@@ -403,6 +405,60 @@ void testNewFileTemplates() {
     std::filesystem::remove_all(dir);
 }
 
+void testBatchExportAndCheck() {
+    const auto dir = std::filesystem::temp_directory_path() / "csdstudio_batch";
+    std::filesystem::remove_all(dir);
+    const auto csdRoot = dir / "cocosstudio";
+    const auto csbRoot = dir / "res";
+    std::filesystem::create_directories(csdRoot / "sub");
+
+    const std::string sceneXml =
+        makeCsdTemplate(NewFileKind::Scene, "BatchScene", "11111111-2222-3333-4444-555555555555");
+    {
+        std::ofstream out(csdRoot / "a.csd", std::ios::binary);
+        assert(out.good());
+        out << sceneXml;
+    }
+    {
+        std::ofstream out(csdRoot / "sub" / "b.csd", std::ios::binary);
+        assert(out.good());
+        out << sceneXml;
+    }
+    {
+        std::ofstream out(csdRoot / "broken.csd", std::ios::binary);
+        assert(out.good());
+        out << "not xml";
+    }
+
+    csd2csb::CsdSerializer serializer;
+    csd2csb::CsdLinter linter(serializer);
+    csd2csb::BatchRunner runner(serializer, linter);
+
+    const csd2csb::BatchSummary exportSummary =
+        runner.exportDirectory(csdRoot.string(), csbRoot.string(), true);
+    assert(exportSummary.total == 3);
+    assert(exportSummary.exported == 2);
+    assert(exportSummary.failed == 1);
+    assert(exportSummary.issueCount == 0);
+    assert(exportSummary.scanError.empty());
+    assert(std::filesystem::exists(csbRoot / "a.csb"));
+    assert(std::filesystem::exists(csbRoot / "sub" / "b.csb"));
+    assert(!std::filesystem::exists(csbRoot / "broken.csb"));
+
+    const csd2csb::BatchSummary checkSummary = runner.checkDirectory(csdRoot.string());
+    assert(checkSummary.total == 3);
+    assert(checkSummary.exported == 0);
+    assert(checkSummary.failed == 1);
+    assert(checkSummary.issueCount == 0);
+    assert(checkSummary.scanError.empty());
+
+    const csd2csb::BatchSummary missing = runner.checkDirectory((dir / "missing").string());
+    assert(!missing.scanError.empty());
+    assert(missing.failed == 1);
+
+    std::filesystem::remove_all(dir);
+}
+
 void testRealRepositoryCsdRoundtrip() {
     // Optional corpus sweep: when a Cocos Studio workspace is discoverable (set
     // COCOS_STUDIO_ROOT or keep a sibling `cocosstudio/` tree), parse every .csd read-only
@@ -442,6 +498,7 @@ int main() {
     testNewFileTemplates();
     testDropStyleNodeCreation();
     testMoveNodeAndReparent();
+    testBatchExportAndCheck();
     testRealRepositoryCsdRoundtrip();
     std::cout << "[test_csdstudio_core] All tests passed!\n";
     return 0;

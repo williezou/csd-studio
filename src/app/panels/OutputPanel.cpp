@@ -6,6 +6,7 @@
 namespace csdstudio::app {
 
 namespace {
+constexpr int kRoleIsLint = Qt::UserRole;
 constexpr int kRoleIssueNodeName = Qt::UserRole + 1;
 }
 
@@ -28,7 +29,7 @@ OutputPanel::OutputPanel(QWidget* parent) : QWidget(parent) {
 void OutputPanel::clearLintIssues() {
     // Remove previous [检查] items while preserving recent build/export logs
     for (int i = list_->count() - 1; i >= 0; --i) {
-        if (!list_->item(i)->data(kRoleIssueNodeName).isNull()) {
+        if (list_->item(i)->data(kRoleIsLint).toBool()) {
             delete list_->takeItem(i);
         }
     }
@@ -48,14 +49,22 @@ void OutputPanel::setLintIssues(const QString& docName,
     }
 
     for (const auto& issue : issues) {
-        const QString text = QStringLiteral("⚠ [%1] 节点 %2 (%3)：%4  (点击定位)")
+        const bool hasFile = !issue.file.empty();
+        const QString location = hasFile ? QString::fromStdString(issue.file) : docName;
+        const QString suffix = hasFile ? QString() : QStringLiteral("  (点击定位)");
+        const QString text = QStringLiteral("⚠ [%1] %2 · 节点 %3 (%4)：%5%6")
                                  .arg(QString::fromStdString(issue.rule),
+                                      location,
                                       QString::fromStdString(issue.nodeName),
                                       QString::fromStdString(issue.ctype),
-                                      QString::fromStdString(issue.message));
+                                      QString::fromStdString(issue.message),
+                                      suffix);
         auto* item = new QListWidgetItem(text, list_);
         item->setForeground(QColor(235, 180, 65));
-        item->setData(kRoleIssueNodeName, QString::fromStdString(issue.nodeName));
+        item->setData(kRoleIsLint, true);
+        if (!hasFile) {
+            item->setData(kRoleIssueNodeName, QString::fromStdString(issue.nodeName));
+        }
     }
     list_->scrollToBottom();
 }

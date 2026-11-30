@@ -382,6 +382,8 @@ void MainWindow::setupMenusAndToolbar() {
                         this, &MainWindow::onSaveAll);
     actExport_ = fileMenu->addAction(QStringLiteral("导出当前 CSB"), QKeySequence(QStringLiteral("Ctrl+E")),
                                      this, &MainWindow::onExportCurrentCsb);
+    fileMenu->addAction(QStringLiteral("导出全部 CSB…"), QKeySequence(QStringLiteral("Ctrl+Shift+E")),
+                        this, &MainWindow::onExportAllCsb);
     exportCsbDir_ = QSettings().value(QStringLiteral("export/csbDir")).toString();
     fileMenu->addAction(QStringLiteral("设置 CSB 导出目录…"), this, &MainWindow::onChooseExportCsbDir);
     fileMenu->addAction(QStringLiteral("恢复默认导出目录（工程 res）"), this, &MainWindow::onResetExportCsbDir);
@@ -433,6 +435,7 @@ void MainWindow::setupMenusAndToolbar() {
     toolMenu->addAction(QStringLiteral("运行 CSD 静态检查 (--check)"),
                         QKeySequence(QStringLiteral("Ctrl+Shift+C")),
                         this, &MainWindow::onRunCheckCurrent);
+    toolMenu->addAction(QStringLiteral("全工程静态检查"), this, &MainWindow::onCheckWorkspace);
 
     QMenu* helpMenu = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
     QAction* aboutAction = helpMenu->addAction(QStringLiteral("关于 CSD Studio"),
@@ -1085,6 +1088,139 @@ void MainWindow::onExportCurrentCsb() {
                                  .arg(QString::fromStdString(csbOut.filename().string()))
                                  .arg(elapsedMs),
                              4000);
+}
+
+void MainWindow::onExportAllCsb() {
+    if (paths_.csdRoot().empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("导出全部 CSB"),
+            QStringLiteral("请先通过「文件 → 切换工程 cocosstudio 目录…」挂载工程目录"));
+        return;
+    }
+
+    const std::filesystem::path csbRoot =
+        exportCsbDir_.isEmpty()
+            ? paths_.csbRoot()
+            : std::filesystem::path(exportCsbDir_.toStdString());
+    if (csbRoot.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("导出全部 CSB"),
+            QStringLiteral("未找到默认 res 目录，请先通过「文件 → 设置 CSB 导出目录…」选择输出位置"));
+        return;
+    }
+
+    if (!onSaveAll()) {
+        QMessageBox::warning(this, QStringLiteral("导出全部 CSB"),
+                             QStringLiteral("存在保存失败的文档，已取消批量导出。"));
+        return;
+    }
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    csd2csb::BatchRunner runner(csdSerializer_, csdLinter_);
+    const csd2csb::BatchSummary summary =
+        runner.exportDirectory(paths_.csdRoot().string(), csbRoot.string(), true);
+    QApplication::restoreOverrideCursor();
+
+    outputDock_->raise();
+    outputPanel_->appendLog(
+        QStringLiteral("全工程导出完成：扫描 %1 个 CSD，成功 %2，失败 %3，静态告警 %4 → %5")
+            .arg(summary.total)
+            .arg(summary.exported)
+            .arg(summary.failed)
+            .arg(summary.issueCount)
+            .arg(QString::fromStdString(csbRoot.string())));
+    if (!summary.scanError.empty()) {
+        outputPanel_->appendLog(QStringLiteral("扫描失败：%1")
+                                    .arg(QString::fromStdString(summary.scanError)),
+                                true);
+    }
+    for (const auto& file : summary.files) {
+        if (!file.error.empty()) {
+            outputPanel_->appendLog(QStringLiteral("导出失败 %1：%2")
+                                        .arg(QString::fromStdString(file.csdPath),
+                                             QString::fromStdString(file.error)),
+                                    true);
+        }
+        for (const auto& issue : file.issues) {
+            outputPanel_->appendLog(
+                QStringLiteral("⚠ [%1] %2 · 节点 %3 (%4)：%5")
+                    .arg(QString::fromStdString(issue.rule),
+                         QString::fromStdString(issue.file),
+                         QString::fromStdString(issue.nodeName),
+                         QString::fromStdString(issue.ctype),
+                         QString::fromStdString(issue.message)));
+        }
+    }
+
+    if (summary.failed > 0 || !summary.scanError.empty()) {
+        QMessageBox::warning(
+            this, QStringLiteral("导出全部 CSB"),
+            QStringLiteral("批量导出结束：成功 %1 个，失败 %2 个。详见「输出与静态检查」。")
+                .arg(summary.exported)
+                .arg(summary.failed));
+    } else {
+        statusBar()->showMessage(QStringLiteral("已导出全部 CSB：%1 个").arg(summary.exported), 5000);
+    }
+}
+
+void MainWindow::onCheckWorkspace() {
+    if (paths_.csdRoot().empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("全工程静态检查"),
+            QStringLiteral("请先通过「文件 → 切换工程 cocosstudio 目录…」挂载工程目录"));
+        return;
+    }
+    if (!onSaveAll()) {
+        QMessageBox::warning(this, QStringLiteral("全工程静态检查"),
+                             QStringLiteral("存在保存失败的文档，已取消全工程检查。"));
+        return;
+    }
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    csd2csb::BatchRunner runner(csdSerializer_, csdLinter_);
+    const csd2csb::BatchSummary summary = runner.checkDirectory(paths_.csdRoot().string());
+    QApplication::restoreOverrideCursor();
+
+    std::vector<csd2csb::LintIssue> allIssues;
+    allIssues.reserve(static_cast<size_t>(summary.issueCount));
+    for (const auto& file : summary.files) {
+        allIssues.insert(allIssues.end(), file.issues.begin(), file.issues.end());
+    }
+
+    outputDock_->raise();
+    outputPanel_->setLintIssues(QStringLiteral("全工程"), allIssues, false);
+    outputPanel_->appendLog(
+        QStringLiteral("全工程静态检查完成：扫描 %1 个 CSD，告警 %2，读取失败 %3")
+            .arg(summary.total)
+            .arg(summary.issueCount)
+            .arg(summary.failed));
+    if (!summary.scanError.empty()) {
+        outputPanel_->appendLog(QStringLiteral("扫描失败：%1")
+                                    .arg(QString::fromStdString(summary.scanError)),
+                                true);
+    }
+    for (const auto& file : summary.files) {
+        if (!file.error.empty()) {
+            outputPanel_->appendLog(QStringLiteral("检查失败 %1：%2")
+                                        .arg(QString::fromStdString(file.csdPath),
+                                             QString::fromStdString(file.error)),
+                                    true);
+        }
+    }
+
+    if (summary.failed > 0 || !summary.scanError.empty()) {
+        QMessageBox::warning(
+            this, QStringLiteral("全工程静态检查"),
+            QStringLiteral("扫描完成：%1 个文件读取失败，%2 项告警。详见「输出与静态检查」。")
+                .arg(summary.failed)
+                .arg(summary.issueCount));
+    } else {
+        statusBar()->showMessage(
+            QStringLiteral("全工程静态检查完成：%1 个 CSD，%2 项告警")
+                .arg(summary.total)
+                .arg(summary.issueCount),
+            5000);
+    }
 }
 
 void MainWindow::onChooseExportCsbDir() {

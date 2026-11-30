@@ -23,13 +23,25 @@ fi
 
 MACDEPLOYQT="$(command -v macdeployqt || true)"
 if [[ -z "$MACDEPLOYQT" ]]; then
+    QT_PREFIX="$(brew --prefix qt 2>/dev/null || true)"
+    if [[ -n "$QT_PREFIX" && -x "$QT_PREFIX/bin/macdeployqt" ]]; then
+        MACDEPLOYQT="$QT_PREFIX/bin/macdeployqt"
+    fi
+fi
+if [[ -z "$MACDEPLOYQT" ]]; then
     echo "error: macdeployqt not found. Install Qt 6 (brew install qt) first." >&2
     exit 1
 fi
 
-echo "==> Building CSD Studio $VERSION ($ARCH)"
-cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build "$BUILD_DIR" --target CSDStudio -j 8
+if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
+    echo "==> Building CSD Studio $VERSION ($ARCH)"
+    cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$BUILD_DIR" --target CSDStudio -j 8
+fi
+if [[ ! -x "$BUILD_DIR/CSDStudio" ]]; then
+    echo "error: $BUILD_DIR/CSDStudio not found (build it first or unset SKIP_BUILD)" >&2
+    exit 1
+fi
 
 echo "==> Assembling $APP"
 rm -rf "$APP" "$DMG"
@@ -60,7 +72,26 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 echo "==> Deploying Qt frameworks"
-"$MACDEPLOYQT" "$APP" -always-overwrite
+MACDEPLOYQT_LOG="$(mktemp -t csdstudio-macdeployqt)"
+if ! "$MACDEPLOYQT" "$APP" -always-overwrite >"$MACDEPLOYQT_LOG" 2>&1; then
+    cat "$MACDEPLOYQT_LOG" >&2
+    rm -f "$MACDEPLOYQT_LOG"
+    exit 1
+fi
+# Hide the known optional-module resolution errors; the plugins that reference
+# them are pruned below. Any other warning remains visible.
+grep -vE 'Cannot resolve rpath "@rpath/(QtPdf|QtSvg|QtVirtualKeyboard)' \
+    "$MACDEPLOYQT_LOG" >&2 || true
+rm -f "$MACDEPLOYQT_LOG"
+
+# Optional Qt plugins may link against modules that Homebrew Qt does not ship in
+# the same prefix (QtPdf / QtSvg / QtVirtualKeyboard). They are not used by CSD
+# Studio, so drop them instead of shipping plugins with unresolved @rpath deps.
+echo "==> Pruning unused plugins"
+rm -f "$APP/Contents/PlugIns/imageformats/libqpdf.dylib" \
+      "$APP/Contents/PlugIns/iconengines/libqsvgicon.dylib" \
+      "$APP/Contents/PlugIns/platforminputcontexts/libqtvirtualkeyboardplugin.dylib"
+rmdir "$APP/Contents/PlugIns/platforminputcontexts" 2>/dev/null || true
 
 # macdeployqt rewrites direct links but can leave the build machine's absolute
 # LC_RPATH in place; on a Mac without Homebrew Qt that would try to load a second
@@ -80,6 +111,22 @@ echo "==> Checking for non-system dependencies"
 if find "$APP/Contents" -type f -perm -111 -print0 | xargs -0 otool -L 2>/dev/null \
         | grep -E '^[[:space:]]+/(opt|Users|Volumes)/'; then
     echo "error: bundle still references a machine-local library" >&2
+    exit 1
+fi
+
+echo "==> Checking for unresolved @rpath dependencies"
+MISSING_RPATH=0
+while IFS= read -r -d '' binary; do
+    while IFS= read -r dep; do
+        [[ "$dep" == @rpath/* ]] || continue
+        rel="${dep#@rpath/}"
+        if [[ ! -e "$APP/Contents/Frameworks/$rel" && ! -e "$APP/Contents/lib/$rel" ]]; then
+            echo "error: unresolved $dep referenced by $binary" >&2
+            MISSING_RPATH=1
+        fi
+    done < <(otool -L "$binary" 2>/dev/null | awk 'NR > 1 {print $1}')
+done < <(find "$APP/Contents" -type f -print0)
+if [[ "$MISSING_RPATH" -ne 0 ]]; then
     exit 1
 fi
 

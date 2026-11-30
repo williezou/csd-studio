@@ -49,6 +49,7 @@ add_library(csd2csb_lib STATIC
     src/TimelineSerializer.cpp
     src/CsdSerializer.cpp
     src/CsdLinter.cpp
+    src/BatchRunner.cpp
     src/readers/BaseReaders.cpp
     src/readers/NodeReaders.cpp
     src/readers/BasicWidgetReaders.cpp

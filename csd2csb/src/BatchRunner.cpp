@@ -1,0 +1,123 @@
+#include "csd2csb/BatchRunner.h"
+
+#include <algorithm>
+#include <filesystem>
+
+namespace csd2csb {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::vector<fs::path> collectCsdFiles(const fs::path& root, std::string* errorOut) {
+    std::vector<fs::path> files;
+    std::error_code ec;
+    if (root.empty() || !fs::is_directory(root, ec)) {
+        if (errorOut) *errorOut = "CSD root is not a directory: " + root.string();
+        return files;
+    }
+
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+    const fs::recursive_directory_iterator end;
+    while (!ec && it != end) {
+        const fs::path path = it->path();
+        std::error_code entryEc;
+        if (it->is_directory(entryEc)) {
+            // Skip hidden tooling directories such as .git / .svn.
+            const std::string name = path.filename().string();
+            if (!name.empty() && name.front() == '.') {
+                it.disable_recursion_pending();
+            }
+        } else if (it->is_regular_file(entryEc) && path.extension() == ".csd") {
+            files.push_back(path);
+        }
+        it.increment(ec);
+    }
+
+    if (ec && errorOut) {
+        *errorOut = "Failed to scan CSD root: " + ec.message();
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+fs::path outputPathFor(const fs::path& csdPath, const fs::path& csdRoot, const fs::path& csbRoot) {
+    std::error_code ec;
+    fs::path relative = fs::relative(csdPath, csdRoot, ec);
+    if (ec || relative.empty() || relative.native().rfind("..", 0) == 0) {
+        relative = csdPath.filename();
+    }
+    fs::path out = csbRoot / relative;
+    out.replace_extension(".csb");
+    return out;
+}
+
+} // namespace
+
+BatchRunner::BatchRunner(const CsdSerializer& serializer, const CsdLinter& linter)
+    : serializer_(serializer), linter_(linter) {}
+
+BatchSummary BatchRunner::exportDirectory(const std::string& csdRoot,
+                                          const std::string& csbRoot,
+                                          bool runCheck) const {
+    const fs::path outputRoot(csbRoot);
+    return run(csdRoot, &outputRoot, runCheck);
+}
+
+BatchSummary BatchRunner::checkDirectory(const std::string& csdRoot) const {
+    return run(csdRoot, nullptr, true);
+}
+
+BatchSummary BatchRunner::run(const std::string& csdRoot,
+                              const fs::path* csbRoot,
+                              bool runCheck) const {
+    BatchSummary summary;
+    const fs::path root(csdRoot);
+    const std::vector<fs::path> files = collectCsdFiles(root, &summary.scanError);
+    summary.total = static_cast<int>(files.size());
+
+    for (const fs::path& csdPath : files) {
+        BatchFileResult result;
+        result.csdPath = csdPath.string();
+
+        if (runCheck) {
+            std::string checkError;
+            if (linter_.checkFile(result.csdPath, result.issues, &checkError) != 0) {
+                result.error = checkError.empty() ? "CSD parse/check failed" : checkError;
+                ++summary.failed;
+                summary.files.push_back(std::move(result));
+                continue;
+            }
+            summary.issueCount += static_cast<int>(result.issues.size());
+        }
+
+        if (csbRoot) {
+            const fs::path csbPath = outputPathFor(csdPath, root, *csbRoot);
+            result.csbPath = csbPath.string();
+
+            std::error_code ec;
+            fs::create_directories(csbPath.parent_path(), ec);
+            if (ec) {
+                result.error = "Failed to create output directory: " + ec.message();
+            } else {
+                result.error = serializer_.serializeFile(result.csdPath, result.csbPath);
+            }
+
+            if (result.error.empty()) {
+                result.exported = true;
+                ++summary.exported;
+            } else {
+                ++summary.failed;
+            }
+        }
+
+        summary.files.push_back(std::move(result));
+    }
+
+    if (!summary.scanError.empty()) {
+        ++summary.failed;
+    }
+    return summary;
+}
+
+} // namespace csd2csb

@@ -19,6 +19,7 @@
 #include "app/viewport/SceneViewport.h"
 #include "core/scene/CsdTemplates.h"
 #include "core/workspace/WorkspacePaths.h"
+#include "csd2csb/BatchRunner.h"
 #include "csd2csb/CsdLinter.h"
 #include "csd2csb/CsdSerializer.h"
 #include "renderer/AssetCache.h"
@@ -82,6 +83,9 @@ private:
     void onSaveCurrent();
     bool onSaveAll();
     void onExportCurrentCsb();
+    // Workspace-wide operations (all `.csd` under the mounted cocosstudio root).
+    void onExportAllCsb();
+    void onCheckWorkspace();
     // CSB export root: empty = follow the workspace res root, otherwise a user-picked
     // directory remembered in QSettings.
     void onChooseExportCsbDir();

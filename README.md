@@ -22,6 +22,7 @@
 3. **进程内原生 CSB 导出 (`csd2csb_lib` & `csd2csb` CLI)**
    - 编辑器直接静态链接 `csd2csb_lib`，`⌘E` 毫秒级编译输出与引擎 100% 一致的 FlatBuffers `.csb`；同时保留独立命令行工具供 AI Skill (`cocos-ui-rebuild`) 与脚本调用。
    - **导出目录可配置**：`文件 → 设置 CSB 导出目录…` 可把导出根目录指向任意目录（保持 CSD 相对路径结构，QSettings 记忆），`恢复默认导出目录（工程 res）` 一键回到工作区 `res` 目录。
+   - **全工程批量导出 / 静态检查**：`文件 → 导出全部 CSB…` 一次编译工程内全部 `.csd` 并汇总失败与告警；`工具 → 全工程静态检查` 只读扫描全部 CSD，不产生任何文件。
    - **帮助菜单**：`帮助 → 关于 CSD Studio` 展示版本号、作者、Qt 版本与构建时间，另含「关于 Qt」。
 
 ## 构建与运行（macOS arm64 / x86_64）
@@ -39,6 +40,11 @@ ctest --test-dir build --output-on-failure
 # 3. 启动 CSD Studio 原生桌面工作台（可选传入初始打开的 .csd）
 ./build/CSDStudio
 ```
+
+## 持续集成与发布
+
+- `.github/workflows/ci.yml`：`main` 推送与 Pull Request 自动执行 Release 构建、`ctest` 与 DMG 打包，并保留 7 天构建产物。
+- `.github/workflows/release.yml`：推送 `v*` 标签时自动构建 DMG、生成 `SHA256SUMS.txt` 并上传到对应 GitHub Release。
 
 ## VS Code 开发环境
 
@@ -71,6 +77,10 @@ ctest --test-dir build --output-on-failure
 
 # 静态防呆检查（不产生产物）
 ./build/csd2csb/csd2csb --check input.csd
+
+# 全工程批量编译（保持相对路径；可选 --check 同时输出静态告警）
+./build/csd2csb/csd2csb --batch <cocosstudio目录> <res目录> --check
+# 退出码：0 成功；1 有文件编译失败；3 编译成功但 --check 发现告警
 
 # 全量回归：编译工作区全部 csd 并与参考 res 中同路径 csb 深层 diff
 COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> \

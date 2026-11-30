@@ -143,25 +143,35 @@ int CsdLinter::checkXmlString(const std::string& xmlContent,
     return 0;
 }
 
-int CsdLinter::checkFile(const std::string& inputPath, std::vector<LintIssue>& issues) const {
+int CsdLinter::checkFile(const std::string& inputPath, std::vector<LintIssue>& issues,
+                         std::string* errorOut) const {
+    const size_t firstNewIssue = issues.size();
     tinyxml2::XMLDocument doc;
     if (doc.LoadFile(inputPath.c_str()) != tinyxml2::XML_SUCCESS) {
-        std::cerr << "[csd2csb] Error: failed to parse XML file: " << inputPath << "\n";
+        const std::string message = "Failed to parse XML file: " + inputPath;
+        if (errorOut) *errorOut = message;
+        std::cerr << "[csd2csb] Error: " << message << "\n";
         return 1;
     }
     const tinyxml2::XMLElement* root = doc.RootElement();
     if (!root) {
-        std::cerr << "[csd2csb] Error: missing root XML element in: " << inputPath << "\n";
+        const std::string message = "Missing root XML element in: " + inputPath;
+        if (errorOut) *errorOut = message;
+        std::cerr << "[csd2csb] Error: " << message << "\n";
         return 1;
     }
     const tinyxml2::XMLElement* content = XmlUtils::findSerializableContent(root);
     if (!content) {
-        std::cerr << "[csd2csb] Error: no serializable <Content> element found in: " << inputPath << "\n";
+        const std::string message = "No serializable <Content> element found in: " + inputPath;
+        if (errorOut) *errorOut = message;
+        std::cerr << "[csd2csb] Error: " << message << "\n";
         return 1;
     }
     const tinyxml2::XMLElement* objData = content->FirstChildElement("ObjectData");
     if (!objData) {
-        std::cerr << "[csd2csb] Error: missing <ObjectData> element in: " << inputPath << "\n";
+        const std::string message = "Missing <ObjectData> element in: " + inputPath;
+        if (errorOut) *errorOut = message;
+        std::cerr << "[csd2csb] Error: " << message << "\n";
         return 1;
     }
 
@@ -177,6 +187,9 @@ int CsdLinter::checkFile(const std::string& inputPath, std::vector<LintIssue>& i
                                   "Unsupported timeline Property '" + propStr + "'"});
             }
         }
+    }
+    for (size_t i = firstNewIssue; i < issues.size(); ++i) {
+        issues[i].file = inputPath;
     }
     return 0;
 }

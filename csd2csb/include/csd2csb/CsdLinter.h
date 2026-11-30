@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include "tinyxml2.h"
 #include "csd2csb/CsdSerializer.h"
@@ -13,6 +14,17 @@ struct LintIssue {
     std::string ctype;
     std::string rule;
     std::string message;
+    // Filled by checkFile(); empty for in-memory checks.
+    std::string file;
+
+    LintIssue() = default;
+    LintIssue(std::string node, std::string type, std::string ruleName, std::string text,
+              std::string filePath = {})
+        : nodeName(std::move(node)),
+          ctype(std::move(type)),
+          rule(std::move(ruleName)),
+          message(std::move(text)),
+          file(std::move(filePath)) {}
 };
 
 struct LintNodeContext {
@@ -34,7 +46,8 @@ public:
     explicit CsdLinter(const CsdSerializer& serializer);
 
     // Returns 0 if XML was parsed and traversed successfully (issues populated), or 1 on structural/IO error.
-    int checkFile(const std::string& inputPath, std::vector<LintIssue>& issues) const;
+    int checkFile(const std::string& inputPath, std::vector<LintIssue>& issues,
+                  std::string* errorOut = nullptr) const;
     int checkXmlString(const std::string& xmlContent,
                        std::vector<LintIssue>& issues,
                        std::string* errorOut = nullptr) const;
