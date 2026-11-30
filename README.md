@@ -87,3 +87,10 @@ COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> 
 - `tests/`：C++ 核心层单元测试与真实工程扫描测试
 - `third_party/cocos2d-x/`：内置的 cocos2d-x 头文件子集与 tinyxml2 / flatbuffers（含各自许可证）
 - `docs/`：[调研与架构方案](docs/research-and-plan.md)、[csd2csb 阶段 1 验证报告](docs/csd2csb-verification.md)
+
+## 许可证
+
+本项目以 [MIT License](LICENSE) 开源。
+
+- 运行时依赖 Qt 6（LGPLv3），以动态链接方式使用；分发二进制时请随附 Qt 的 LGPLv3 许可证与版权声明。
+- `third_party/cocos2d-x/` 中的内置组件分别遵循 MIT（cocos2d-x 头文件）、Apache-2.0（FlatBuffers）、zlib（tinyxml2），详见各目录内的许可证文件。
