@@ -486,6 +486,11 @@ void SpriteSheetEditorDialog::refreshStatus() {
     saveButton_->setEnabled(document_.isDirty());
 }
 
+bool SpriteSheetEditorDialog::saveIfDirty() {
+    if (!document_.isDirty()) return true;
+    return saveDocument(true);
+}
+
 void SpriteSheetEditorDialog::updateTitle() {
     const QString marker = document_.isDirty() ? QStringLiteral(" *") : QString();
     setWindowTitle(QStringLiteral("%1%2 — 图集编辑器").arg(document_.displayName(), marker));

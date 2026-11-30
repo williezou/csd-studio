@@ -1,12 +1,15 @@
 #include "app/MainWindow.h"
 
 #include "app/WidgetTypes.h"
+#include "app/ResourceAudit.h"
+#include "app/atlas/AtlasBatch.h"
 #include "app/atlas/SpriteSheetEditorDialog.h"
 
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -16,6 +19,8 @@
 #include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QMessageBox>
+#include <QPointer>
+#include <QProgressDialog>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStatusBar>
@@ -438,6 +443,10 @@ void MainWindow::setupMenusAndToolbar() {
                         QKeySequence(QStringLiteral("Ctrl+Shift+C")),
                         this, &MainWindow::onRunCheckCurrent);
     toolMenu->addAction(QStringLiteral("全工程静态检查"), this, &MainWindow::onCheckWorkspace);
+    toolMenu->addSeparator();
+    toolMenu->addAction(QStringLiteral("资源引用检查"), QKeySequence(QStringLiteral("Ctrl+Shift+R")),
+                        this, &MainWindow::onAuditResources);
+    toolMenu->addAction(QStringLiteral("批量生成全部图集"), this, &MainWindow::onGenerateAllAtlases);
 
     QMenu* helpMenu = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
     QAction* aboutAction = helpMenu->addAction(QStringLiteral("关于 CSD Studio"),
@@ -965,6 +974,7 @@ void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
 void MainWindow::onRenameResource(const QString& path) {
     const QFileInfo info(path);
     if (!info.exists()) return;
+    if (!ensureNoResourceReferences(QStringLiteral("重命名"), path)) return;
     const QString targetPath = info.absoluteFilePath();
     const QString subtreePrefix = info.isDir() ? targetPath + QLatin1Char('/') : QString();
     for (const auto& doc : documents_) {
@@ -1019,6 +1029,7 @@ void MainWindow::onRenameResource(const QString& path) {
 void MainWindow::onDeleteResource(const QString& path) {
     const QFileInfo info(path);
     if (!info.exists()) return;
+    if (!ensureNoResourceReferences(QStringLiteral("删除"), path, true)) return;
     const QString targetPath = info.absoluteFilePath();
     const QString subtreePrefix = info.isDir() ? targetPath + QLatin1Char('/') : QString();
     for (const auto& doc : documents_) {
@@ -1289,6 +1300,227 @@ void MainWindow::onCheckWorkspace() {
                 .arg(summary.issueCount),
             5000);
     }
+}
+
+void MainWindow::onAuditResources() {
+    if (paths_.csdRoot().empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("资源引用检查"),
+            QStringLiteral("请先通过「文件 → 切换工程 cocosstudio 目录…」挂载工程目录"));
+        return;
+    }
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const ResourceAuditResult audit = auditWorkspaceResources(paths_);
+    QApplication::restoreOverrideCursor();
+
+    outputDock_->raise();
+    outputPanel_->appendLog(
+        QStringLiteral("资源引用检查：扫描 %1 个文档，检查 %2 处引用，发现 %3 个问题")
+            .arg(audit.scannedDocuments)
+            .arg(audit.checkedReferences)
+            .arg(audit.issues.size()));
+    constexpr int kLogLimit = 200;
+    for (int i = 0; i < audit.issues.size() && i < kLogLimit; ++i) {
+        const ResourceIssue& issue = audit.issues[i];
+        const QString source = QString::fromStdString(
+            paths_.toRelativeAssetPath(issue.sourceFile.toStdString()));
+        const QString node = issue.nodeName.isEmpty()
+                                 ? QString()
+                                 : QStringLiteral(" [%1]").arg(issue.nodeName);
+        outputPanel_->appendLog(
+            QStringLiteral("%1 · %2%3：%4")
+                .arg(resourceIssueKindLabel(issue.kind), source, node, issue.message),
+            true);
+    }
+    if (audit.issues.size() > kLogLimit) {
+        outputPanel_->appendLog(
+            QStringLiteral("其余 %1 个问题未显示，请缩小范围后重试。")
+                .arg(audit.issues.size() - kLogLimit),
+            true);
+    }
+
+    if (audit.issues.isEmpty()) {
+        outputPanel_->appendLog(QStringLiteral("资源引用检查通过：没有发现缺失资源。"));
+        statusBar()->showMessage(
+            QStringLiteral("资源引用检查通过：%1 个文档，%2 处引用")
+                .arg(audit.scannedDocuments)
+                .arg(audit.checkedReferences),
+            5000);
+        return;
+    }
+
+    QMessageBox::warning(
+        this, QStringLiteral("资源引用检查"),
+        QStringLiteral("扫描 %1 个文档，发现 %2 个资源问题。\n详情见「输出与静态检查」。")
+            .arg(audit.scannedDocuments)
+            .arg(audit.issues.size()));
+}
+
+void MainWindow::onGenerateAllAtlases() {
+    if (paths_.csdRoot().empty() || paths_.csbRoot().empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("批量生成图集"),
+            QStringLiteral("请先通过「文件 → 切换工程 cocosstudio 目录…」挂载工程目录"));
+        return;
+    }
+
+    // Batch generation reads from disk, so flush any dirty atlas editor first.
+    // Save dialogs run a nested event loop and editors use WA_DeleteOnClose, so hold
+    // guards rather than raw pointers.
+    QVector<QPointer<SpriteSheetEditorDialog>> editors;
+    for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
+        editors.push_back(dialog);
+    }
+    for (const QPointer<SpriteSheetEditorDialog>& dialog : editors) {
+        if (!dialog) continue;
+        if (!dialog->saveIfDirty()) {
+            QMessageBox::warning(this, QStringLiteral("批量生成图集"),
+                                 QStringLiteral("图集保存失败，已取消批量生成。"));
+            return;
+        }
+    }
+
+    QProgressDialog progress(QStringLiteral("正在生成图集…"), QStringLiteral("取消"), 0, 0, this);
+    progress.setWindowTitle(QStringLiteral("批量生成图集"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(300);
+
+    AtlasBatchOptions options;
+    options.overwriteExisting = true;
+    options.onProgress = [this, &progress](int done, int total, const QString& csiPath) {
+        if (progress.maximum() != total) {
+            progress.setRange(0, total);
+        }
+        progress.setValue(done);
+        progress.setLabelText(
+            QStringLiteral("正在生成：%1")
+                .arg(QDir(QString::fromStdString(paths_.csdRoot().string()))
+                         .relativeFilePath(csiPath)));
+        QApplication::processEvents();
+        return !progress.wasCanceled();
+    };
+
+    outputDock_->raise();
+    const AtlasBatchResult batch = generateAllAtlases(paths_, options);
+    if (progress.maximum() > 0) progress.setValue(progress.maximum());
+    assetCache_->clear();
+
+    if (batch.entries.isEmpty() && !batch.canceled) {
+        QMessageBox::information(this, QStringLiteral("批量生成图集"),
+                                 QStringLiteral("工程中没有找到 .csi 图集文件。"));
+        return;
+    }
+
+    outputPanel_->appendLog(QStringLiteral("批量生成图集：处理 %1 个 .csi")
+                                .arg(batch.entries.size()));
+    for (const AtlasBatchEntry& entry : batch.entries) {
+        if (entry.ok) {
+            outputPanel_->appendLog(
+                QStringLiteral("已生成图集 %1（%2 张子图，%3 × %4）")
+                    .arg(QDir::toNativeSeparators(entry.plistPath))
+                    .arg(entry.spriteCount)
+                    .arg(entry.side)
+                    .arg(entry.side));
+        } else {
+            outputPanel_->appendLog(
+                QStringLiteral("图集生成失败 %1：%2")
+                    .arg(QDir::toNativeSeparators(entry.csiPath), entry.error),
+                true);
+        }
+    }
+
+    const QString summary =
+        QStringLiteral("%1：成功 %2，失败 %3。")
+            .arg(batch.canceled ? QStringLiteral("批量生成已取消") : QStringLiteral("批量生成完成"),
+                 QString::number(batch.succeeded), QString::number(batch.failed));
+    outputPanel_->appendLog(summary, batch.failed > 0);
+    if (batch.failed > 0) {
+        QMessageBox::warning(this, QStringLiteral("批量生成图集"),
+                             summary + QStringLiteral("\n详情见「输出与静态检查」。"));
+    } else {
+        statusBar()->showMessage(summary, 5000);
+    }
+}
+
+bool MainWindow::ensureNoResourceReferences(const QString& actionLabel, const QString& path,
+                                            bool ignoreSourcesInsideTarget) {
+    if (paths_.csdRoot().empty()) return true;
+    const QFileInfo info(path);
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QVector<ResourceReference> refs = findReferencesTo(paths_, info.absoluteFilePath());
+    QApplication::restoreOverrideCursor();
+
+    auto canonicalOrClean = [](const QString& p) {
+        const QString canonical = QFileInfo(p).canonicalFilePath();
+        return canonical.isEmpty() ? QFileInfo(p).absoluteFilePath() : canonical;
+    };
+    const QString targetPrefix =
+        info.isDir() ? canonicalOrClean(info.absoluteFilePath()) + QLatin1Char('/') : QString();
+    auto comesFromTarget = [&](const ResourceReference& ref) {
+        return !targetPrefix.isEmpty() && canonicalOrClean(ref.sourceFile).startsWith(targetPrefix);
+    };
+
+    // Deleting a folder also deletes the CSD/CSI files inside it, so their references
+    // cannot become broken and should not block the operation.
+    if (ignoreSourcesInsideTarget && info.isDir()) {
+        QVector<ResourceReference> external;
+        external.reserve(refs.size());
+        for (const ResourceReference& ref : refs) {
+            if (!comesFromTarget(ref)) external.push_back(ref);
+        }
+        refs = std::move(external);
+    }
+    if (refs.isEmpty()) return true;
+
+    int internalRefs = 0;
+    for (const ResourceReference& ref : refs) {
+        if (comesFromTarget(ref)) ++internalRefs;
+    }
+
+    QStringList lines;
+    constexpr int kListLimit = 8;
+    for (int i = 0; i < refs.size() && i < kListLimit; ++i) {
+        const ResourceReference& ref = refs[i];
+        const QString source = QString::fromStdString(
+            paths_.toRelativeAssetPath(ref.sourceFile.toStdString()));
+        QString line = ref.nodeName.isEmpty()
+                           ? QStringLiteral("  · %1").arg(source)
+                           : QStringLiteral("  · %1 [%2]").arg(source, ref.nodeName);
+        if (comesFromTarget(ref)) line += QStringLiteral("（目标文件夹内）");
+        lines << line;
+    }
+    if (refs.size() > kListLimit) {
+        lines << QStringLiteral("  · …其余 %1 处").arg(refs.size() - kListLimit);
+    }
+
+    QString intro;
+    QString hint;
+    if (internalRefs == refs.size()) {
+        // Renaming a folder breaks relative paths between documents inside it too.
+        intro = QStringLiteral("该文件夹内存在 %1 处文档间互相引用，重命名后这些相对路径将失效，已取消%2。")
+                    .arg(refs.size())
+                    .arg(actionLabel);
+        hint = QStringLiteral(
+            "请先确认并手动调整这些文档中的引用，或在重命名后通过「工具 → 资源引用检查」修复。");
+    } else if (internalRefs > 0) {
+        intro = QStringLiteral(
+                    "该资源被 %1 处 CSD / 图集引用（其中 %2 处来自目标文件夹内部），已取消%3。")
+                    .arg(refs.size())
+                    .arg(internalRefs)
+                    .arg(actionLabel);
+        hint = QStringLiteral("请先修改引用，或使用「工具 → 资源引用检查」定位后再操作。");
+    } else {
+        intro = QStringLiteral("该资源被 %1 处 CSD / 图集引用，已取消%2。")
+                    .arg(refs.size())
+                    .arg(actionLabel);
+        hint = QStringLiteral("请先修改引用，或使用「工具 → 资源引用检查」定位后再操作。");
+    }
+
+    QMessageBox::warning(
+        this, actionLabel,
+        intro + QStringLiteral("\n\n%1\n\n").arg(lines.join(QLatin1Char('\n'))) + hint);
+    return false;
 }
 
 void MainWindow::onChooseExportCsbDir() {

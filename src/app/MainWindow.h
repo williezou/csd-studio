@@ -80,6 +80,9 @@ private:
                          const QString& startDirOverride = QString());
     void onRenameResource(const QString& path);
     void onDeleteResource(const QString& path);
+    // Blocks rename/delete when a .csd/.csi still references the target.
+    bool ensureNoResourceReferences(const QString& actionLabel, const QString& path,
+                                    bool ignoreSourcesInsideTarget = false);
     void onChangeWorkspaceDir();
     void onSaveCurrent();
     bool onSaveAll();
@@ -87,6 +90,9 @@ private:
     // Workspace-wide operations (all `.csd` under the mounted cocosstudio root).
     void onExportAllCsb();
     void onCheckWorkspace();
+    void onAuditResources();
+    // Regenerates every .csi under the mounted cocosstudio root into res/.
+    void onGenerateAllAtlases();
     // CSB export root: empty = follow the workspace res root, otherwise a user-picked
     // directory remembered in QSettings.
     void onChooseExportCsbDir();

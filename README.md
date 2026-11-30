@@ -10,8 +10,9 @@
    - **文件 → 新建**：直接生成 Cocos Studio 3.10 兼容的 `场景 (Scene)` / `图层 (Layer)` / `节点 (Node)` `.csd`，以及 `图集 (SpriteSheet)` `.csi` 工程骨架；新文件自动打开并可立即拖拽控件。
    - **图集编辑器 (`.csi`)**：双击资源树中的 `.csi` 或新建图集即可打开；支持从资源树/Finder 拖入、添加/删除/上移/下移子图，编辑导出格式、MaxRects 排序、纹理间隔、正方形图集尺寸（128..4096，2 的幂次）、允许旋转、允许任意尺寸与裁剪透明边 (Alpha)；右侧实时显示 MaxRects 打包预览，并可一键生成 Cocos/TexturePacker 兼容的 `.plist` + PNG/JPG 到工程 `res` 对应目录。
    - **「对象结构」**：纯净场景节点树（剥离 XML 属性子标签），支持类型徽标、显隐眼睛、防误触锁定、关键字实时过滤，以及 17 种标准控件分类库。
-   - **资源树右键菜单**：新建文件、新建文件夹、导入资源、刷新、重命名、删除、打开所在文件夹；会保护正在编辑器中打开的文件不被误删/误改名。
+   - **资源树右键菜单**：新建文件、新建文件夹、导入资源、刷新、重命名、删除、打开所在文件夹；会保护正在编辑器中打开的文件不被误删/误改名，并在重命名/删除前扫描全工程 `.csd`/`.csi` 引用，发现仍被引用的资源时阻止操作。
    - **「资源」**：实时挂载工作区 `cocosstudio` 工程目录树与缩略图尺寸预览，双击任意 `.csd` 在中央多文档标签栏打开，双击 `.csi` 打开图集编辑器。
+   - **图集子图选择器**：属性检查器的图片字段（Sprite / ImageView、Button 三态、LoadingBar、容器背景）提供「图集」按钮；按 plist 过滤子图、查看缩略图与旋转/偏移还原预览，确定后自动写入 `Type="MarkedSubImage"`、`Path`（图集内帧名）与 `Plist`。
    - **中央「多标签原生场景视口」**：基于原生 `QWidget` + `QPainter` 的按需重绘（静止 0% CPU/GPU，拖拽满帧跟手），内置标尺、网格、原点十字、设计分辨率参考框、8 控制点缩放框、锚点准星与智能吸附线；直接解析 PNG / TexturePacker `.plist` 子图（含旋转裁剪还原）、九宫格、TTF 描边阴影、`.fnt` 位图字与嵌套 `ProjectNode`。
    - **右侧「属性」检查器**：单击节点后按控件 `ctype` 动态展示结构化分组表单（常规、位置与尺寸（含旋转/翻转/倾斜）、边距、颜色与透明度、九宫格、控件专属特性），修改实时同步画布；`RotationSkewX` 与 `RotationSkewY` 可在「倾斜 (Skew)」行独立编辑，两者不一致时行标题显示 ⚠，便于手动对齐。文件引用字段（图片 / 字体 / FNT / 子 CSD）支持从左侧资源树直接拖入，也支持从 Finder 拖入本地文件。
    - **控件拖拽上画布**：「控件」库为 17 类控件程序化绘制矢量小图标（按钮胶囊、进度条、列表行、翻页点等）配合名称展示；拖任意控件到画布，实时显示虚线落点预览，松手即在落点处新建节点——落点所在的容器（Panel / ScrollView / Button / 空节点等）自动成为父节点，坐标与 LayoutComponent 边距按落点换算；落在普通控件上则成为其兄弟节点。拖拽失败可 ⌘Z 撤销。
@@ -24,6 +25,8 @@
    - 编辑器直接静态链接 `csd2csb_lib`，`⌘E` 毫秒级编译输出与引擎 100% 一致的 FlatBuffers `.csb`；同时保留独立命令行工具供 AI Skill (`cocos-ui-rebuild`) 与脚本调用。
    - **导出目录可配置**：`文件 → 设置 CSB 导出目录…` 可把导出根目录指向任意目录（保持 CSD 相对路径结构，QSettings 记忆），`恢复默认导出目录（工程 res）` 一键回到工作区 `res` 目录。
    - **全工程批量导出 / 静态检查**：`文件 → 导出全部 CSB…` 一次编译工程内全部 `.csd` 并汇总失败与告警；`工具 → 全工程静态检查` 只读扫描全部 CSD，不产生任何文件。
+   - **资源引用检查**：`工具 → 资源引用检查`（⌘⇧R）扫描全部 `.csd`/`.csi`，报告缺失文件、缺失子 CSD、缺失图集 plist、缺失子图与缺失图集纹理，结果写入「输出与静态检查」；也可在终端执行 `./build/CSDStudio --audit-resources`（配合 `COCOS_STUDIO_ROOT` / `COCOS_RES_ROOT`，有缺失时退出码为 1；未挂载工程时退出码为 2）。
+   - **批量生成全部图集**：`工具 → 批量生成全部图集` 扫描工程内全部 `.csi`，按各自设置重新打包并覆盖输出到 `res` 对应目录，带进度与取消，最终汇总成功/失败数量。
    - **帮助菜单**：`帮助 → 关于 CSD Studio` 展示版本号、作者、Qt 版本与构建时间，另含「关于 Qt」。
 
 ## 构建与运行（macOS arm64 / x86_64）
@@ -35,8 +38,11 @@
 cmake -S . -B build -G Ninja
 cmake --build build
 
-# 2. 运行核心层单元测试（若发现工作区，会额外做全量 CSD 扫描校验）
+# 2. 运行单元测试（核心层 + 图集打包/导出/图集引用 + 资源审计 + 批量图集）
 ctest --test-dir build --output-on-failure
+
+# 2.1 终端资源引用检查（可选）
+COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> ./build/CSDStudio --audit-resources
 
 # 3. 启动 CSD Studio 原生桌面工作台（可选传入初始打开的 .csd / .csi）
 ./build/CSDStudio
@@ -90,11 +96,11 @@ COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> 
 
 ## 目录结构
 
-- `CMakeLists.txt`：根 CMake 工程（统一构建 `csd2csb_lib`、`csd2csb`、`csdstudio_core`、`CSDStudio` 与 `test_csdstudio_core`）
+- `CMakeLists.txt`：根 CMake 工程（统一构建 `csd2csb_lib`、`csd2csb`、`csdstudio_core`、`CSDStudio` 与全部单元测试）
 - `csd2csb/`：原生 `CSD → CSB` C++ 序列化库与 CLI（阶段 1）
 - `src/core/`：`csdstudio_core` 纯 C++17 核心库（原位 XML 引擎、纯净 `SceneNode` 聚合模型、`UndoStack`、工作区路径解析）
-- `src/renderer/`：图集 `.plist` / 散图 / 字体 / BMFont / 子 CSD 缓存与渲染支撑
-- `src/app/`：Qt 6 五区停靠主窗口、多标签文档会话、`SceneViewport` 交互画布、图集编辑器（`atlas/`）与各停靠面板
+- `src/renderer/`：图集 `.plist` 解析（`PlistAtlas`，供 `AssetCache` 与图集子图选择器共用）/ 散图 / 字体 / BMFont / 子 CSD 缓存与渲染支撑
+- `src/app/`：Qt 6 五区停靠主窗口、多标签文档会话、`SceneViewport` 交互画布、图集编辑器/子图选择器/批量生成（`atlas/`）、资源引用审计（`ResourceAudit`）与各停靠面板
 - `tests/`：C++ 核心层单元测试与真实工程扫描测试
 - `third_party/cocos2d-x/`：内置的 cocos2d-x 头文件子集与 tinyxml2 / flatbuffers（含各自许可证）
 - `docs/`：[调研与架构方案](docs/research-and-plan.md)、[csd2csb 阶段 1 验证报告](docs/csd2csb-verification.md)

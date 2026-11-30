@@ -52,6 +52,8 @@ add_executable(CSDStudio
     src/app/EditorDocument.h
     src/app/EditorDocument.cpp
     src/app/DragDrop.h
+    src/app/ResourceAudit.h
+    src/app/ResourceAudit.cpp
     src/app/Theme.h
     src/app/WidgetTypes.h
     src/app/MainWindow.h
@@ -76,10 +78,16 @@ add_executable(CSDStudio
     src/app/atlas/AtlasImage.cpp
     src/app/atlas/AtlasExporter.h
     src/app/atlas/AtlasExporter.cpp
+    src/app/atlas/AtlasBatch.h
+    src/app/atlas/AtlasBatch.cpp
     src/app/atlas/AtlasPreviewWidget.h
     src/app/atlas/AtlasPreviewWidget.cpp
     src/app/atlas/SpriteSheetEditorDialog.h
     src/app/atlas/SpriteSheetEditorDialog.cpp
+    src/app/atlas/PlistFramePickerDialog.h
+    src/app/atlas/PlistFramePickerDialog.cpp
+    src/renderer/PlistAtlas.h
+    src/renderer/PlistAtlas.cpp
     src/renderer/AssetCache.h
     src/renderer/AssetCache.cpp
 )
@@ -139,6 +147,7 @@ add_executable(test_atlas_exporter
     src/app/atlas/AtlasImage.cpp
     src/app/atlas/AtlasPacker.cpp
     src/app/atlas/SpriteSheetDocument.cpp
+    src/renderer/PlistAtlas.cpp
     src/renderer/AssetCache.cpp
 )
 target_include_directories(test_atlas_exporter PRIVATE
@@ -146,3 +155,37 @@ target_include_directories(test_atlas_exporter PRIVATE
 )
 target_link_libraries(test_atlas_exporter PRIVATE csdstudio_core Qt6::Core Qt6::Gui)
 add_test(NAME test_atlas_exporter COMMAND test_atlas_exporter)
+
+add_executable(test_plist_atlas
+    tests/test_plist_atlas.cpp
+    src/renderer/PlistAtlas.cpp
+)
+target_include_directories(test_plist_atlas PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_plist_atlas PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME test_plist_atlas COMMAND test_plist_atlas)
+
+add_executable(test_resource_audit
+    tests/test_resource_audit.cpp
+    src/app/ResourceAudit.cpp
+)
+target_include_directories(test_resource_audit PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_resource_audit PRIVATE csdstudio_core Qt6::Core)
+add_test(NAME test_resource_audit COMMAND test_resource_audit)
+
+add_executable(test_atlas_batch
+    tests/test_atlas_batch.cpp
+    src/app/atlas/AtlasBatch.cpp
+    src/app/atlas/AtlasExporter.cpp
+    src/app/atlas/AtlasImage.cpp
+    src/app/atlas/AtlasPacker.cpp
+    src/app/atlas/SpriteSheetDocument.cpp
+)
+target_include_directories(test_atlas_batch PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_atlas_batch PRIVATE csdstudio_core Qt6::Core Qt6::Gui)
+add_test(NAME test_atlas_batch COMMAND test_atlas_batch)

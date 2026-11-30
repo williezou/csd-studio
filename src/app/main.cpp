@@ -3,9 +3,12 @@
 #include <QFileInfo>
 #include <QStringList>
 #include <QTimer>
+#include <cstdio>
 #include <filesystem>
 
 #include "app/MainWindow.h"
+#include "app/ResourceAudit.h"
+#include "app/atlas/PlistFramePickerDialog.h"
 #include "app/Theme.h"
 #include "core/workspace/WorkspacePaths.h"
 
@@ -31,6 +34,33 @@ int main(int argc, char* argv[]) {
     }
     csdstudio::core::WorkspacePaths paths(repoRoot);
 
+    // Terminal-only workspace audit: prints every missing resource reference and exits.
+    for (int i = 1; i < argc; ++i) {
+        if (QString::fromLocal8Bit(argv[i]) != QLatin1String("--audit-resources")) continue;
+        if (paths.csdRoot().empty()) {
+            std::fprintf(stderr,
+                         "未找到工程 cocosstudio 目录，请设置 COCOS_STUDIO_ROOT"
+                         "（或 COCOS_RES_ROOT）后重试。\n");
+            return 2;
+        }
+        const auto audit = csdstudio::app::auditWorkspaceResources(paths);
+        for (const auto& issue : audit.issues) {
+            const QString source = QString::fromStdString(
+                paths.toRelativeAssetPath(issue.sourceFile.toStdString()));
+            std::fprintf(stderr, "%s | %s%s | %s\n",
+                         source.toLocal8Bit().constData(),
+                         csdstudio::app::resourceIssueKindLabel(issue.kind).toLocal8Bit().constData(),
+                         issue.nodeName.isEmpty()
+                             ? ""
+                             : QStringLiteral(" [%1]").arg(issue.nodeName).toLocal8Bit().constData(),
+                         issue.message.toLocal8Bit().constData());
+        }
+        std::printf("扫描 %d 个文档，检查 %d 处引用，发现 %d 个资源问题\n",
+                    audit.scannedDocuments, audit.checkedReferences,
+                    static_cast<int>(audit.issues.size()));
+        return audit.issues.isEmpty() ? 0 : 1;
+    }
+
     csdstudio::app::MainWindow win(paths);
     win.show();
 
@@ -41,6 +71,8 @@ int main(int argc, char* argv[]) {
     QString smokeCheckboxText;
     QString smokeLayout;
     QString smokeDropCtype;
+    QString smokeAtlasPlist;
+    QString smokeAtlasFrame;
     double smokeDropX = 0.0;
     double smokeDropY = 0.0;
     bool smokeDropCommit = true;
@@ -67,6 +99,11 @@ int main(int argc, char* argv[]) {
             smokeDropCtype = QString::fromLocal8Bit(argv[++i]);
             smokeDropX = QString::fromLocal8Bit(argv[++i]).toDouble();
             smokeDropY = QString::fromLocal8Bit(argv[++i]).toDouble();
+        } else if (arg == QLatin1String("--smoke-atlas-picker") && i + 1 < argc) {
+            smokeAtlasPlist = QString::fromLocal8Bit(argv[++i]);
+            if (i + 1 < argc && !QString::fromLocal8Bit(argv[i + 1]).startsWith(QLatin1String("--"))) {
+                smokeAtlasFrame = QString::fromLocal8Bit(argv[++i]);
+            }
         } else if (arg == QLatin1String("--smoke-set-skew")) {
             bool okX = false;
             bool okY = false;
@@ -111,7 +148,8 @@ int main(int argc, char* argv[]) {
     // Automated runs must not overwrite the user's remembered window layout.
     if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || smokeHelpMenu ||
         !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() ||
-        !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty()) {
+        !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty() ||
+        !smokeAtlasPlist.isEmpty()) {
         app.setProperty("csdstudioSmoke", true);
     }
 
@@ -129,6 +167,14 @@ int main(int argc, char* argv[]) {
     }
     if (smokeHelpMenu) {
         QTimer::singleShot(300, &win, [&win]() { win.openHelpMenuForSmoke(); });
+    }
+    if (!smokeAtlasPlist.isEmpty()) {
+        QTimer::singleShot(250, &win, [&win, &paths, smokeAtlasPlist, smokeAtlasFrame]() {
+            auto* picker = new csdstudio::app::PlistFramePickerDialog(
+                paths, smokeAtlasPlist, smokeAtlasFrame, &win);
+            picker->setAttribute(Qt::WA_DeleteOnClose);
+            picker->show();
+        });
     }
 
     if (!smokeScreenshotPath.isEmpty()) {

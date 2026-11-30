@@ -27,6 +27,7 @@
 #include <functional>
 
 #include "app/DragDrop.h"
+#include "app/atlas/PlistFramePickerDialog.h"
 
 namespace csdstudio::app {
 
@@ -618,7 +619,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                              const std::string& xmlTag,
                                              const csdstudio::core::ResourceSpec& spec,
                                              const QString& fileFilter,
-                                             QWidget* parent) {
+                                             QWidget* parent,
+                                             bool allowAtlasPicker = false) {
         auto* row = new QWidget(parent);
         auto* h = new QHBoxLayout(row);
         h->setContentsMargins(0, 0, 0, 0);
@@ -674,6 +676,33 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
 
         h->addWidget(edit, 1);
+        if (allowAtlasPicker) {
+            auto* btnAtlas = new QPushButton(QStringLiteral("图集"), row);
+            btnAtlas->setToolTip(QStringLiteral("从图集 plist 中选择子图（MarkedSubImage）"));
+            connect(btnAtlas, &QPushButton::clicked, this,
+                    [this, path, xmlTag, spec, edit]() {
+                        if (!doc_) return;
+                        PlistFramePickerDialog picker(paths_,
+                                                      QString::fromStdString(spec.plist),
+                                                      QString::fromStdString(spec.path),
+                                                      this);
+                        if (picker.exec() != QDialog::Accepted) return;
+                        const QString frame = picker.frameName();
+                        const QString plist = picker.plistRelativePath();
+                        if (frame.isEmpty() || plist.isEmpty()) return;
+                        csdstudio::core::ResourceSpec next = spec;
+                        next.type = (spec.type == "PlistSubImage") ? "PlistSubImage"
+                                                                   : "MarkedSubImage";
+                        next.path = frame.toStdString();
+                        next.plist = plist.toStdString();
+                        if (doc_->session().setNodeResource(path, xmlTag, next)) {
+                            edit->setText(frame);
+                            emit propertyEdited();
+                            scheduleInspectorRebuild();
+                        }
+                    });
+            h->addWidget(btnAtlas);
+        }
         h->addWidget(btnBrowse);
         form->addRow(label, row);
     };
@@ -740,7 +769,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {
         QFormLayout* spForm = nullptr;
         auto* spBox = makeSectionBox(QStringLiteral("图像特性 (Sprite / ImageView)"), spForm, container);
-        addResourcePickerRow(spForm, QStringLiteral("图片文件"), "FileData", node.fileData, imgFilter, spBox);
+        addResourcePickerRow(spForm, QStringLiteral("图片文件"), "FileData", node.fileData, imgFilter, spBox, true);
         if (!node.fileData.plist.empty()) {
             auto* plistLbl = new QLabel(QString::fromStdString(node.fileData.plist), spBox);
             plistLbl->setStyleSheet(QStringLiteral("color: #8b919d; font-size: 11px;"));
@@ -750,9 +779,9 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     } else if (ct == "ButtonObjectData") {
         QFormLayout* btnForm = nullptr;
         auto* btnBox = makeSectionBox(QStringLiteral("按钮特性 (Button)"), btnForm, container);
-        addResourcePickerRow(btnForm, QStringLiteral("正常态图片"), "NormalFileData", node.normalFileData, imgFilter, btnBox);
-        addResourcePickerRow(btnForm, QStringLiteral("按下态图片"), "PressedFileData", node.pressedFileData, imgFilter, btnBox);
-        addResourcePickerRow(btnForm, QStringLiteral("禁用态图片"), "DisabledFileData", node.disabledFileData, imgFilter, btnBox);
+        addResourcePickerRow(btnForm, QStringLiteral("正常态图片"), "NormalFileData", node.normalFileData, imgFilter, btnBox, true);
+        addResourcePickerRow(btnForm, QStringLiteral("按下态图片"), "PressedFileData", node.pressedFileData, imgFilter, btnBox, true);
+        addResourcePickerRow(btnForm, QStringLiteral("禁用态图片"), "DisabledFileData", node.disabledFileData, imgFilter, btnBox, true);
 
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.buttonText), btnBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
@@ -936,7 +965,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     } else if (ct == "LoadingBarObjectData") {
         QFormLayout* lbForm = nullptr;
         auto* lbBox = makeSectionBox(QStringLiteral("进度条特性 (LoadingBar)"), lbForm, container);
-        addResourcePickerRow(lbForm, QStringLiteral("进度图片"), "ImageFileData", node.imageFileData, imgFilter, lbBox);
+        addResourcePickerRow(lbForm, QStringLiteral("进度图片"), "ImageFileData", node.imageFileData, imgFilter, lbBox, true);
         auto* spProg = makeIntSpin(0, 100, node.progressInfo, lbBox);
         connect(spProg, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && doc_->session().setNodeAttr(path, "ProgressInfo", std::to_string(v), "", "lb-prog")) emit propertyEdited();
@@ -976,7 +1005,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             pnForm->addRow(QStringLiteral("背景透明度"), spBgAlpha);
         }
 
-        addResourcePickerRow(pnForm, QStringLiteral("背景图片"), "FileData", node.fileData, imgFilter, pnBox);
+        addResourcePickerRow(pnForm, QStringLiteral("背景图片"), "FileData", node.fileData, imgFilter, pnBox, true);
 
         if (ct == "ScrollViewObjectData" || ct == "ListViewObjectData") {
             // Integer-only SpinBoxes prevent the Cocos Studio 3.10 InnerNodeSize float crash!

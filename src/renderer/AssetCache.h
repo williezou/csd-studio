@@ -2,8 +2,6 @@
 
 #include <QFont>
 #include <QImage>
-#include <QRect>
-#include <QSize>
 #include <QString>
 #include <memory>
 #include <string>
@@ -11,6 +9,7 @@
 
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
+#include "renderer/PlistAtlas.h"
 
 namespace csdstudio::renderer {
 
@@ -57,16 +56,8 @@ public:
     const csdstudio::core::CsdEditorSession* getProjectNodeCsd(const std::string& relativeCsdPath);
 
 private:
-    struct PlistSubFrame {
-        QRect rect;
-        QPoint offset;
-        QSize sourceSize;
-        bool rotated = false;
-    };
-
     struct ParsedPlist {
-        QImage atlasImage;
-        std::unordered_map<std::string, PlistSubFrame> frames;
+        PlistAtlas atlas;
     };
 
     const ParsedPlist* loadPlist(const std::string& plistRelPath);

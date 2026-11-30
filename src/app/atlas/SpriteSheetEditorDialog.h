@@ -35,6 +35,9 @@ public:
     bool isValid() const { return valid_; }
     QString filePath() const { return document_.filePath(); }
 
+    // Saves unsaved edits before workspace-wide operations. Returns false on failure.
+    bool saveIfDirty();
+
 signals:
     void statusMessage(const QString& text);
     void atlasGenerated(const QString& plistPath);

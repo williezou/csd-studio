@@ -1,0 +1,52 @@
+#pragma once
+
+#include <QString>
+#include <QVector>
+
+namespace csdstudio::core {
+class WorkspacePaths;
+}
+
+namespace csdstudio::app {
+
+enum class ResourceIssueKind {
+    MissingFile,
+    MissingSubCsd,
+    MissingPlist,
+    MissingFrame,
+    MissingTexture,
+};
+
+struct ResourceIssue {
+    ResourceIssueKind kind = ResourceIssueKind::MissingFile;
+    QString sourceFile;   // Absolute .csd/.csi containing the reference
+    QString nodeName;     // Owning AbstractNodeData name when available
+    QString referencePath;
+    QString plistPath;
+    QString message;
+};
+
+struct ResourceAuditResult {
+    QVector<ResourceIssue> issues;
+    int scannedDocuments = 0;
+    int checkedReferences = 0;
+};
+
+// Scans every .csd/.csi under the workspace for missing files, plists, frames and
+// atlas textures. Read-only: never modifies the workspace.
+ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths);
+
+struct ResourceReference {
+    QString sourceFile;
+    QString nodeName;
+    QString referencePath;
+};
+
+// Returns references in .csd/.csi files that resolve to `absoluteTarget`.
+// When `absoluteTarget` is a directory, references to files inside it are matched.
+QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,
+                                            const QString& absoluteTarget);
+
+QString resourceIssueKindLabel(ResourceIssueKind kind);
+
+} // namespace csdstudio::app

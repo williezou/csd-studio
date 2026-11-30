@@ -1,0 +1,162 @@
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
+#include <QTextStream>
+#include <cstdio>
+
+#include "app/ResourceAudit.h"
+#include "core/workspace/WorkspacePaths.h"
+
+using namespace csdstudio::app;
+
+#define CHECK(cond)                                                                    \
+    do {                                                                               \
+        if (!(cond)) {                                                                 \
+            std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__,   \
+                         #cond);                                                       \
+            return 1;                                                                  \
+        }                                                                              \
+    } while (0)
+
+namespace {
+
+bool writeFile(const QString& path, const QByteArray& content) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    return file.write(content) == content.size();
+}
+
+QByteArray plistWithFrames(const QString& textureName, const QString& frameKey) {
+    QByteArray out;
+    out += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+           "<plist version=\"1.0\"><dict>\n"
+           "<key>frames</key><dict>\n";
+    out += "  <key>" + frameKey.toUtf8() + "</key><dict>\n"
+           "    <key>frame</key><string>{{0,0},{4,4}}</string>\n"
+           "    <key>offset</key><string>{0,0}</string>\n"
+           "    <key>rotated</key><false/>\n"
+           "    <key>sourceSize</key><string>{4,4}</string>\n"
+           "  </dict>\n";
+    out += "</dict>\n<key>metadata</key><dict>\n"
+           "  <key>format</key><integer>2</integer>\n"
+           "  <key>textureFileName</key><string>" + textureName.toUtf8() + "</string>\n"
+           "</dict>\n</dict></plist>\n";
+    return out;
+}
+
+int countKind(const ResourceAuditResult& result, ResourceIssueKind kind) {
+    int n = 0;
+    for (const ResourceIssue& issue : result.issues) {
+        if (issue.kind == kind) ++n;
+    }
+    return n;
+}
+
+} // namespace
+
+int main() {
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const QString root = dir.path();
+    const QString csdRoot = root + QStringLiteral("/cocosstudio");
+    const QString resRoot = root + QStringLiteral("/res");
+
+    CHECK(writeFile(csdRoot + QStringLiteral("/img/a.png"), QByteArray(8, '\0')));
+    CHECK(writeFile(resRoot + QStringLiteral("/atlas/foo.png"), QByteArray(8, '\0')));
+    CHECK(writeFile(resRoot + QStringLiteral("/atlas/foo.plist"),
+                    plistWithFrames(QStringLiteral("foo.png"), QStringLiteral("foo/a.png"))));
+    CHECK(writeFile(resRoot + QStringLiteral("/atlas/notex.plist"),
+                    plistWithFrames(QStringLiteral("notex.png"), QStringLiteral("foo/x.png"))));
+    CHECK(writeFile(resRoot + QStringLiteral("/atlas/stale.plist"),
+                    plistWithFrames(QStringLiteral("stale.png"), QStringLiteral("foo/s.png"))));
+
+    const QString goodCsd = csdRoot + QStringLiteral("/good.csd");
+    CHECK(writeFile(goodCsd, QByteArray(
+        "<Root>\n"
+        "  <AbstractNodeData Name=\"sp\" ctype=\"SpriteObjectData\">\n"
+        "    <FileData Type=\"Normal\" Path=\"img/a.png\" Plist=\"\" />\n"
+        "    <FileData Type=\"MarkedSubImage\" Path=\"foo/a.png\" Plist=\"atlas/foo.plist\" />\n"
+        "    <FileData Type=\"MarkedSubImage\" Path=\"img/a.png\" Plist=\"atlas/missing.plist\" />\n"
+        "    <FileData Type=\"Normal\" Path=\"img/a.png\" Plist=\"atlas/stale.plist\" />\n"
+        "  </AbstractNodeData>\n"
+        "</Root>\n")));
+
+    const QString badCsd = csdRoot + QStringLiteral("/bad.csd");
+    CHECK(writeFile(badCsd, QByteArray(
+        "<Root>\n"
+        "  <AbstractNodeData Name=\"missingFile\" ctype=\"SpriteObjectData\">\n"
+        "    <FileData Type=\"Normal\" Path=\"img/missing.png\" Plist=\"\" />\n"
+        "  </AbstractNodeData>\n"
+        "  <AbstractNodeData Name=\"missingPlist\" ctype=\"SpriteObjectData\">\n"
+        "    <FileData Type=\"MarkedSubImage\" Path=\"foo/a.png\" Plist=\"atlas/missing.plist\" />\n"
+        "  </AbstractNodeData>\n"
+        "  <AbstractNodeData Name=\"missingFrame\" ctype=\"SpriteObjectData\">\n"
+        "    <FileData Type=\"MarkedSubImage\" Path=\"foo/nope.png\" Plist=\"atlas/foo.plist\" />\n"
+        "  </AbstractNodeData>\n"
+        "  <AbstractNodeData Name=\"missingTexture\" ctype=\"SpriteObjectData\">\n"
+        "    <FileData Type=\"MarkedSubImage\" Path=\"foo/x.png\" Plist=\"atlas/notex.plist\" />\n"
+        "  </AbstractNodeData>\n"
+        "  <AbstractNodeData Name=\"sub\" ctype=\"ProjectNodeObjectData\">\n"
+        "    <FileData Type=\"Normal\" Path=\"sub/missing.csd\" Plist=\"\" />\n"
+        "  </AbstractNodeData>\n"
+        "</Root>\n")));
+
+    const QString csi = csdRoot + QStringLiteral("/atlas.csi");
+    CHECK(writeFile(csi, QByteArray(
+        "<PlistInfoProjectFile>\n"
+        "  <Content>\n"
+        "    <ImageFiles>\n"
+        "      <FilePathData Path=\"img/a.png\" />\n"
+        "      <FilePathData Path=\"img/nope.png\" />\n"
+        "    </ImageFiles>\n"
+        "  </Content>\n"
+        "</PlistInfoProjectFile>\n")));
+
+    // Resource tags without a Plist attribute must still be audited.
+    const QString noPlistCsd = csdRoot + QStringLiteral("/noplist.csd");
+    CHECK(writeFile(noPlistCsd, QByteArray(
+        "<Root>\n"
+        "  <AbstractNodeData Name=\"noPlist\" ctype=\"SpriteObjectData\">\n"
+        "    <FileData Type=\"Normal\" Path=\"img/missing2.png\" />\n"
+        "  </AbstractNodeData>\n"
+        "</Root>\n")));
+
+    const csdstudio::core::WorkspacePaths paths(root.toStdString());
+    CHECK(!paths.csdRoot().empty());
+
+    const ResourceAuditResult audit = auditWorkspaceResources(paths);
+    CHECK(audit.scannedDocuments == 4);
+    CHECK(audit.checkedReferences == 12);
+    CHECK(countKind(audit, ResourceIssueKind::MissingFile) == 3);   // CSD + CSI + no-Plist
+    CHECK(countKind(audit, ResourceIssueKind::MissingSubCsd) == 1);
+    CHECK(countKind(audit, ResourceIssueKind::MissingPlist) == 1);
+    CHECK(countKind(audit, ResourceIssueKind::MissingFrame) == 1);
+    CHECK(countKind(audit, ResourceIssueKind::MissingTexture) == 1);
+    CHECK(audit.issues.size() == 7);
+
+    // The workspace has no clean file with a reference to bad.csd.
+    CHECK(findReferencesTo(paths, badCsd).isEmpty());
+
+    // A stale Plist on a directly resolvable image is not a real dependency, so it
+    // must neither be reported by the audit nor block renaming/deleting the plist.
+    CHECK(findReferencesTo(paths, resRoot + QStringLiteral("/atlas/stale.plist")).isEmpty());
+
+    // Direct image: referenced by the good CSD and by the .csi.
+    const QVector<ResourceReference> imageRefs =
+        findReferencesTo(paths, csdRoot + QStringLiteral("/img/a.png"));
+    CHECK(imageRefs.size() == 2);
+
+    // Directory target matches files inside it.
+    const QVector<ResourceReference> dirRefs =
+        findReferencesTo(paths, csdRoot + QStringLiteral("/img"));
+    CHECK(dirRefs.size() == 2);
+
+    // Atlas plist: referenced by good.csd and bad.csd.
+    const QVector<ResourceReference> plistRefs =
+        findReferencesTo(paths, resRoot + QStringLiteral("/atlas/foo.plist"));
+    CHECK(plistRefs.size() == 2);
+
+    std::printf("test_resource_audit passed\n");
+    return 0;
+}
