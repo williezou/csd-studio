@@ -54,18 +54,109 @@ QSpinBox* makeIntSpin(int minVal, int maxVal, int val, QWidget* parent) {
     return sb;
 }
 
-QPushButton* makeColorButton(csdstudio::core::ColorRGBA c, QWidget* parent) {
-    auto* btn = new QPushButton(parent);
-    const QColor qc(c.r, c.g, c.b);
-    btn->setText(qc.name(QColor::HexRgb).toUpper());
-    btn->setFixedHeight(22);
-    const int luma = (c.r * 299 + c.g * 587 + c.b * 114) / 1000;
-    const QString fg = luma > 140 ? QStringLiteral("#111") : QStringLiteral("#fff");
-    btn->setStyleSheet(QStringLiteral(
-        "QPushButton { background-color: %1; color: %2; border: 1px solid #555; border-radius: 3px; font-family: Menlo; font-size: 11px; padding: 1px 6px; }")
-        .arg(qc.name(QColor::HexRgb), fg));
-    return btn;
-}
+// Editable colour row: a hex text field (type `#RRGGBB` and commit) plus a swatch
+// button that opens the system colour picker. Both paths fire `colorCommitted`.
+class ColorEditWidget : public QWidget {
+public:
+    explicit ColorEditWidget(const csdstudio::core::ColorRGBA& c, QWidget* parent = nullptr)
+        : QWidget(parent) {
+        auto* lay = new QHBoxLayout(this);
+        lay->setContentsMargins(0, 0, 0, 0);
+        lay->setSpacing(5);
+
+        hexEdit_ = new QLineEdit(this);
+        hexEdit_->setFixedWidth(84);
+        hexEdit_->setAlignment(Qt::AlignCenter);
+        hexEdit_->setToolTip(QStringLiteral("直接输入十六进制色值，如 #FF0000 或 FF8000，回车生效"));
+        hexEdit_->setStyleSheet(QStringLiteral(
+            "QLineEdit { background-color: #2a2c31; border: 1px solid #4a4d57; border-radius: 3px; "
+            "color: #e6e8ec; font-family: Menlo; font-size: 11px; padding: 1px 4px; }"));
+        connect(hexEdit_, &QLineEdit::editingFinished, this, [this]() { commitHexText(); });
+
+        swatch_ = new QPushButton(this);
+        swatch_->setFixedSize(24, 20);
+        swatch_->setCursor(Qt::PointingHandCursor);
+        swatch_->setToolTip(QStringLiteral("点击打开取色器"));
+        connect(swatch_, &QPushButton::clicked, this, [this]() {
+            if (!hexEdit_ || !swatch_) return;
+            const QColor picked = QColorDialog::getColor(
+                QColor(current_.r, current_.g, current_.b), this, QStringLiteral("选择颜色"));
+            if (!picked.isValid()) return;
+            setColor({static_cast<uint8_t>(picked.red()),
+                      static_cast<uint8_t>(picked.green()),
+                      static_cast<uint8_t>(picked.blue()),
+                      current_.a});
+        });
+
+        lay->addWidget(hexEdit_, 1);
+        lay->addWidget(swatch_);
+        setColor(c);
+    }
+
+    // Fired once when the user commits a colour, either by typing hex or picking.
+    std::function<void(const csdstudio::core::ColorRGBA&)> colorCommitted;
+
+    // Switches the shown colour without firing colorCommitted (used by rebuilds).
+    void showColorOnly(const csdstudio::core::ColorRGBA& c) {
+        current_ = c;
+        hexEdit_->setText(colorHexText(c));
+        swatch_->setStyleSheet(swatchStyle(c));
+    }
+
+private:
+    void setColor(const csdstudio::core::ColorRGBA& c) {
+        current_ = c;
+        hexEdit_->setText(colorHexText(c));
+        swatch_->setStyleSheet(swatchStyle(c));
+        if (colorCommitted) colorCommitted(c);
+    }
+
+    void commitHexText() {
+        if (!hexEdit_) return;
+        QString digits = hexEdit_->text().trimmed();
+        if (digits.startsWith(QLatin1Char('#'))) digits = digits.mid(1);
+        if (digits.size() != 6) {
+            hexEdit_->setText(colorHexText(current_)); // invalid input -> revert
+            return;
+        }
+        bool ok = false;
+        const bool hasSixDigits = std::all_of(digits.cbegin(), digits.cend(), [](QChar ch) {
+            return ch.isDigit() || (ch >= QLatin1Char('a') && ch <= QLatin1Char('f')) ||
+                   (ch >= QLatin1Char('A') && ch <= QLatin1Char('F'));
+        });
+        const uint value = hasSixDigits ? digits.toUInt(&ok, 16) : 0;
+        if (!ok) {
+            hexEdit_->setText(colorHexText(current_));
+            return;
+        }
+        setColor({static_cast<uint8_t>((value >> 16) & 0xFF),
+                  static_cast<uint8_t>((value >> 8) & 0xFF),
+                  static_cast<uint8_t>(value & 0xFF),
+                  current_.a});
+    }
+
+    static QString colorHexText(const csdstudio::core::ColorRGBA& c) {
+        return QStringLiteral("#%1%2%3")
+            .arg(c.r, 2, 16, QLatin1Char('0'))
+            .arg(c.g, 2, 16, QLatin1Char('0'))
+            .arg(c.b, 2, 16, QLatin1Char('0'))
+            .toUpper();
+    }
+
+    static QString swatchStyle(const csdstudio::core::ColorRGBA& c) {
+        const QColor qc(c.r, c.g, c.b);
+        const int luma = (c.r * 299 + c.g * 587 + c.b * 114) / 1000;
+        const QString fg = luma > 140 ? QStringLiteral("#111") : QStringLiteral("#fff");
+        return QStringLiteral(
+                   "QPushButton { background-color: %1; color: %2; border: 1px solid #555; "
+                   "border-radius: 3px; }")
+            .arg(qc.name(QColor::HexRgb), fg);
+    }
+
+    QLineEdit* hexEdit_ = nullptr;
+    QPushButton* swatch_ = nullptr;
+    csdstudio::core::ColorRGBA current_{255, 255, 255, 255};
+};
 
 QGroupBox* makeSectionBox(const QString& title, QFormLayout*& outForm, QWidget* parent) {
     auto* box = new QGroupBox(title, parent);
@@ -529,59 +620,187 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     QFormLayout* xfForm = nullptr;
     auto* xfBox = makeSectionBox(QStringLiteral("位置与尺寸 (Transform)"), xfForm, container);
 
+    // Built-in helper for rebuilding the Transform form after a unit toggle.
+    auto rebuildTransformForm = [this]() { scheduleInspectorRebuild(); };
+    // Unit selector (px / %) for a Transform row; keeps the panel mode in sync.
+    auto makeUnitCombo = [](int mode, QWidget* parent) {
+        auto* combo = new QComboBox(parent);
+        combo->addItem(QStringLiteral("px"));
+        combo->addItem(QStringLiteral("%"));
+        combo->setCurrentIndex(mode == 0 ? 0 : 1);
+        combo->setFixedWidth(46);
+        combo->setToolTip(QStringLiteral("像素 / 相对父容器的百分比"));
+        return combo;
+    };
+
     // Position X / Y
     if (!node.isSceneRoot) {
+        const bool posPercent = posUnitMode_ == 1;
+        double posXValue = node.position.x;
+        double posYValue = node.position.y;
+        if (posPercent) {
+            // Show the true relative position computed from the current pixel value, so the
+            // reported % is always correct even when <PrePosition> hasn't been synced yet.
+            if (const auto* parent = doc_->session().parentOf(path)) {
+                if (parent->size.x > 0.0f) posXValue = node.position.x / parent->size.x * 100.0;
+                if (parent->size.y > 0.0f) posYValue = node.position.y / parent->size.y * 100.0;
+            }
+        }
+
         auto* posRow = new QWidget(xfBox);
         auto* posLayout = new QHBoxLayout(posRow);
         posLayout->setContentsMargins(0, 0, 0, 0);
         posLayout->setSpacing(4);
-        auto* spPosX = makeFloatSpin(-99999.0, 99999.0, 1.0, 2, node.position.x, posRow);
+        auto* spPosX = makeFloatSpin(posPercent ? 0.0 : -99999.0,
+                                     posPercent ? 99999.0 : 99999.0,
+                                     1.0, 2, posXValue, posRow);
         spPosX->setObjectName(QStringLiteral("spin_pos_x"));
-        auto* spPosY = makeFloatSpin(-99999.0, 99999.0, 1.0, 2, node.position.y, posRow);
+        auto* spPosY = makeFloatSpin(posPercent ? 0.0 : -99999.0,
+                                     posPercent ? 99999.0 : 99999.0,
+                                     1.0, 2, posYValue, posRow);
         spPosY->setObjectName(QStringLiteral("spin_pos_y"));
+        if (posPercent) {
+            spPosX->setDecimals(2);
+            spPosY->setDecimals(2);
+            spPosX->setSuffix(QStringLiteral(" %"));
+            spPosY->setSuffix(QStringLiteral(" %"));
+        }
 
-        auto applyPos = [this, path, spPosX, spPosY]() {
-            if (doc_ && doc_->session().setNodePosition(path,
-                                                        static_cast<float>(spPosX->value()),
-                                                        static_cast<float>(spPosY->value()),
-                                                        "insp-pos")) {
-                emit propertyEdited();
+        auto applyPos = [this, path, spPosX, spPosY, posPercent]() {
+            if (!doc_) return;
+            double x = spPosX->value();
+            double y = spPosY->value();
+            if (posPercent) {
+                if (const auto* parent = doc_->session().parentOf(path)) {
+                    x = x / 100.0 * parent->size.x;
+                    y = y / 100.0 * parent->size.y;
+                } else {
+                    return;
+                }
+                bool ok = doc_->session().setNodePosition(path,
+                                                          static_cast<float>(x),
+                                                          static_cast<float>(y),
+                                                          "insp-pos-percent");
+                if (ok) {
+                    // Flip the LayoutComponent percent flags on the same undo step.
+                    doc_->session().setNodeAttr(path, "PositionPercentXEnabled", "true",
+                                                "", "insp-pos-percent");
+                    doc_->session().setNodeAttr(path, "PositionPercentYEnabled", "true",
+                                                "", "insp-pos-percent");
+                    doc_->session().setNodeAttr(path, "PositionPercentXEnable", "true",
+                                                "", "insp-pos-percent");
+                    doc_->session().setNodeAttr(path, "PositionPercentYEnable", "true",
+                                                "", "insp-pos-percent");
+                    emit propertyEdited();
+                }
+            } else {
+                if (doc_->session().setNodePosition(path,
+                                                    static_cast<float>(x),
+                                                    static_cast<float>(y),
+                                                    "insp-pos")) {
+                    emit propertyEdited();
+                }
             }
         };
         connect(spPosX, &QDoubleSpinBox::valueChanged, this, [applyPos](double) { applyPos(); });
         connect(spPosY, &QDoubleSpinBox::valueChanged, this, [applyPos](double) { applyPos(); });
+
+        auto* unitPos = makeUnitCombo(posUnitMode_, posRow);
+        connect(unitPos, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, rebuildTransformForm](int idx) {
+                    posUnitMode_ = idx == 0 ? 0 : 1;
+                    rebuildTransformForm();
+                });
+
         posLayout->addWidget(new QLabel(QStringLiteral("X"), posRow));
         posLayout->addWidget(spPosX, 1);
         posLayout->addWidget(new QLabel(QStringLiteral("Y"), posRow));
         posLayout->addWidget(spPosY, 1);
+        posLayout->addWidget(unitPos);
         xfForm->addRow(QStringLiteral("坐标 (Position)"), posRow);
     }
 
     // Size W / H
     {
+        const bool sizePercent = sizeUnitMode_ == 1;
+        double sizeWValue = node.size.x;
+        double sizeHValue = node.size.y;
+        if (sizePercent) {
+            if (const auto* parent = doc_->session().parentOf(path)) {
+                if (parent->size.x > 0.0f) sizeWValue = node.size.x / parent->size.x * 100.0;
+                if (parent->size.y > 0.0f) sizeHValue = node.size.y / parent->size.y * 100.0;
+            }
+        }
+
         auto* szRow = new QWidget(xfBox);
         auto* szLayout = new QHBoxLayout(szRow);
         szLayout->setContentsMargins(0, 0, 0, 0);
         szLayout->setSpacing(4);
-        auto* spW = makeFloatSpin(0.0, 99999.0, 1.0, 2, node.size.x, szRow);
+        auto* spW = makeFloatSpin(sizePercent ? 0.0 : 0.0,
+                                  sizePercent ? 99999.0 : 99999.0,
+                                  1.0, 2, sizeWValue, szRow);
         spW->setObjectName(QStringLiteral("spin_size_w"));
-        auto* spH = makeFloatSpin(0.0, 99999.0, 1.0, 2, node.size.y, szRow);
+        auto* spH = makeFloatSpin(sizePercent ? 0.0 : 0.0,
+                                  sizePercent ? 99999.0 : 99999.0,
+                                  1.0, 2, sizeHValue, szRow);
         spH->setObjectName(QStringLiteral("spin_size_h"));
+        if (sizePercent) {
+            spW->setDecimals(2);
+            spH->setDecimals(2);
+            spW->setSuffix(QStringLiteral(" %"));
+            spH->setSuffix(QStringLiteral(" %"));
+        }
 
-        auto applySz = [this, path, spW, spH]() {
-            if (doc_ && doc_->session().setNodeSize(path,
-                                                    static_cast<float>(spW->value()),
-                                                    static_cast<float>(spH->value()),
-                                                    "insp-size")) {
-                emit propertyEdited();
+        auto applySz = [this, path, spW, spH, sizePercent]() {
+            if (!doc_) return;
+            double w = spW->value();
+            double h = spH->value();
+            if (sizePercent) {
+                if (const auto* parent = doc_->session().parentOf(path)) {
+                    w = w / 100.0 * parent->size.x;
+                    h = h / 100.0 * parent->size.y;
+                } else {
+                    return;
+                }
+                bool ok = doc_->session().setNodeSize(path,
+                                                      static_cast<float>(w),
+                                                      static_cast<float>(h),
+                                                      "insp-size-percent");
+                if (ok) {
+                    doc_->session().setNodeAttr(path, "PercentWidthEnabled", "true",
+                                                "", "insp-size-percent");
+                    doc_->session().setNodeAttr(path, "PercentHeightEnabled", "true",
+                                                "", "insp-size-percent");
+                    doc_->session().setNodeAttr(path, "PercentWidthEnable", "true",
+                                                "", "insp-size-percent");
+                    doc_->session().setNodeAttr(path, "PercentHeightEnable", "true",
+                                                "", "insp-size-percent");
+                    emit propertyEdited();
+                }
+            } else {
+                if (doc_->session().setNodeSize(path,
+                                                static_cast<float>(w),
+                                                static_cast<float>(h),
+                                                "insp-size")) {
+                    emit propertyEdited();
+                }
             }
         };
         connect(spW, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
         connect(spH, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
+
+        auto* unitSz = makeUnitCombo(sizeUnitMode_, szRow);
+        connect(unitSz, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, rebuildTransformForm](int idx) {
+                    sizeUnitMode_ = idx == 0 ? 0 : 1;
+                    rebuildTransformForm();
+                });
+
         szLayout->addWidget(new QLabel(QStringLiteral("W"), szRow));
         szLayout->addWidget(spW, 1);
         szLayout->addWidget(new QLabel(QStringLiteral("H"), szRow));
         szLayout->addWidget(spH, 1);
+        szLayout->addWidget(unitSz);
         xfForm->addRow(QStringLiteral("尺寸 (Size)"), szRow);
     }
 
@@ -798,22 +1017,13 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         colLayout->setContentsMargins(0, 0, 0, 0);
         colLayout->setSpacing(6);
 
-        auto* btnColor = makeColorButton(node.color, colRow);
-        connect(btnColor, &QPushButton::clicked, this, [this, path, btnColor]() {
-            if (!doc_ || !doc_->selectedNode()) return;
-            const auto cur = doc_->selectedNode()->color;
-            const QColor picked = QColorDialog::getColor(QColor(cur.r, cur.g, cur.b), this, QStringLiteral("选择节点混合颜色 CColor"));
-            if (!picked.isValid()) return;
-            csdstudio::core::ColorRGBA next{static_cast<uint8_t>(picked.red()),
-                                        static_cast<uint8_t>(picked.green()),
-                                        static_cast<uint8_t>(picked.blue()),
-                                        255};
-            if (doc_->session().setNodeColor(path, "CColor", next, true)) {
+        auto* colorEdit = new ColorEditWidget(node.color, colRow);
+        colorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+            if (doc_ && doc_->session().setNodeColor(path, "CColor", next, true)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
-            (void)btnColor;
-        });
+        };
 
         auto* spAlpha = makeIntSpin(0, 255, node.alpha, colRow);
         connect(spAlpha, &QSpinBox::valueChanged, this, [this, path](int a) {
@@ -822,7 +1032,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         });
 
-        colLayout->addWidget(btnColor, 1);
+        colLayout->addWidget(colorEdit, 1);
         colLayout->addWidget(new QLabel(QStringLiteral("Alpha:"), colRow));
         colLayout->addWidget(spAlpha);
         colForm->addRow(QStringLiteral("颜色 / 透明度"), colRow);
@@ -1012,22 +1222,15 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && doc_->session().setNodeAttr(path, "FontSize", std::to_string(v), "", "btn-fs")) emit propertyEdited();
         });
-        auto* btnTxtCol = makeColorButton(node.textColor, fsRow);
-        connect(btnTxtCol, &QPushButton::clicked, this, [this, path]() {
-            if (!doc_ || !doc_->selectedNode()) return;
-            const auto cur = doc_->selectedNode()->textColor;
-            const QColor picked = QColorDialog::getColor(QColor(cur.r, cur.g, cur.b), this, QStringLiteral("选择按钮文字颜色"));
-            if (!picked.isValid()) return;
-            if (doc_->session().setNodeColor(path, "TextColor",
-                                             {static_cast<uint8_t>(picked.red()),
-                                              static_cast<uint8_t>(picked.green()),
-                                              static_cast<uint8_t>(picked.blue()), 255})) {
+        auto* txtColorEdit = new ColorEditWidget(node.textColor, fsRow);
+        txtColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+            if (doc_ && doc_->session().setNodeColor(path, "TextColor", next, false)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
-        });
+        };
         fsh->addWidget(spFs, 1);
-        fsh->addWidget(btnTxtCol, 1);
+        fsh->addWidget(txtColorEdit, 1);
         btnForm->addRow(QStringLiteral("字号 / 字色"), fsRow);
         addResourcePickerRow(btnForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, btnBox);
         mainLayout->addWidget(btnBox);
@@ -1102,23 +1305,16 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         connect(spOutSz, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && doc_->session().setNodeAttr(path, "OutlineSize", std::to_string(v), "", "out-sz")) emit propertyEdited();
         });
-        auto* btnOutCol = makeColorButton(node.outlineColor, outRow);
-        connect(btnOutCol, &QPushButton::clicked, this, [this, path]() {
-            if (!doc_ || !doc_->selectedNode()) return;
-            const auto cur = doc_->selectedNode()->outlineColor;
-            const QColor picked = QColorDialog::getColor(QColor(cur.r, cur.g, cur.b), this, QStringLiteral("选择描边颜色"));
-            if (!picked.isValid()) return;
-            if (doc_->session().setNodeColor(path, "OutlineColor",
-                                             {static_cast<uint8_t>(picked.red()),
-                                              static_cast<uint8_t>(picked.green()),
-                                              static_cast<uint8_t>(picked.blue()), 255})) {
+        auto* outColorEdit = new ColorEditWidget(node.outlineColor, outRow);
+        outColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+            if (doc_ && doc_->session().setNodeColor(path, "OutlineColor", next, false)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
-        });
+        };
         oh->addWidget(chkOut);
         oh->addWidget(spOutSz);
-        oh->addWidget(btnOutCol, 1);
+        oh->addWidget(outColorEdit, 1);
         txForm->addRow(QStringLiteral("描边样式"), outRow);
 
         auto* shRow = new QWidget(txBox);
@@ -1129,22 +1325,15 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         connect(chkSh, &QCheckBox::toggled, this, [this, path](bool c) {
             if (doc_ && doc_->session().setNodeAttr(path, "ShadowEnabled", csdstudio::core::CsdEditorSession::formatBool(c))) emit propertyEdited();
         });
-        auto* btnShCol = makeColorButton(node.shadowColor, shRow);
-        connect(btnShCol, &QPushButton::clicked, this, [this, path]() {
-            if (!doc_ || !doc_->selectedNode()) return;
-            const auto cur = doc_->selectedNode()->shadowColor;
-            const QColor picked = QColorDialog::getColor(QColor(cur.r, cur.g, cur.b), this, QStringLiteral("选择阴影颜色"));
-            if (!picked.isValid()) return;
-            if (doc_->session().setNodeColor(path, "ShadowColor",
-                                             {static_cast<uint8_t>(picked.red()),
-                                              static_cast<uint8_t>(picked.green()),
-                                              static_cast<uint8_t>(picked.blue()), 255})) {
+        auto* shadowColorEdit = new ColorEditWidget(node.shadowColor, shRow);
+        shadowColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+            if (doc_ && doc_->session().setNodeColor(path, "ShadowColor", next, false)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
-        });
+        };
         shh->addWidget(chkSh);
-        shh->addWidget(btnShCol, 1);
+        shh->addWidget(shadowColorEdit, 1);
         txForm->addRow(QStringLiteral("阴影样式"), shRow);
 
         mainLayout->addWidget(txBox);

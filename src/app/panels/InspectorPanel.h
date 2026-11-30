@@ -41,6 +41,9 @@ private:
     bool hasBuiltPath_ = false;
     std::vector<int> builtScenePath_;
     std::string builtCtype_;
+    // Unit mode for the Transform section's Position/Size rows: 0 = px, 1 = %.
+    int posUnitMode_ = 0;
+    int sizeUnitMode_ = 0;
 };
 
 } // namespace csdstudio::app

@@ -89,15 +89,19 @@ protected:
                             drawSize.width(), drawSize.height());
 
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        // Checkerboard backdrop so alpha is visible.
-        const int cols = static_cast<int>(std::ceil(target.width() / 8.0)) + 1;
-        const int rows = static_cast<int>(std::ceil(target.height() / 8.0)) + 1;
+        // Checkerboard backdrop so alpha is visible — clipped to the image rect so the
+        // last row/column never spills past the right/bottom edge onto the background.
+        painter.save();
+        painter.setClipRect(target);
+        const int cols = static_cast<int>(std::ceil(target.width() / 8.0));
+        const int rows = static_cast<int>(std::ceil(target.height() / 8.0));
         for (int y = 0; y < rows; ++y) {
             for (int x = 0; x < cols; ++x) {
                 painter.fillRect(QRectF(target.x() + x * 8.0, target.y() + y * 8.0, 8.0, 8.0),
                                  ((x + y) % 2 == 0) ? QColor(70, 72, 78) : QColor(50, 52, 57));
             }
         }
+        painter.restore();
         painter.drawImage(target, image_);
         painter.setPen(QPen(QColor(QStringLiteral("#4a4d57")), 1.0));
         painter.setBrush(Qt::NoBrush);
