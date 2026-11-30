@@ -4,17 +4,26 @@ const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const os = require('node:os');
 
-const WORKSPACE_PARENT = path.resolve(__dirname, '../../..');
-const ENGINE_ROOT = process.env.ENGINE_ROOT
-    ? path.resolve(process.env.ENGINE_ROOT)
-    : path.join(WORKSPACE_PARENT, 'engine');
-const STUDIO_WORKSPACE_ROOT = process.env.STUDIO_WORKSPACE_ROOT
-    ? path.resolve(process.env.STUDIO_WORKSPACE_ROOT)
-    : path.join(WORKSPACE_PARENT, 'studioWorkspace/cocosstudio');
-// 参考产物根目录：默认 ../studioWorkspace/res（与母体同一仓库/分支，避免分支 patch 误报）；传参可换成 ../engine/res
+// CSD -> CSB regression harness. Point it at your own Cocos Studio workspace:
+//   COCOS_ENGINE_ROOT  checkout containing src/bridge/BinaryLoader.js (CSB -> JSON decoder)
+//   COCOS_STUDIO_ROOT  the `cocosstudio` directory holding the .csd files
+//   COCOS_RES_ROOT     directory holding reference .csb files (or pass it as argv[2])
+const ENGINE_ROOT = process.env.COCOS_ENGINE_ROOT
+    ? path.resolve(process.env.COCOS_ENGINE_ROOT)
+    : null;
+const STUDIO_ROOT = process.env.COCOS_STUDIO_ROOT
+    ? path.resolve(process.env.COCOS_STUDIO_ROOT)
+    : null;
 const REF_ROOT = process.argv[2]
     ? path.resolve(process.argv[2])
-    : path.join(WORKSPACE_PARENT, 'studioWorkspace/res');
+    : process.env.COCOS_RES_ROOT
+      ? path.resolve(process.env.COCOS_RES_ROOT)
+      : null;
+if (!ENGINE_ROOT || !STUDIO_ROOT || !REF_ROOT) {
+    console.error('Usage: COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> '
+        + 'COCOS_RES_ROOT=<res> node csd2csb/tests/batch_verify.cjs [refRoot]');
+    process.exit(2);
+}
 const CSD2CSB_BIN = path.resolve(__dirname, '../build/csd2csb');
 
 // Prepare BinaryLoader context
@@ -24,9 +33,21 @@ vm.runInContext(
     context
 );
 
+// The decoder is whatever the engine's BinaryLoader.js exposes; probe a few
+// conventional names so the harness is not tied to one runtime namespace.
+const CSB2Json = typeof context.CSB2Json === 'function'
+    ? context.CSB2Json
+    : Object.values(context)
+          .map((ns) => ns && ns.CSB2Json)
+          .find((fn) => typeof fn === 'function');
+if (!CSB2Json) {
+    console.error('BinaryLoader.js did not expose a CSB2Json decoder.');
+    process.exit(2);
+}
+
 function decodeCSB(filePath) {
     const bytes = new Uint8Array(fs.readFileSync(filePath));
-    return JSON.parse(JSON.stringify(context.Bridge.CSB2Json(bytes)));
+    return JSON.parse(JSON.stringify(CSB2Json(bytes)));
 }
 
 function walkFiles(dir, ext, out = []) {
@@ -74,7 +95,7 @@ function diffObjects(a, b, curPath = '', diffs = []) {
     return diffs;
 }
 
-const csdFiles = walkFiles(STUDIO_WORKSPACE_ROOT, '.csd').sort();
+const csdFiles = walkFiles(STUDIO_ROOT, '.csd').sort();
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csd2csb-batch-'));
 
 let totalCsd = csdFiles.length;
@@ -86,7 +107,7 @@ let diffFiles = [];
 
 for (let i = 0; i < csdFiles.length; i++) {
     const csdPath = csdFiles[i];
-    const rel = path.relative(STUDIO_WORKSPACE_ROOT, csdPath);
+    const rel = path.relative(STUDIO_ROOT, csdPath);
     const outCsb = path.join(tmpDir, rel.replace(/\.csd$/, '.csb'));
     fs.mkdirSync(path.dirname(outCsb), { recursive: true });
 

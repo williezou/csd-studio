@@ -185,6 +185,7 @@ void testStructuralNodeEditing() {
     assert(!session.renameNode(buttonPath, ""));
 
     // ---- Skew X / Y are independently editable (倾斜) ----
+    const std::string beforeSkew = session.xmlDocument().source();
     assert(session.setNodeRotationSkew(buttonPath, 7.0f, -3.0f, "test-skew"));
     assert(session.nodeAt(buttonPath)->rotationSkew.x == 7.0f);
     assert(session.nodeAt(buttonPath)->rotationSkew.y == -3.0f);
@@ -193,6 +194,8 @@ void testStructuralNodeEditing() {
     assert(session.undo());
     assert(session.nodeAt(buttonPath)->rotationSkew.x == 0.0f);
     assert(session.nodeAt(buttonPath)->rotationSkew.y == 0.0f);
+    // Undo must restore the exact pre-edit bytes, not just zero the parsed angles.
+    assert(session.xmlDocument().source() == beforeSkew);
 
     // ---- Duplicate the label, inserted right after the original ----
     std::vector<int> duplicatePath;
@@ -224,6 +227,21 @@ void testStructuralNodeEditing() {
     assert(reloaded.findByName("BtnOK") != nullptr);
     assert(reloaded.findByName("Sprite") != nullptr);
     std::filesystem::remove(tmpFile);
+}
+
+void testExportPathOverrides() {
+    // Custom CSB export root keeps the CSD-relative structure; files outside the mounted
+    // cocosstudio tree are dropped straight into the chosen directory.
+    const auto tmp = std::filesystem::temp_directory_path();
+    WorkspacePaths paths(tmp);
+    paths.setCsdRoot(tmp / "cocosstudio");
+    const auto customRoot = tmp / "csdstudio_custom_csb_out";
+
+    const auto inside = paths.toCsbPath(tmp / "cocosstudio" / "act" / "popup.csd", customRoot);
+    assert(inside == customRoot / "act" / "popup.csb");
+
+    const auto outside = paths.toCsbPath(tmp / "loose.csd", customRoot);
+    assert(outside == customRoot / "loose.csb");
 }
 
 void testDropStyleNodeCreation() {
@@ -318,30 +336,16 @@ void testMoveNodeAndReparent() {
 }
 
 void testRealRepositoryCsdRoundtrip() {
+    // Optional corpus sweep: when a Cocos Studio workspace is discoverable (set
+    // COCOS_STUDIO_ROOT or keep a sibling `cocosstudio/` tree), parse every .csd read-only
+    // to guarantee parser compatibility. No private project paths are assumed.
     auto root = WorkspacePaths::detectProjectRoot(std::filesystem::current_path());
     WorkspacePaths paths(root);
-    auto sampleCsd = paths.csdRoot() / "tableGame" / "statusBar.csd";
-    if (!std::filesystem::exists(sampleCsd)) {
+    if (paths.csdRoot().empty() || !std::filesystem::is_directory(paths.csdRoot())) {
+        std::cout << "[test_csdstudio_core] No Cocos Studio workspace found; skipping corpus sweep.\n";
         return;
     }
-    CsdEditorSession session;
-    std::string err;
-    assert(session.loadFromFile(sampleCsd.string(), &err));
-    const std::string originalBytes = session.xmlDocument().source();
 
-    // statusBar.csd has: Node -> BarNode -> (Bar -> 4 widgets, RankText) = 8 pure scene nodes!
-    assert(session.sceneNodeCount() == 8);
-
-    const SceneNode* rankText = session.findByName("RankText");
-    assert(rankText != nullptr);
-    assert(rankText->labelText == "THREE OF A KIND");
-
-    assert(session.setNodeAttr(rankText->scenePath, "LabelText", "ROYAL FLUSH\nWIN!"));
-    assert(session.xmlDocument().source() != originalBytes);
-    assert(session.undo());
-    assert(session.xmlDocument().source() == originalBytes);
-
-    // Sweep ALL .csd files in studioWorkspace/cocosstudio (read-only) to guarantee 100% parser compatibility
     size_t totalFiles = 0;
     size_t totalSceneNodes = 0;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(paths.csdRoot())) {
@@ -366,6 +370,7 @@ int main() {
     testPureSceneHierarchyAndInPlaceEdit();
     testDragMoveCoalescingAndChildTagInsert();
     testStructuralNodeEditing();
+    testExportPathOverrides();
     testDropStyleNodeCreation();
     testMoveNodeAndReparent();
     testRealRepositoryCsdRoundtrip();

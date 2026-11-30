@@ -11,11 +11,36 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-get_filename_component(DEFAULT_ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../engine" ABSOLUTE)
-set(ENGINE_ROOT "${DEFAULT_ENGINE_ROOT}" CACHE PATH "Path to engine repository")
-set(COCOS2DX_ROOT "${ENGINE_ROOT}/frameworks/cocos2d-x")
+# cocos2d-x headers (cocos/editor-support/cocostudio) and external libs (tinyxml2, flatbuffers).
+# The required subset is vendored under third_party/cocos2d-x so the project is
+# self-contained. Resolution order:
+#   1. -DCOCOS2DX_ROOT=<path>             (explicit CMake cache variable)
+#   2. COCOS2DX_ROOT environment variable
+#   3. bundled third_party/cocos2d-x      (default, no external checkout required)
+#   4. auto-detect a sibling "<engine>/frameworks/cocos2d-x" checkout
+#   5. <repo>/../cocos2d-x
+if(NOT COCOS2DX_ROOT AND DEFINED ENV{COCOS2DX_ROOT})
+    set(COCOS2DX_ROOT "$ENV{COCOS2DX_ROOT}")
+endif()
+if(NOT COCOS2DX_ROOT)
+    set(_BUNDLED_COCOS2DX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cocos2d-x")
+    if(EXISTS "${_BUNDLED_COCOS2DX_ROOT}/cocos/editor-support/cocostudio/CSParseBinary_generated.h")
+        set(COCOS2DX_ROOT "${_BUNDLED_COCOS2DX_ROOT}")
+    endif()
+endif()
+if(NOT COCOS2DX_ROOT)
+    file(GLOB _COCOS2DX_CANDIDATES "${CMAKE_CURRENT_SOURCE_DIR}/../../*/frameworks/cocos2d-x")
+    list(SORT _COCOS2DX_CANDIDATES)
+    if(_COCOS2DX_CANDIDATES)
+        list(GET _COCOS2DX_CANDIDATES 0 COCOS2DX_ROOT)
+    endif()
+endif()
+if(NOT COCOS2DX_ROOT)
+    set(COCOS2DX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../cocos2d-x")
+endif()
+set(COCOS2DX_ROOT "${COCOS2DX_ROOT}" CACHE PATH "Path to a cocos2d-x checkout (cocos/, external/)")
 if(NOT EXISTS "${COCOS2DX_ROOT}/cocos/editor-support/cocostudio/CSParseBinary_generated.h")
-    message(FATAL_ERROR "Cannot find cocos2d-x headers at ${COCOS2DX_ROOT}. Pass -DENGINE_ROOT=<path/to/engine>.")
+    message(FATAL_ERROR "Cannot find cocos2d-x headers at ${COCOS2DX_ROOT}. Pass -DCOCOS2DX_ROOT=<path/to/cocos2d-x> (or set the COCOS2DX_ROOT environment variable).")
 endif()
 
 add_library(csd2csb_lib STATIC

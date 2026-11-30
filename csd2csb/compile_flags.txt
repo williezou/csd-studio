@@ -5,7 +5,7 @@
 -Wstrict-aliasing
 -Wno-unused-parameter
 -Iinclude
--I../../engine/frameworks/cocos2d-x/cocos
--I../../engine/frameworks/cocos2d-x/cocos/editor-support/cocostudio
--I../../engine/frameworks/cocos2d-x/external
--I../../engine/frameworks/cocos2d-x/external/tinyxml2
+-I../third_party/cocos2d-x/cocos
+-I../third_party/cocos2d-x/cocos/editor-support/cocostudio
+-I../third_party/cocos2d-x/external
+-I../third_party/cocos2d-x/external/tinyxml2

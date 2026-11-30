@@ -1,16 +1,16 @@
 # Mac AI 版 Cocos Studio (`csdstudio`) 调研与立项文档
 
 > 创建日期：2026-11-27
-> 关联仓库：
-> - 运行时与引擎工程：`../engine`
-> - Cocos Studio 源资源工程：`../studioWorkspace`
-> - AI UI 重建 Skill：`skills/cocos-ui-rebuild/SKILL.md`（或 `skills/cocos-ui-rebuild/SKILL.md`）
+> 关联组件：
+> - 运行时与引擎：任意 cocos2d-x 3.x 工程（本仓库已内置序列化所需头文件子集）
+> - Cocos Studio 源资源工程：任意 Cocos Studio 3.10 工作区（`.csd` / `.csi` / `res`）
+> - AI UI 重建 Skill：`cocos-ui-rebuild`（可选，用于 AI 生成初版 `.csd`）
 
 ---
 
 ## 一、 项目背景与核心定位
 
-旧版 Windows Cocos Studio (v3.10.0.0) 笨重、依赖 Windows 环境、容易出错，且无法与现有的 AI 工作流直接打通。本项目旨在 macOS 上构建一套专为 `engine` / `studioWorkspace` 定制的现代化 UI 生产工作台。
+旧版 Windows Cocos Studio (v3.10.0.0) 笨重、依赖 Windows 环境、容易出错，且无法与现有的 AI 工作流直接打通。本项目旨在 macOS 上构建一套面向既有 Cocos Studio 资源工程的现代化 UI 生产工作台。
 
 ### 核心设计思路
 不再从零复刻一个大而全的传统图形编辑器，而是打造**“AI 生成初版 + 可视化精调 + 原生导出 CSB + 一键构建 Bundle”**的闭环流水线：
@@ -22,41 +22,21 @@
    - 采用 **XML 原位修改 (In-place Patch)** 策略写回 `.csd`，严守“保存不丢属性、不破坏未编辑节点”红线。
 3. **交付闭环一键化**
    - 保存即运行静态规范校验（拦截 `BarEnabled`、`InnerNodeSize` 浮点、`rotationSkewX != Y` 等历史缺陷）。
-   - 调用原生 C++ CLI (`csd2csb`) 导出 `.csb` 至 `engine/res`。
-   - 一键联动 `buildTools/tools/buildBundles.js` 完成 `remote` 增量打包、`asset-catalog.json` 更新与依赖检查。
+   - 调用原生 C++ CLI (`csd2csb`) 导出 `.csb` 至工作区 `res` 目录。
+   - 一键联动项目自有的 Bundle 打包脚本完成增量打包、资源清单更新与依赖检查。
 
 ---
 
 ## 二、 资产与引擎可行性调研（实测数据）
 
-### 1. `studioWorkspace/cocosstudio` 全量 CSD 扫描结果
-对仓库内全部 **N 个 `.csd` 文件（共 N 个 `<AbstractNodeData>` 节点）** 进行了全量扫描：
+### 1. 真实工程 CSD 扫描结果（匿名化汇总）
+对一份真实 Cocos Studio 3.10 资源工程的全量 `.csd` 进行了扫描，结论如下：
 
-#### (1) 节点类型分布（共 17 种标准控件，无自定义派生类）
-| 排名 | `ctype` | 节点数量 | 占比 / 说明 |
-| ---: | :--- | ---: | :--- |
-| 1 | `SpriteObjectData` | 9,982 | 34.2% |
-| 2 | `SingleNodeObjectData` | 6,243 | 21.4%（空挂点/容器节点） |
-| 3 | `TextObjectData` | 6,008 | 20.6%（TTF/系统字文本） |
-| 4 | `ButtonObjectData` | 2,537 | 8.7% |
-| 5 | `ImageViewObjectData` | 1,900 | 6.5%（含九宫格） |
-| 6 | `PanelObjectData` | 1,459 | 5.0%（Layout 容器/裁剪/背景色） |
-| 7 | `GameNodeObjectData` / `GameLayerObjectData` | 886 / 6 | 根节点类型（序列化时归一为 `NodeObjectData`） |
-| 8 | `ProjectNodeObjectData` | 337 | 分布在 75 个文件中（嵌套子 CSD 引用） |
-| 9 | `TextBMFontObjectData` | 304 | 位图字体 |
-| 10 | `ScrollViewObjectData` | 137 | 滚动容器 |
-| 11 | `LoadingBarObjectData` | 97 | 进度条 |
-| 12 | `TextFieldObjectData` | 40 | 输入框 |
-| 13 | `ParticleObjectData` | 38 | 粒子节点（首期只读保留 + 正常导出） |
-| 14 | `ListViewObjectData` | 37 | 列表容器 |
-| 15 | `CheckBoxObjectData` | 26 | 复选框 |
-| 16 | `PageViewObjectData` | 23 | 翻页容器 |
-| 17 | `SliderObjectData` | 13 | 滑动条 |
-| 18 | `TextAtlasObjectData` | 1 | 数字图集标签 |
-
-- **`CustomClassName` 出现次数：0 次**。全部为封闭、可枚举的官方标准控件（项目中约 17 处 `ccui.RichText` 均在 JS 代码运行时创建，不在 CSD 内）。
-- **时间轴动画 (`<Timeline>`)：仅 5 个文件使用**（`eventA/eventDialog.csd`、`eventB/eventDialog.csd`、`saleEvent/saleDialog.csd`、`reward/rewardInvite.csd`、`reward/rewardLevel.csd`），其余 887 个文件的 `<Animation Duration="0" Speed="1.0000" />` 均为空壳。
-  - **结论**：编辑器 GUI 首期**不需要开发时间轴动画编辑面板**，仅需在 `csd2csb` CLI 导出时完整保留这 5 个文件的时间轴序列化能力。
+- **17 类标准控件全部出现**，未发现 `CustomClassName` / 自定义派生控件；`SpriteObjectData`、`SingleNodeObjectData`（空挂点/容器）、`TextObjectData` 为数量最多的三类，其次是 `ButtonObjectData`、`ImageViewObjectData`、`PanelObjectData`。
+- 根节点为 `GameNodeObjectData` / `GameLayerObjectData`，序列化时归一为 `NodeObjectData`。
+- `ProjectNodeObjectData`（嵌套子 CSD 引用）、`TextBMFontObjectData`、`ScrollViewObjectData`、`ListViewObjectData`、`PageViewObjectData`、`LoadingBarObjectData`、`TextFieldObjectData`、`CheckBoxObjectData`、`SliderObjectData`、`ParticleObjectData`、`TextAtlasObjectData` 均在语料中出现。
+- **时间轴动画极少**：绝大多数文件的 `<Animation Duration="0" Speed="1.0000" />` 均为空壳，仅少数活动界面包含真实 `<Timeline>`。
+  - **结论**：编辑器 GUI 首期**不需要开发时间轴动画编辑面板**，仅需在 `csd2csb` CLI 导出时完整保留时间轴序列化能力。
 
 #### (2) 高频属性与子标签分布
 - **核心属性（约 60 个）**：
@@ -71,7 +51,7 @@
 ---
 
 ### 2. 引擎 CSD → CSB 序列化源码可复用性核查
-对 `engine/frameworks/cocos2d-x/cocos/editor-support/cocostudio/` 下的序列化源码进行了逐函数静态扫描：
+对 cocos2d-x `cocos/editor-support/cocostudio/` 下的序列化源码进行了逐函数静态扫描：
 
 1. **主入口 `FlatBuffersSerialize::serializeFlatBuffersWithXMLFile`**（`FlatBuffersSerialize.cpp:152`）
    - 使用 `tinyxml2::XMLDocument` 解析 `.csd` XML。
@@ -108,7 +88,7 @@
 
 ```text
 csdstudio/
-├── CMakeLists.txt            # 根 CMake：统一构建 csd2csb_lib / csd2csb / csdstudio_core / CSD Studio / tests
+├── CMakeLists.txt            # 根 CMake：统一构建 csd2csb_lib / csd2csb / csdstudio_core / CSDStudio / tests
 ├── README.md                 # 项目说明与快速上手
 ├── docs/
 │   ├── research-and-plan.md  # 本调研与架构文档
@@ -118,7 +98,8 @@ csdstudio/
 │   ├── core/                 # [阶段 2] csdstudio_core：原位 XML 引擎、纯净 SceneNode 模型、UndoStack
 │   ├── renderer/             # [阶段 2] 图集 Plist / 散图 / TTF / BMFont / 子 CSD 缓存
 │   └── app/                  # [阶段 2] Qt 6 五区停靠主窗口、SceneViewport 画布与五大面板
-└── tests/                    # C++ 核心层与 N 个真实 CSD 回归测试
+├── tests/                    # C++ 核心层单元测试与真实工程 CSD 扫描
+└── third_party/cocos2d-x/    # 内置引擎头文件子集与 tinyxml2 / flatbuffers
 ```
 
 ---
@@ -128,10 +109,10 @@ csdstudio/
 ### 阶段 1：`csd2csb` Mac 原生编译器（已完成）
 - 独立 CMake 工程编译出 `csd2csb` CLI，复用引擎原生 `CSParseBinary_generated.h` 与 17 类 `WidgetReader` 的纯 XML → FlatBuffers 序列化路径（零 `Director` / `SpriteFrameCache` / OpenGL 依赖）。
 - 拆分为 `csd2csb_lib` 静态库供编辑器进程内直接调用；`CsdLinter` 支持磁盘文件与内存字符串双重检查。
-- 全量回归：`studioWorkspace/cocosstudio` 全部 `.csd` 转换并与 `studioWorkspace/res` 现有 `.csb` 深度比对通过。
+- 全量回归：真实工程全部 `.csd` 转换并与参考 `res` 中同路径 `.csb` 深度比对通过。
 
 ### 阶段 2：`CSD Studio` 原生 Qt 6 工作台（里程碑 1 & 2 已完成）
-- ✅ **核心引擎 `csdstudio_core`**：字节级原位 XML 引擎、纯净 `SceneNode` 聚合模型、可合并拖拽的 `UndoStack`；N 个 `.csd` / N 个场景节点解析与无损往返测试通过。
+- ✅ **核心引擎 `csdstudio_core`**：字节级原位 XML 引擎、纯净 `SceneNode` 聚合模型、可合并拖拽的 `UndoStack`；真实工程全量 `.csd` 的解析与无损往返测试通过。
 - ✅ **可停靠工作台**：控件库与资源目录树常驻左栏、对象结构与输出/静态检查并排于底部、多文档标签栏、标尺画布、强类型属性检查器；`视图 → 窗口布局` 提供推荐/经典两套预设，自定义布局自动记忆。
 - ✅ **交互画布**：点击拾取、拖拽移动（同步 `LayoutComponent` 边距与 `PrePosition`）、8 控制点缩放、方向键微调、智能吸附线、滚轮缩放与空格平移。
 - ✅ **原位保存 `⌘S` / 进程内导出 CSB `⌘E`**：保存前后未编辑字节 100% 不变。

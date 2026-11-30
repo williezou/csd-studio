@@ -5,6 +5,7 @@
 #include <QDockWidget>
 #include <QLabel>
 #include <QMainWindow>
+#include <QString>
 #include <QTabBar>
 #include <memory>
 #include <vector>
@@ -38,6 +39,7 @@ public:
     bool clickInspectorCheckboxForSmoke(const QString& textFragment);
     bool setInspectorSkewForSmoke(double skewX, double skewY);
     void openHierarchyContextMenuForSmoke();
+    void openHelpMenuForSmoke();
     void applyLayoutPresetForSmoke(const QString& presetName);
     // Drops `ctype` at a viewport-local screen point exactly like a real drag would
     // (commit=false only paints the dashed drop preview).
@@ -73,6 +75,12 @@ private:
     void onSaveCurrent();
     bool onSaveAll();
     void onExportCurrentCsb();
+    // CSB export root: empty = follow the workspace res root, otherwise a user-picked
+    // directory remembered in QSettings.
+    void onChooseExportCsbDir();
+    void onResetExportCsbDir();
+    void updateExportDirUi();
+    void showAboutDialog();
     void onRunCheckCurrent();
     void onUndo();
     void onRedo();
@@ -105,6 +113,9 @@ private:
     QAction* actRedo_ = nullptr;
     QAction* actDeleteNode_ = nullptr;
     QAction* actDuplicateNode_ = nullptr;
+
+    // Empty -> export into the workspace CSB root. Persisted in QSettings.
+    QString exportCsbDir_;
 
     // Center Workspace
     QTabBar* docTabBar_ = nullptr;

@@ -53,7 +53,7 @@
             "problemMatcher": []
         },
         {
-            "label": "Run csd2csb Batch Verify (N CSDs)",
+            "label": "Run csd2csb Batch Verify (workspace CSDs)",
             "type": "shell",
             "command": "node",
             "args": [

@@ -87,6 +87,10 @@ target_compile_options(CSDStudio PRIVATE
     -Wextra
 )
 
+target_compile_definitions(CSDStudio PRIVATE
+    CSDSTUDIO_APP_VERSION="${PROJECT_VERSION}"
+)
+
 # 4. Unit tests
 enable_testing()
 add_executable(test_csdstudio_core

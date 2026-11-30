@@ -3,6 +3,7 @@
 #include "app/WidgetTypes.h"
 
 #include <QActionGroup>
+#include <QApplication>
 #include <QCloseEvent>
 #include <QDir>
 #include <QElapsedTimer>
@@ -62,9 +63,14 @@ MainWindow::MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths, QW
     statusBar()->addPermanentWidget(zoomStatusLabel_);
 
     // Mount workspace directory in Resource panel
-    const QString csdRootStr = QString::fromStdString(paths_.csdRoot().string());
-    resourcePanel_->setRootPath(csdRootStr);
-    outputPanel_->appendLog(QStringLiteral("工程已挂载：%1").arg(csdRootStr));
+    if (paths_.csdRoot().empty()) {
+        outputPanel_->appendLog(QStringLiteral(
+            "未发现 Cocos Studio 工程目录：可通过「文件 → 切换工程 cocosstudio 目录…」选择"));
+    } else {
+        const QString csdRootStr = QString::fromStdString(paths_.csdRoot().string());
+        resourcePanel_->setRootPath(csdRootStr);
+        outputPanel_->appendLog(QStringLiteral("工程已挂载：%1").arg(csdRootStr));
+    }
 
     syncAllViewsForActiveDocument(true, true);
 }
@@ -344,6 +350,9 @@ void MainWindow::setupMenusAndToolbar() {
                         this, &MainWindow::onSaveAll);
     actExport_ = fileMenu->addAction(QStringLiteral("导出当前 CSB"), QKeySequence(QStringLiteral("Ctrl+E")),
                                      this, &MainWindow::onExportCurrentCsb);
+    exportCsbDir_ = QSettings().value(QStringLiteral("export/csbDir")).toString();
+    fileMenu->addAction(QStringLiteral("设置 CSB 导出目录…"), this, &MainWindow::onChooseExportCsbDir);
+    fileMenu->addAction(QStringLiteral("恢复默认导出目录（工程 res）"), this, &MainWindow::onResetExportCsbDir);
     fileMenu->addSeparator();
     fileMenu->addAction(QStringLiteral("关闭当前标签"), QKeySequence::Close, this, [this]() {
         if (activeTabIndex_ >= 0) closeTabAt(activeTabIndex_);
@@ -392,6 +401,15 @@ void MainWindow::setupMenusAndToolbar() {
     toolMenu->addAction(QStringLiteral("运行 CSD 静态检查 (--check)"),
                         QKeySequence(QStringLiteral("Ctrl+Shift+C")),
                         this, &MainWindow::onRunCheckCurrent);
+
+    QMenu* helpMenu = menuBar()->addMenu(QStringLiteral("帮助(&H)"));
+    QAction* aboutAction = helpMenu->addAction(QStringLiteral("关于 CSD Studio"),
+                                               this, &MainWindow::showAboutDialog);
+    // Keep the entry in 帮助 on macOS instead of letting Qt relocate it to the app menu.
+    aboutAction->setMenuRole(QAction::NoRole);
+    QAction* aboutQtAction = helpMenu->addAction(QStringLiteral("关于 Qt"),
+                                                 qApp, &QApplication::aboutQt);
+    aboutQtAction->setMenuRole(QAction::NoRole);
 
     // ---- Top Toolbar (Cocos Studio v3.10 style) ----
     QToolBar* tb = addToolBar(QStringLiteral("主工具栏"));
@@ -454,6 +472,8 @@ void MainWindow::setupMenusAndToolbar() {
     tb->addAction(QStringLiteral("100%"), viewport_, &SceneViewport::zoomReset100);
     tb->addSeparator();
     tb->addAction(QStringLiteral("静态检查"), this, &MainWindow::onRunCheckCurrent);
+
+    updateExportDirUi();
 }
 
 EditorDocument* MainWindow::activeDocument() const {
@@ -477,6 +497,11 @@ bool MainWindow::setInspectorSkewForSmoke(double skewX, double skewY) {
     auto* sx = inspectorPanel_->findChild<QDoubleSpinBox*>(QStringLiteral("spin_skew_x"));
     auto* sy = inspectorPanel_->findChild<QDoubleSpinBox*>(QStringLiteral("spin_skew_y"));
     if (!sx || !sy) return false;
+    // setValue() would silently clamp out-of-range values, hiding a broken smoke command.
+    if (skewX < sx->minimum() || skewX > sx->maximum() ||
+        skewY < sy->minimum() || skewY > sy->maximum()) {
+        return false;
+    }
     sx->setValue(skewX);
     sy->setValue(skewY);
     return true;
@@ -484,6 +509,16 @@ bool MainWindow::setInspectorSkewForSmoke(double skewX, double skewY) {
 
 void MainWindow::openHierarchyContextMenuForSmoke() {
     hierarchyPanel_->showContextMenuAtSelectionForSmoke();
+}
+
+void MainWindow::openHelpMenuForSmoke() {
+    for (QAction* action : menuBar()->actions()) {
+        if (action->text().startsWith(QStringLiteral("帮助")) && action->menu()) {
+            const QRect rect = menuBar()->actionGeometry(action);
+            action->menu()->popup(menuBar()->mapToGlobal(rect.bottomLeft()));
+            return;
+        }
+    }
 }
 
 void MainWindow::applyLayoutPresetForSmoke(const QString& presetName) {
@@ -825,7 +860,10 @@ void MainWindow::onExportCurrentCsb() {
     }
 
     const std::filesystem::path csdFile = doc->filePath().toStdString();
-    const std::filesystem::path csbOut = paths_.toCsbPath(csdFile);
+    const std::filesystem::path csbOut =
+        exportCsbDir_.isEmpty()
+            ? paths_.toCsbPath(csdFile)
+            : paths_.toCsbPath(csdFile, std::filesystem::path(exportCsbDir_.toStdString()));
     std::error_code ec;
     std::filesystem::create_directories(csbOut.parent_path(), ec);
 
@@ -848,6 +886,55 @@ void MainWindow::onExportCurrentCsb() {
                                  .arg(QString::fromStdString(csbOut.filename().string()))
                                  .arg(elapsedMs),
                              4000);
+}
+
+void MainWindow::onChooseExportCsbDir() {
+    const QString start = exportCsbDir_.isEmpty()
+                              ? QString::fromStdString(paths_.csbRoot().string())
+                              : exportCsbDir_;
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择 CSB 导出根目录"), start,
+        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (dir.isEmpty()) return;
+
+    exportCsbDir_ = dir;
+    QSettings().setValue(QStringLiteral("export/csbDir"), exportCsbDir_);
+    updateExportDirUi();
+    outputPanel_->appendLog(
+        QStringLiteral("CSB 导出目录已设为：%1（CSD 相对路径结构保持不变）").arg(exportCsbDir_));
+}
+
+void MainWindow::onResetExportCsbDir() {
+    exportCsbDir_.clear();
+    QSettings().remove(QStringLiteral("export/csbDir"));
+    updateExportDirUi();
+    outputPanel_->appendLog(QStringLiteral("已恢复默认 CSB 导出目录：%1")
+                                .arg(QString::fromStdString(paths_.csbRoot().string())));
+}
+
+void MainWindow::updateExportDirUi() {
+    if (!actExport_) return;
+    const QString current = exportCsbDir_.isEmpty()
+                                ? QString::fromStdString(paths_.csbRoot().string()) +
+                                      QStringLiteral("（工程默认）")
+                                : exportCsbDir_ + QStringLiteral("（自定义）");
+    actExport_->setToolTip(QStringLiteral("导出当前 CSD 对应的 CSB\n输出到：%1").arg(current));
+}
+
+void MainWindow::showAboutDialog() {
+    QMessageBox::about(
+        this,
+        QStringLiteral("关于 CSD Studio"),
+        QStringLiteral(
+            "<h3>CSD Studio %1</h3>"
+            "<p>Cocos Studio v3.10 原生桌面工作台与 CSD → CSB 工具链。</p>"
+            "<p>C++17 · Qt %2 · 字节级原位 CSD 编辑 · 进程内 CSB 导出</p>"
+            "<p>作者：Willie Zou &lt;williezou@gmail.com&gt;</p>"
+            "<p>构建时间：%3 %4</p>")
+            .arg(QCoreApplication::applicationVersion(),
+                 QString::fromLatin1(qVersion()),
+                 QString::fromLatin1(__DATE__),
+                 QString::fromLatin1(__TIME__)));
 }
 
 void MainWindow::onRunCheckCurrent() {

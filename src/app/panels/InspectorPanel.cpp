@@ -393,10 +393,10 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* skewLayout = new QHBoxLayout(skewRow);
         skewLayout->setContentsMargins(0, 0, 0, 0);
         skewLayout->setSpacing(4);
-        auto* spSkewX = makeFloatSpin(-3600.0, 3600.0, 1.0, 2, node.rotationSkew.x, skewRow);
+        auto* spSkewX = makeFloatSpin(-3600.0, 3600.0, 1.0, 4, node.rotationSkew.x, skewRow);
         spSkewX->setObjectName(QStringLiteral("spin_skew_x"));
         spSkewX->setToolTip(QStringLiteral("RotationSkewX"));
-        auto* spSkewY = makeFloatSpin(-3600.0, 3600.0, 1.0, 2, node.rotationSkew.y, skewRow);
+        auto* spSkewY = makeFloatSpin(-3600.0, 3600.0, 1.0, 4, node.rotationSkew.y, skewRow);
         spSkewY->setObjectName(QStringLiteral("spin_skew_y"));
         spSkewY->setToolTip(QStringLiteral("RotationSkewY"));
         skewLayout->addWidget(new QLabel(QStringLiteral("X"), skewRow));
@@ -405,9 +405,18 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         skewLayout->addWidget(spSkewY, 1);
 
         auto* skewLabel = new QLabel(xfBox);
-        auto updateSkewIndicator = [skewLabel, spSkewX, spSkewY]() {
-            const bool mismatch =
-                std::fabs(spSkewX->value() - spSkewY->value()) > 0.0001;
+        // Compare the raw session values (same exactness as CsdLinter's RotationSkewMismatch);
+        // falling back to the spins keeps this working before a document is bound.
+        auto updateSkewIndicator = [this, path, skewLabel, spSkewX, spSkewY]() {
+            float rx = static_cast<float>(spSkewX->value());
+            float ry = static_cast<float>(spSkewY->value());
+            if (doc_) {
+                if (const auto* skewNode = doc_->session().nodeAt(path)) {
+                    rx = skewNode->rotationSkew.x;
+                    ry = skewNode->rotationSkew.y;
+                }
+            }
+            const bool mismatch = rx != ry;
             skewLabel->setText(mismatch ? QStringLiteral("倾斜 (Skew) ⚠")
                                         : QStringLiteral("倾斜 (Skew)"));
             skewLabel->setToolTip(

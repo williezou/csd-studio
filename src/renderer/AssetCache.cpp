@@ -65,7 +65,7 @@ QImage AssetCache::getSpriteImage(const csdstudio::core::ResourceSpec& res) {
         return it->second;
     }
 
-    // 1. Try direct unpacked file first (studioWorkspace/cocosstudio/<path> or studioWorkspace/res/<path>)
+    // 1. Try direct unpacked file first (cocosstudio/<path> or res/<path>)
     auto directFile = paths_.resolveAsset(res.path);
     if (!directFile.empty()) {
         QImage img(QString::fromStdString(directFile.string()));

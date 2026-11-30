@@ -1,16 +1,78 @@
 #include "core/workspace/WorkspacePaths.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <vector>
 
 namespace csdstudio::core {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+fs::path envDirectory(const char* name) {
+    const char* value = std::getenv(name);
+    if (!value || !*value) return {};
+    std::error_code ec;
+    fs::path path = fs::weakly_canonical(fs::path(value), ec);
+    return ec ? fs::path(value) : path;
+}
+
+bool mountableWorkspace(const fs::path& dir) {
+    std::error_code ec;
+    return !dir.empty() && fs::is_directory(dir / "cocosstudio", ec);
+}
+
+fs::path resBesideCsd(const fs::path& csdRoot) {
+    std::error_code ec;
+    if (csdRoot.empty() || csdRoot.filename() != "cocosstudio") return {};
+    const fs::path res = csdRoot.parent_path() / "res";
+    return fs::is_directory(res, ec) ? fs::weakly_canonical(res) : fs::path{};
+}
+
+} // namespace
+
 WorkspacePaths::WorkspacePaths(const fs::path& projectRoot)
     : projectRoot_(fs::weakly_canonical(projectRoot)) {
-    csdRoot_ = fs::weakly_canonical(projectRoot_ / ".." / "studioWorkspace" / "cocosstudio");
-    csbRoot_ = fs::weakly_canonical(projectRoot_ / ".." / "studioWorkspace" / "res");
-    engineRoot_ = fs::weakly_canonical(projectRoot_ / ".." / "engine");
+    // 1) Environment overrides: explicit and layout-independent.
+    if (const fs::path envCsd = envDirectory("COCOS_STUDIO_ROOT"); !envCsd.empty()) {
+        csdRoot_ = envCsd;
+        csbRoot_ = envDirectory("COCOS_RES_ROOT");
+        if (csbRoot_.empty()) csbRoot_ = resBesideCsd(csdRoot_);
+        return;
+    }
+
+    // 2) Auto-discovery: the app root, its parent, or any sibling folder containing a
+    //    `cocosstudio/` tree (plus a sibling `res/` when present). No project names are
+    //    hard-coded, so the same build works with any Cocos Studio workspace layout.
+    fs::path workspace;
+    if (mountableWorkspace(projectRoot_)) {
+        workspace = projectRoot_;
+    } else {
+        const fs::path parent = projectRoot_.parent_path();
+        if (mountableWorkspace(parent)) {
+            workspace = parent;
+        } else if (!parent.empty()) {
+            std::vector<fs::path> candidates;
+            std::error_code ec;
+            for (fs::directory_iterator it(parent, fs::directory_options::skip_permission_denied, ec),
+                 end;
+                 !ec && it != end; it.increment(ec)) {
+                if (it->is_directory(ec) && mountableWorkspace(it->path())) {
+                    candidates.push_back(it->path());
+                }
+            }
+            std::sort(candidates.begin(), candidates.end());
+            if (!candidates.empty()) workspace = candidates.front();
+        }
+    }
+
+    if (!workspace.empty()) {
+        csdRoot_ = fs::weakly_canonical(workspace / "cocosstudio");
+        csbRoot_ = resBesideCsd(csdRoot_);
+    }
+    // With no workspace found both roots stay empty; the UI then starts unmounted and the
+    // user can pick a project via 「切换工程 cocosstudio 目录…」.
 }
 
 void WorkspacePaths::setCsdRoot(const fs::path& csdRoot) {
@@ -37,6 +99,22 @@ fs::path WorkspacePaths::toCsbPath(const fs::path& csdFile) const {
     return fallback;
 }
 
+fs::path WorkspacePaths::toCsbPath(const fs::path& csdFile, const fs::path& csbRoot) const {
+    std::error_code ec;
+    fs::path absCsd = fs::weakly_canonical(csdFile, ec);
+    fs::path rel = fs::relative(absCsd, csdRoot_, ec);
+    if (!ec && !rel.empty() && rel.native().rfind("..", 0) != 0) {
+        fs::path out = csbRoot / rel;
+        out.replace_extension(".csb");
+        return out;
+    }
+    // Files outside the mounted cocosstudio tree cannot keep their relative structure;
+    // drop them straight into the chosen export root.
+    fs::path fallback = csbRoot / absCsd.filename();
+    fallback.replace_extension(".csb");
+    return fallback;
+}
+
 fs::path WorkspacePaths::resolveAsset(const std::string& relativePath) const {
     if (relativePath.empty()) return {};
     std::string normalized = relativePath;
@@ -46,7 +124,11 @@ fs::path WorkspacePaths::resolveAsset(const std::string& relativePath) const {
     }
 
     std::error_code ec;
-    for (const fs::path& base : {csdRoot_, csbRoot_, engineRoot_ / "res"}) {
+    std::vector<fs::path> bases = {csdRoot_, csbRoot_};
+    if (const fs::path extra = envDirectory("COCOS_EXTRA_RES_ROOT"); !extra.empty()) {
+        bases.push_back(extra);
+    }
+    for (const fs::path& base : bases) {
         if (base.empty()) continue;
         fs::path candidate = base / normalized;
         if (fs::is_regular_file(candidate, ec)) {

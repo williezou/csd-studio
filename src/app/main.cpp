@@ -11,8 +11,16 @@
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("CSD Studio"));
+    // applicationName is also used for the QSettings file name, so keep it free of spaces;
+    // the user-visible name is set separately.
+    app.setApplicationName(QStringLiteral("CSDStudio"));
+    app.setApplicationDisplayName(QStringLiteral("CSD Studio"));
     app.setOrganizationName(QStringLiteral("CSDStudio"));
+#ifdef CSDSTUDIO_APP_VERSION
+    app.setApplicationVersion(QStringLiteral(CSDSTUDIO_APP_VERSION));
+#else
+    app.setApplicationVersion(QStringLiteral("0.0.0"));
+#endif
 
     csdstudio::app::applyCocosStudioDarkTheme(app);
 
@@ -37,6 +45,7 @@ int main(int argc, char* argv[]) {
     double smokeDropY = 0.0;
     bool smokeDropCommit = true;
     bool smokeContextMenu = false;
+    bool smokeHelpMenu = false;
     bool smokeSkewSet = false;
     double smokeSkewX = 0.0;
     double smokeSkewY = 0.0;
@@ -58,12 +67,23 @@ int main(int argc, char* argv[]) {
             smokeDropCtype = QString::fromLocal8Bit(argv[++i]);
             smokeDropX = QString::fromLocal8Bit(argv[++i]).toDouble();
             smokeDropY = QString::fromLocal8Bit(argv[++i]).toDouble();
-        } else if (arg == QLatin1String("--smoke-set-skew") && i + 2 < argc) {
+        } else if (arg == QLatin1String("--smoke-set-skew")) {
+            bool okX = false;
+            bool okY = false;
+            if (i + 2 < argc) {
+                smokeSkewX = QString::fromLocal8Bit(argv[i + 1]).toDouble(&okX);
+                smokeSkewY = QString::fromLocal8Bit(argv[i + 2]).toDouble(&okY);
+            }
+            if (!okX || !okY) {
+                qCritical("--smoke-set-skew requires two numeric degrees, e.g. --smoke-set-skew 7 -3");
+                return 2;
+            }
+            i += 2;
             smokeSkewSet = true;
-            smokeSkewX = QString::fromLocal8Bit(argv[++i]).toDouble();
-            smokeSkewY = QString::fromLocal8Bit(argv[++i]).toDouble();
         } else if (arg == QLatin1String("--smoke-context-menu")) {
             smokeContextMenu = true;
+        } else if (arg == QLatin1String("--smoke-help-menu")) {
+            smokeHelpMenu = true;
         } else if (arg.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive) && QFileInfo::exists(arg)) {
             win.openCsdFile(arg);
         }
@@ -78,16 +98,18 @@ int main(int argc, char* argv[]) {
     if (!smokeCheckboxText.isEmpty()) {
         win.clickInspectorCheckboxForSmoke(smokeCheckboxText);
     }
-    if (smokeSkewSet) {
-        win.setInspectorSkewForSmoke(smokeSkewX, smokeSkewY);
+    if (smokeSkewSet && !win.setInspectorSkewForSmoke(smokeSkewX, smokeSkewY)) {
+        qCritical("--smoke-set-skew failed: no selectable node, or the value exceeds the "
+                  "±3600 spin-box range");
+        return 2;
     }
     if (!smokeLayout.isEmpty()) {
         win.applyLayoutPresetForSmoke(smokeLayout);
     }
     // Automated runs must not overwrite the user's remembered window layout.
-    if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || !smokeLayout.isEmpty() ||
-        !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() || !smokeCheckboxText.isEmpty() ||
-        smokeSkewSet || !smokeDropCtype.isEmpty()) {
+    if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || smokeHelpMenu ||
+        !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() ||
+        !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty()) {
         app.setProperty("csdstudioSmoke", true);
     }
 
@@ -102,6 +124,9 @@ int main(int argc, char* argv[]) {
     // separate top-level window, so capture the screen rather than win.grab()).
     if (smokeContextMenu) {
         QTimer::singleShot(300, &win, [&win]() { win.openHierarchyContextMenuForSmoke(); });
+    }
+    if (smokeHelpMenu) {
+        QTimer::singleShot(300, &win, [&win]() { win.openHelpMenuForSmoke(); });
     }
 
     if (!smokeScreenshotPath.isEmpty()) {
