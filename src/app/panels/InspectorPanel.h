@@ -49,6 +49,9 @@ private:
     bool syncNodeSizeToTexture(const std::vector<int>& scenePath,
                                const std::string& xmlTag,
                                const csdstudio::core::ResourceSpec& spec);
+    // Opens the pixel-level nine-slice editor and writes all Scale9 attributes in
+    // one undo group when the dialog is accepted.
+    void openScale9Editor(const std::vector<int>& scenePath);
     // Installs this panel as an event filter on every property editor under `container`
     // so Tab-jump selects all text and Enter commits + advances like Tab (统一输入行为).
     void installInputEventFilter(QWidget* container);

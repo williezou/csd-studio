@@ -34,6 +34,15 @@ signals:
     void statusMessage(const QString& message);
 
 private:
+    void createModels();
+    // Rebuilds the file-system model from scratch. QFileSystemModel relies on its
+    // watcher to refresh folders and has no public "rescan" API, so re-creating it is
+    // the only reliable way to pick up changes the watcher missed.
+    void rebuildModel();
+    void restoreViewState(const QStringList& expandedPaths, const QString& currentPath);
+    QString selectedFilePath() const;
+    QStringList expandedFilePaths() const;
+
     void updatePreviewForPath(const QString& filePath);
     void showContextMenu(const QPoint& pos);
     void createFolder(const QString& targetDir);

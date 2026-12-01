@@ -1311,6 +1311,7 @@ void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
     }
     outputPanel_->appendLog(QStringLiteral("已新建%1：%2")
                                 .arg(label, QDir::toNativeSeparators(selected)));
+    resourcePanel_->refresh();
     openCsdFile(selected);
 }
 
@@ -1367,6 +1368,7 @@ void MainWindow::onRenameResource(const QString& path) {
                                 .arg(QDir::toNativeSeparators(path),
                                      QDir::toNativeSeparators(
                                          QDir(info.absolutePath()).filePath(newName))));
+    resourcePanel_->refresh();
 }
 
 void MainWindow::onDeleteResource(const QString& path) {
@@ -1416,6 +1418,7 @@ void MainWindow::onDeleteResource(const QString& path) {
         return;
     }
     outputPanel_->appendLog(QStringLiteral("已删除：%1").arg(QDir::toNativeSeparators(path)));
+    resourcePanel_->refresh();
 }
 
 void MainWindow::onOpenCsdDialog() {
@@ -1788,6 +1791,32 @@ void MainWindow::exportCurrentCsbForSmoke(const QString& dir) {
     exportCsbDir_ = saved;
 }
 
+void MainWindow::ensureReferencedAtlases(const QStringList& atlasPlists) {
+    if (atlasPlists.isEmpty()) return;
+    int generated = 0;
+    int failed = 0;
+    for (const QString& plist : atlasPlists) {
+        const AtlasEnsureResult ensured = ensureAtlasForPlist(paths_, plist);
+        if (ensured.generated) {
+            ++generated;
+            outputPanel_->appendLog(QStringLiteral("✓ 图集尚未导出，已自动生成：%1")
+                                        .arg(QDir::toNativeSeparators(plist)));
+        }
+        if (!ensured.ok) {
+            ++failed;
+            outputPanel_->appendLog(QStringLiteral("⚠ 图集导出失败：%1（%2）")
+                                        .arg(QDir::toNativeSeparators(plist), ensured.error),
+                                    true);
+        }
+    }
+    if (generated > 0 || failed > 0) {
+        outputPanel_->appendLog(QStringLiteral("图集按需生成：新生成 %1，失败 %2")
+                                    .arg(generated)
+                                    .arg(failed),
+                                failed > 0);
+    }
+}
+
 void MainWindow::onExportCurrentCsb() {
     EditorDocument* doc = activeDocument();
     if (!doc) return;
@@ -1820,6 +1849,9 @@ void MainWindow::onExportCurrentCsb() {
     outputPanel_->appendLog(QStringLiteral("✓ 已导出原生 CSB (%1 ms) → %2")
                                 .arg(elapsedMs)
                                 .arg(QString::fromStdString(csbOut.string())));
+
+    ensureReferencedAtlases(
+        collectDocumentAtlasPlists(paths_, QString::fromStdString(csdFile.string())));
 
     // A custom export directory is a standalone res tree; bring the assets this
     // CSD references along so the exported CSB is runnable there.
@@ -1869,6 +1901,8 @@ void MainWindow::onExportAllCsb() {
                              QStringLiteral("存在保存失败的文档，已取消批量导出。"));
         return;
     }
+
+    ensureReferencedAtlases(collectReferencedAtlasPlists(paths_));
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
     csd2csb::BatchRunner runner(csdSerializer_, csdLinter_);

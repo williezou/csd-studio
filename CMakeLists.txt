@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CSDStudio VERSION 1.3.0 LANGUAGES CXX)
+project(CSDStudio VERSION 1.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -79,6 +79,8 @@ add_executable(CSDStudio
     src/app/panels/TimelinePanel.cpp
     src/app/ImageViewerDialog.h
     src/app/ImageViewerDialog.cpp
+    src/app/Scale9EditorDialog.h
+    src/app/Scale9EditorDialog.cpp
     src/app/atlas/SpriteSheetDocument.h
     src/app/atlas/SpriteSheetDocument.cpp
     src/app/atlas/AtlasPacker.h
@@ -199,6 +201,39 @@ target_include_directories(test_csd_file_type PRIVATE
 target_link_libraries(test_csd_file_type PRIVATE Qt6::Core)
 add_test(NAME test_csd_file_type COMMAND test_csd_file_type)
 
+add_executable(test_resource_panel
+    tests/test_resource_panel.cpp
+    src/app/panels/ResourcePanel.cpp
+    src/app/CsdFileType.cpp
+    src/app/ResourceAudit.cpp
+    src/app/ImageViewerDialog.cpp
+)
+target_include_directories(test_resource_panel PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_resource_panel PRIVATE
+    csdstudio_core Qt6::Core Qt6::Gui Qt6::Widgets
+)
+add_test(NAME test_resource_panel COMMAND test_resource_panel)
+set_tests_properties(test_resource_panel PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
+add_executable(test_scale9_editor
+    tests/test_scale9_editor.cpp
+    src/app/Scale9EditorDialog.cpp
+)
+target_include_directories(test_scale9_editor PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_scale9_editor PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Widgets
+)
+add_test(NAME test_scale9_editor COMMAND test_scale9_editor)
+set_tests_properties(test_scale9_editor PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
 add_executable(test_atlas_batch
     tests/test_atlas_batch.cpp
     src/app/atlas/AtlasBatch.cpp
@@ -233,6 +268,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_plist_atlas
     test_resource_audit
     test_csd_file_type
+    test_scale9_editor
     test_atlas_batch
     test_project_settings
 )

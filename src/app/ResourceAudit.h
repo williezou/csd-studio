@@ -60,6 +60,12 @@ QStringList collectReferencedAssets(const core::WorkspacePaths& paths);
 QStringList collectDocumentAssets(const core::WorkspacePaths& paths,
                                   const QString& documentFile);
 
+// Atlas .plist paths referenced by CSD files, whether or not the atlas has already
+// been exported. Used to generate atlases on demand before exporting CSBs.
+QStringList collectReferencedAtlasPlists(const core::WorkspacePaths& paths);
+QStringList collectDocumentAtlasPlists(const core::WorkspacePaths& paths,
+                                       const QString& documentFile);
+
 struct AssetCopyResult {
     int copied = 0;
     int skipped = 0;

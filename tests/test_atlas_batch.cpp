@@ -119,6 +119,40 @@ int main(int argc, char** argv) {
     CHECK(canceled.entries.isEmpty());
     CHECK(calls == 1);
 
+    // On-demand generation: a CSD may reference an atlas that was never exported.
+    CHECK(writeFile(csdRoot + QStringLiteral("/ui/ondemand.csi"),
+                    csiXml(QStringLiteral("ui/a.png"))));
+    const AtlasEnsureResult onDemand = ensureAtlasForPlist(paths, QStringLiteral("ui/ondemand.plist"));
+    CHECK(onDemand.ok);
+    CHECK(onDemand.generated);
+    CHECK(onDemand.csiPath.endsWith(QStringLiteral("/ui/ondemand.csi")));
+    CHECK(QFileInfo::exists(resRoot + QStringLiteral("/ui/ondemand.plist")));
+    CHECK(QFileInfo::exists(resRoot + QStringLiteral("/ui/ondemand.png")));
+
+    // Already exported atlases are left untouched.
+    const AtlasEnsureResult already = ensureAtlasForPlist(paths, QStringLiteral("ui/ondemand.plist"));
+    CHECK(already.ok);
+    CHECK(!already.generated);
+
+    // A missing texture forces a repack even when the plist is present.
+    CHECK(QFile::remove(resRoot + QStringLiteral("/ui/ondemand.png")));
+    const AtlasEnsureResult repaired = ensureAtlasForPlist(paths, QStringLiteral("ui/ondemand.plist"));
+    CHECK(repaired.ok);
+    CHECK(repaired.generated);
+    CHECK(QFileInfo::exists(resRoot + QStringLiteral("/ui/ondemand.png")));
+
+    // No matching .csi: report an error instead of silently skipping the atlas.
+    const AtlasEnsureResult noCsi =
+        ensureAtlasForPlist(paths, QStringLiteral("ui/missingAtlas.plist"));
+    CHECK(!noCsi.ok);
+    CHECK(noCsi.error.contains(QStringLiteral("找不到")));
+
+    // A .csi whose sources are missing fails with the exporter's message.
+    const AtlasEnsureResult broken =
+        ensureAtlasForPlist(paths, QStringLiteral("broken/atlas.plist"));
+    CHECK(!broken.ok);
+    CHECK(!broken.error.isEmpty());
+
     std::printf("test_atlas_batch passed\n");
     return 0;
 }

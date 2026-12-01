@@ -22,6 +22,9 @@ struct ReferenceHit {
     QString path;
     QString plist;
     QString nodeName;
+    // MarkedSubImage references name a frame inside `plist`; `path` is not a
+    // standalone runtime file even when a packing source happens to exist.
+    bool markedSubImage = false;
 };
 
 QString normalizeFrameKey(const QString& value) {
@@ -80,6 +83,8 @@ void forEachReference(const QString& filePath, const std::function<void(const Re
                 hit.path = xml.attributes().value(QLatin1String("Path")).toString();
                 hit.plist = xml.attributes().value(QLatin1String("Plist")).toString();
                 hit.nodeName = currentNode;
+                hit.markedSubImage = xml.attributes().value(QLatin1String("Type")) ==
+                                     QLatin1String("MarkedSubImage");
                 if (!hit.path.isEmpty()) fn(hit);
             }
         } else if (xml.isEndElement()) {
@@ -334,25 +339,28 @@ QStringList collectAssetsForDocuments(const core::WorkspacePaths& paths,
         const bool isCsi = doc.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive);
         forEachReference(doc, [&](const ReferenceHit& hit) {
             if (hit.path.isEmpty()) return;
-            const bool directResolved = !paths.resolveAsset(hit.path.toStdString()).empty();
-            if (directResolved) {
-                addAsset(hit.path);
+            // A .csi lists the loose images that get packed into its atlas; those
+            // sources are build inputs, not runtime assets. The exported .plist and
+            // texture are collected through the CSDs that reference them.
+            if (isCsi) return;
+            if (hit.markedSubImage && !hit.plist.isEmpty()) {
+                addAsset(hit.plist);
+                const auto plistResolved = paths.resolveAsset(hit.plist.toStdString());
+                if (plistResolved.empty()) return;
+                const QString plistAbs = QString::fromStdString(plistResolved.string());
+                const PlistKeyInfo info = parsePlistKeys(plistAbs);
+                QString textureName = info.textureFileName;
+                if (textureName.isEmpty()) {
+                    textureName = QFileInfo(plistAbs).completeBaseName() + QStringLiteral(".png");
+                }
+                textureName.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                const QString textureRel =
+                    QDir(QFileInfo(hit.plist).path()).filePath(textureName);
+                addAsset(QDir::cleanPath(textureRel));
                 return;
             }
-            if (isCsi || hit.plist.isEmpty()) return;
-            addAsset(hit.plist);
-            const auto plistResolved = paths.resolveAsset(hit.plist.toStdString());
-            if (plistResolved.empty()) return;
-            const QString plistAbs = QString::fromStdString(plistResolved.string());
-            const PlistKeyInfo info = parsePlistKeys(plistAbs);
-            QString textureName = info.textureFileName;
-            if (textureName.isEmpty()) {
-                textureName = QFileInfo(plistAbs).completeBaseName() + QStringLiteral(".png");
-            }
-            textureName.replace(QLatin1Char('\\'), QLatin1Char('/'));
-            const QString textureRel =
-                QDir(QFileInfo(hit.plist).path()).filePath(textureName);
-            addAsset(QDir::cleanPath(textureRel));
+            // Plain image/font/particle reference: export the file itself.
+            addAsset(hit.path);
         });
     }
 
@@ -374,6 +382,42 @@ QStringList collectDocumentAssets(const core::WorkspacePaths& paths,
     if (documentFile.isEmpty()) return {};
     return collectAssetsForDocuments(paths, {documentFile});
 }
+
+namespace {
+
+QStringList collectAtlasPlistsForDocuments(const QStringList& documents) {
+    QStringList result;
+    QSet<QString> seen;
+    for (const QString& doc : documents) {
+        if (!doc.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) continue;
+        forEachReference(doc, [&](const ReferenceHit& hit) {
+            if (!hit.markedSubImage || hit.plist.isEmpty()) return;
+            QString normalized = hit.plist;
+            normalized.replace(QLatin1Char('\\'), QLatin1Char('/'));
+            while (normalized.startsWith(QLatin1Char('/'))) normalized.remove(0, 1);
+            if (normalized.isEmpty() || seen.contains(normalized)) return;
+            seen.insert(normalized);
+            result.push_back(normalized);
+        });
+    }
+    result.sort(Qt::CaseInsensitive);
+    return result;
+}
+
+} // namespace
+
+QStringList collectReferencedAtlasPlists(const core::WorkspacePaths& paths) {
+    if (paths.csdRoot().empty()) return {};
+    return collectAtlasPlistsForDocuments(workspaceDocuments(paths, QStringLiteral("*.csd")));
+}
+
+QStringList collectDocumentAtlasPlists(const core::WorkspacePaths& paths,
+                                       const QString& documentFile) {
+    Q_UNUSED(paths);
+    if (documentFile.isEmpty()) return {};
+    return collectAtlasPlistsForDocuments({documentFile});
+}
+
 
 AssetCopyResult copyAssetsToDirectory(const core::WorkspacePaths& paths,
                                       const QStringList& assets,

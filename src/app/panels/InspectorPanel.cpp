@@ -18,8 +18,10 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -33,6 +35,7 @@
 #include <utility>
 
 #include "app/DragDrop.h"
+#include "app/Scale9EditorDialog.h"
 #include "app/atlas/PlistFramePickerDialog.h"
 #include "core/scene/BlendFactors.h"
 #include "renderer/AssetCache.h"
@@ -308,6 +311,99 @@ bool InspectorPanel::syncNodeSizeToTexture(const std::vector<int>& scenePath,
         doc_->session().setNodeAttr(scenePath, "Scale9Height", std::to_string(middleHeight));
     }
     return true;
+}
+
+void InspectorPanel::openScale9Editor(const std::vector<int>& scenePath) {
+    if (!doc_) return;
+    const csdstudio::core::SceneNode* node = doc_->session().nodeAt(scenePath);
+    if (!node) return;
+
+    const csdstudio::core::ResourceSpec* spec = nullptr;
+    if (node->ctype == "ButtonObjectData") {
+        if (!node->normalFileData.path.empty()) {
+            spec = &node->normalFileData;
+        } else if (!node->pressedFileData.path.empty()) {
+            spec = &node->pressedFileData;
+        }
+    } else {
+        spec = &node->fileData;
+    }
+
+    QImage image;
+    if (assetCache_ && spec && !spec->path.empty()) {
+        image = assetCache_->getSpriteImage(*spec);
+    }
+    if (image.isNull()) {
+        QMessageBox::information(
+            this, QStringLiteral("九宫格编辑器"),
+            QStringLiteral("当前节点没有可用的图片资源。\n请先设置图片/背景，再编辑九宫格边距。"));
+        return;
+    }
+
+    const int textureWidth = image.width();
+    const int textureHeight = image.height();
+
+    // The renderer and CSB exporter both read the center rect (Scale9OriginX/Y +
+    // Scale9Width/Height) first, so derive the four visible insets from it when
+    // present; otherwise fall back to the individual edge attributes.
+    int left = node->leftEdge;
+    int right = node->rightEdge;
+    int top = node->topEdge;
+    int bottom = node->bottomEdge;
+    if (node->scale9Width > 0.0f && node->scale9Height > 0.0f) {
+        left = static_cast<int>(std::lround(node->scale9OriginX > 0.0f
+                                                ? node->scale9OriginX
+                                                : node->leftEdge));
+        top = static_cast<int>(std::lround(node->scale9OriginY > 0.0f
+                                               ? node->scale9OriginY
+                                               : node->topEdge));
+        left = std::clamp(left, 0, textureWidth);
+        top = std::clamp(top, 0, textureHeight);
+        right = std::clamp(textureWidth - left -
+                               static_cast<int>(std::lround(node->scale9Width)),
+                           0, textureWidth - left);
+        bottom = std::clamp(textureHeight - top -
+                                static_cast<int>(std::lround(node->scale9Height)),
+                            0, textureHeight - top);
+    } else {
+        left = std::clamp(left, 0, textureWidth);
+        right = std::clamp(right, 0, textureWidth - left);
+        top = std::clamp(top, 0, textureHeight);
+        bottom = std::clamp(bottom, 0, textureHeight - top);
+    }
+
+    const QString resourceLabel = spec ? QString::fromStdString(spec->path) : QString();
+    Scale9EditorDialog dialog(image, node->scale9Enabled, left, right, top, bottom,
+                              QSizeF(node->size.x, node->size.y), resourceLabel, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    const std::string mergeKey = "scale9-editor";
+    const std::string editLabel = "编辑九宫格";
+    auto setAttr = [&](const char* name, const std::string& value) {
+        doc_->session().setNodeAttr(scenePath, name, value, editLabel, mergeKey);
+    };
+
+    setAttr("Scale9Enable",
+            csdstudio::core::CsdEditorSession::formatBool(dialog.scale9Enabled()));
+    if (dialog.scale9Enabled()) {
+        const int l = dialog.leftEdge();
+        const int r = dialog.rightEdge();
+        const int t = dialog.topEdge();
+        const int b = dialog.bottomEdge();
+        setAttr("LeftEage", std::to_string(l));
+        setAttr("Scale9OriginX", std::to_string(l));
+        setAttr("RightEage", std::to_string(r));
+        setAttr("TopEage", std::to_string(t));
+        setAttr("Scale9OriginY", std::to_string(t));
+        setAttr("BottomEage", std::to_string(b));
+        setAttr("Scale9Width", std::to_string(std::max(0, textureWidth - l - r)));
+        setAttr("Scale9Height", std::to_string(std::max(0, textureHeight - t - b)));
+    }
+    // Coalesce the attribute writes above into a single Ctrl+Z step.
+    doc_->session().sealMergeGroup();
+
+    emit propertyEdited();
+    scheduleInspectorRebuild();
 }
 
 void InspectorPanel::refreshInspector(bool forceRebuild) {
@@ -1377,6 +1473,13 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             }
         });
         s9Form->addRow(chkS9);
+
+        auto* btnScale9Editor = new QPushButton(QStringLiteral("九宫格编辑器（像素级）…"), s9Box);
+        btnScale9Editor->setToolTip(
+            QStringLiteral("在可缩放的源图上拖动四条边距参考线，并实时预览拉伸效果"));
+        connect(btnScale9Editor, &QPushButton::clicked, this,
+                [this, path]() { openScale9Editor(path); });
+        s9Form->addRow(btnScale9Editor);
 
         if (node.scale9Enabled) {
             auto* edgeRow = new QWidget(s9Box);

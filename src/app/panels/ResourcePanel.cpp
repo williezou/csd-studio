@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -19,6 +20,8 @@
 #include <QSet>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <functional>
+#include <memory>
 #include <utility>
 
 #include "app/CsdFileType.h"
@@ -37,7 +40,7 @@ QString normalizedFilePath(const QString& path) {
 }
 
 // File icon with a colored dot in its top-left corner. Used for the orange "packed
-// into a .csi atlas" marker and the Scene/Layer/Node type dot on .csd files.
+// into a .csi atlas" marker on image rows.
 QIcon iconWithCornerDot(const QIcon& base, const QColor& dotColor) {
     constexpr int kLogicalSize = 16;
     constexpr qreal kDpr = 2.0;
@@ -82,6 +85,51 @@ QColor csdTypeColor(CsdFileType type) {
         break;
     }
     return QColor(150, 156, 168); // gray
+}
+
+// Compact 16 px badge for a row: colored background with a single type letter.
+QIcon letterBadgeThumbnail(const QString& letter, const QColor& background) {
+    constexpr int kLogicalSide = 16;
+    constexpr int kDpr = 2;
+    const int px = kLogicalSide * kDpr;
+
+    QPixmap pm(px, px);
+    pm.fill(Qt::transparent);
+    const QColor foreground =
+        background.lightness() > 165 ? QColor(28, 30, 34) : QColor(255, 255, 255);
+
+    QPainter painter(&pm);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(background.darker(135), 1.0));
+    painter.setBrush(background);
+    painter.drawRoundedRect(QRectF(0.5, 0.5, px - 1.0, px - 1.0), 3.0 * kDpr, 3.0 * kDpr);
+
+    QFont font;
+    font.setBold(true);
+    font.setPixelSize(static_cast<int>(px * 0.62));
+    painter.setFont(font);
+    painter.setPen(foreground);
+    painter.drawText(QRect(0, 0, px, px), Qt::AlignCenter, letter);
+    painter.end();
+
+    pm.setDevicePixelRatio(kDpr);
+    return QIcon(pm);
+}
+
+QIcon csdTypeThumbnail(CsdFileType type) {
+    QString letter = QStringLiteral("?");
+    switch (type) {
+    case CsdFileType::Scene: letter = QStringLiteral("S"); break;
+    case CsdFileType::Layer: letter = QStringLiteral("L"); break;
+    case CsdFileType::Node: letter = QStringLiteral("N"); break;
+    case CsdFileType::Unknown: break;
+    }
+    return letterBadgeThumbnail(letter, csdTypeColor(type));
+}
+
+// .csi atlas project: "A" on violet so it stands apart from the S/L/N CSD badges.
+QIcon csiThumbnail() {
+    return letterBadgeThumbnail(QStringLiteral("A"), QColor(155, 123, 255));
 }
 
 constexpr int kResourceThumbnailSide = 16;
@@ -137,12 +185,6 @@ public:
         imageIconCache_.clear();
     }
 
-    void clearCaches() {
-        csdTypeCache_.clear();
-        csdTypeIconCache_.clear();
-        imageIconCache_.clear();
-    }
-
     QVariant data(const QModelIndex& index, int role) const override {
         if (index.isValid() && !isDir(index)) {
             const QString path = filePath(index);
@@ -157,15 +199,8 @@ public:
             if (path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) {
                 const CsdFileType type = csdTypeForPath(path, stampForPath());
                 if (type != CsdFileType::Unknown) {
-                    if (role == Qt::DisplayRole) {
-                        const QString base = QFileSystemModel::data(index, role).toString();
-                        if (!base.isEmpty()) {
-                            return QStringLiteral("%1  [%2]")
-                                .arg(base, csdFileTypeName(type));
-                        }
-                    } else if (role == Qt::DecorationRole) {
-                        return csdTypeIcon(
-                            QFileSystemModel::data(index, role).value<QIcon>(), type);
+                    if (role == Qt::DecorationRole) {
+                        return csdTypeIcon(type);
                     } else if (role == Qt::ToolTipRole) {
                         const QString base = QFileSystemModel::data(index, role).toString();
                         const QString typeLine =
@@ -175,8 +210,12 @@ public:
                 }
             }
 
-            if (role == Qt::DecorationRole && isPreviewImageFile(path)) {
-                const bool isAtlas = atlasSourceFiles_.contains(normalizedFilePath(path));
+            if (role == Qt::DecorationRole &&
+                path.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) {
+                return csiTypeIcon();
+            }
+
+            if (role == Qt::DecorationRole && isPreviewImageFile(path)) {                const bool isAtlas = atlasSourceFiles_.contains(normalizedFilePath(path));
                 const auto it = imageIconCache_.constFind(path);
                 if (it != imageIconCache_.constEnd() && it->stamp == stampForPath() &&
                     it->atlas == isAtlas) {
@@ -251,22 +290,25 @@ private:
         return type;
     }
 
-    QIcon csdTypeIcon(const QIcon& base, CsdFileType type) const {
-        // Never cache a dot-only fallback: it would replace every CSD file glyph
-        // for that type once the model hands out an empty base icon.
-        if (base.isNull()) return iconWithCornerDot(base, csdTypeColor(type));
+    QIcon csdTypeIcon(CsdFileType type) const {
         const int key = static_cast<int>(type);
         auto it = csdTypeIconCache_.constFind(key);
         if (it == csdTypeIconCache_.constEnd()) {
-            it = csdTypeIconCache_.insert(key, iconWithCornerDot(base, csdTypeColor(type)));
+            it = csdTypeIconCache_.insert(key, csdTypeThumbnail(type));
         }
         return it.value();
+    }
+
+    QIcon csiTypeIcon() const {
+        if (csiIconCache_.isNull()) csiIconCache_ = csiThumbnail();
+        return csiIconCache_;
     }
 
     QSet<QString> atlasSourceFiles_;
     mutable QHash<QString, CachedImageIcon> imageIconCache_;
     mutable QHash<QString, CachedCsdType> csdTypeCache_;
     mutable QHash<int, QIcon> csdTypeIconCache_;
+    mutable QIcon csiIconCache_;
 };
 
 // Sorts folders before files, then by name. QFileSystemModel interleaves both kinds in
@@ -321,28 +363,7 @@ ResourcePanel::ResourcePanel(QWidget* parent)
     filterEdit_->setClearButtonEnabled(true);
     layout->addWidget(filterEdit_);
 
-    fsModel_ = new ResourceFileSystemModel(this);
-    fsModel_->setNameFilters({
-        QStringLiteral("*.csd"),
-        QStringLiteral("*.csi"),
-        QStringLiteral("*.png"),
-        QStringLiteral("*.jpg"),
-        QStringLiteral("*.plist"),
-        QStringLiteral("*.fnt"),
-        QStringLiteral("*.ttf"),
-    });
-    fsModel_->setNameFilterDisables(false);
-
-    proxyModel_ = new ResourceSortProxyModel(this);
-    proxyModel_->setSourceModel(fsModel_);
-    proxyModel_->setRecursiveFilteringEnabled(true);
-    proxyModel_->setFilterCaseSensitivity(Qt::CaseInsensitive);
-    proxyModel_->setFilterKeyColumn(0);
-    proxyModel_->setSortCaseSensitivity(Qt::CaseInsensitive);
-    proxyModel_->setSortLocaleAware(true);
-
     treeView_ = new QTreeView(this);
-    treeView_->setModel(proxyModel_);
     treeView_->setHeaderHidden(true);
     treeView_->setSortingEnabled(true);
     treeView_->sortByColumn(0, Qt::AscendingOrder);
@@ -353,9 +374,7 @@ ResourcePanel::ResourcePanel(QWidget* parent)
     treeView_->setDragEnabled(true);
     treeView_->setDragDropMode(QAbstractItemView::DragOnly);
     treeView_->setDefaultDropAction(Qt::CopyAction);
-    for (int col = 1; col < 4; ++col) {
-        treeView_->setColumnHidden(col, true);
-    }
+    createModels();
     layout->addWidget(treeView_, 1);
 
     // Compact asset preview bar at bottom (shows image dimensions/thumbnail or CSD path)
@@ -376,15 +395,6 @@ ResourcePanel::ResourcePanel(QWidget* parent)
     previewMeta_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
     prevLayout->addWidget(previewMeta_, 1);
     layout->addWidget(previewBox);
-
-    connect(filterEdit_, &QLineEdit::textChanged, proxyModel_, &QSortFilterProxyModel::setFilterFixedString);
-
-    connect(treeView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
-            [this](const QModelIndex& current, const QModelIndex& /*previous*/) {
-                if (!current.isValid()) return;
-                const QModelIndex srcIdx = proxyModel_->mapToSource(current);
-                updatePreviewForPath(fsModel_->filePath(srcIdx));
-            });
 
     treeView_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(treeView_, &QTreeView::customContextMenuRequested, this,
@@ -411,6 +421,139 @@ ResourcePanel::ResourcePanel(QWidget* parent)
 }
 
 ResourcePanel::~ResourcePanel() = default;
+
+void ResourcePanel::createModels() {
+    fsModel_ = new ResourceFileSystemModel(this);
+    fsModel_->setNameFilters({
+        QStringLiteral("*.csd"),
+        QStringLiteral("*.csi"),
+        QStringLiteral("*.png"),
+        QStringLiteral("*.jpg"),
+        QStringLiteral("*.jpeg"),
+        QStringLiteral("*.bmp"),
+        QStringLiteral("*.webp"),
+        QStringLiteral("*.tiff"),
+        QStringLiteral("*.plist"),
+        QStringLiteral("*.fnt"),
+        QStringLiteral("*.ttf"),
+    });
+    fsModel_->setNameFilterDisables(false);
+
+    proxyModel_ = new ResourceSortProxyModel(this);
+    proxyModel_->setSourceModel(fsModel_);
+    proxyModel_->setRecursiveFilteringEnabled(true);
+    proxyModel_->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    proxyModel_->setFilterKeyColumn(0);
+    proxyModel_->setSortCaseSensitivity(Qt::CaseInsensitive);
+    proxyModel_->setSortLocaleAware(true);
+
+    treeView_->setModel(proxyModel_);
+    treeView_->sortByColumn(0, Qt::AscendingOrder);
+    // setModel() re-creates the header's sections, so hide the Size / Type / Date
+    // columns again; only the name column is wanted here.
+    for (int col = 1; col < 4; ++col) {
+        treeView_->setColumnHidden(col, true);
+    }
+
+    if (filterEdit_) {
+        connect(filterEdit_, &QLineEdit::textChanged, proxyModel_,
+                &QSortFilterProxyModel::setFilterFixedString);
+        proxyModel_->setFilterFixedString(filterEdit_->text());
+    }
+    // The view owns a fresh selection model after setModel(), so re-wire the
+    // preview to it every time the models are re-created.
+    connect(treeView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this](const QModelIndex& current, const QModelIndex& /*previous*/) {
+                if (!current.isValid()) return;
+                const QModelIndex srcIdx = proxyModel_->mapToSource(current);
+                updatePreviewForPath(fsModel_->filePath(srcIdx));
+            });
+}
+
+QString ResourcePanel::selectedFilePath() const {
+    if (!treeView_ || !proxyModel_ || !fsModel_) return {};
+    const QModelIndex current = treeView_->currentIndex();
+    if (!current.isValid()) return {};
+    const QModelIndex srcIdx = proxyModel_->mapToSource(current);
+    return srcIdx.isValid() ? fsModel_->filePath(srcIdx) : QString();
+}
+
+QStringList ResourcePanel::expandedFilePaths() const {
+    QStringList paths;
+    if (!treeView_ || !proxyModel_ || !fsModel_) return paths;
+    std::function<void(const QModelIndex&)> walk = [&](const QModelIndex& parent) {
+        const int rows = proxyModel_->rowCount(parent);
+        for (int row = 0; row < rows; ++row) {
+            const QModelIndex index = proxyModel_->index(row, 0, parent);
+            if (!treeView_->isExpanded(index)) continue;
+            const QModelIndex srcIdx = proxyModel_->mapToSource(index);
+            if (srcIdx.isValid()) paths.append(fsModel_->filePath(srcIdx));
+            walk(index);
+        }
+    };
+    walk(treeView_->rootIndex());
+    return paths;
+}
+
+void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
+                                     const QString& currentPath) {
+    if (!treeView_ || !proxyModel_ || !fsModel_) return;
+    for (const QString& path : expandedPaths) {
+        const QModelIndex srcIdx = fsModel_->index(path);
+        if (!srcIdx.isValid()) continue;
+        const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
+        if (proxyIdx.isValid()) {
+            treeView_->expand(proxyIdx);
+            // Expanding only schedules a layout; ask for the children explicitly so a
+            // restore that happens before the view is laid out still populates them.
+            proxyModel_->fetchMore(proxyIdx);
+        }
+    }
+    if (currentPath.isEmpty()) return;
+    const QModelIndex srcIdx = fsModel_->index(currentPath);
+    if (!srcIdx.isValid()) return;
+    const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
+    if (!proxyIdx.isValid()) return;
+    treeView_->setCurrentIndex(proxyIdx);
+    treeView_->scrollTo(proxyIdx);
+}
+
+void ResourcePanel::rebuildModel() {
+    if (rootPath_.isEmpty() || !QFileInfo(rootPath_).isDir()) return;
+    const QString currentPath = selectedFilePath();
+    const QStringList expandedPaths = expandedFilePaths();
+
+    // QFileSystemModel only refreshes directories its watcher still covers; when a
+    // change slips past it (too many watches, an unmounted/remounted volume, ...)
+    // there is no public API to force a re-read. Re-creating the models re-scans.
+    treeView_->setModel(nullptr);
+    delete proxyModel_;
+    proxyModel_ = nullptr;
+    delete fsModel_;
+    fsModel_ = nullptr;
+    createModels();
+
+    const QModelIndex srcRoot = fsModel_->setRootPath(rootPath_);
+    treeView_->setRootIndex(proxyModel_->mapFromSource(srcRoot));
+    restoreViewState(expandedPaths, currentPath);
+
+    // A fresh model populates directories asynchronously, so saved indexes may not
+    // resolve yet. Restore once more as soon as the root directory has been read.
+    const QString rootAbs = QFileInfo(rootPath_).absoluteFilePath();
+    auto connection = std::make_shared<QMetaObject::Connection>();
+    *connection = connect(fsModel_, &QFileSystemModel::directoryLoaded, this,
+                          [this, connection, expandedPaths, currentPath, rootAbs](
+                              const QString& loadedPath) {
+                              if (!fsModel_ ||
+                                  QFileInfo(loadedPath).absoluteFilePath() != rootAbs) {
+                                  return;
+                              }
+                              disconnect(*connection);
+                              restoreViewState(expandedPaths, currentPath);
+                          });
+
+    refreshAtlasMarkers();
+}
 
 void ResourcePanel::showContextMenu(const QPoint& pos) {
     const QModelIndex proxyIndex = treeView_->indexAt(pos);
@@ -486,6 +629,7 @@ void ResourcePanel::createFolder(const QString& targetDir) {
                              QStringLiteral("无法创建文件夹：%1").arg(QDir::toNativeSeparators(dir.filePath(name))));
         return;
     }
+    refresh();
     emit statusMessage(QStringLiteral("已新建文件夹：%1")
                            .arg(QDir::toNativeSeparators(dir.filePath(name))));
 }
@@ -519,6 +663,7 @@ void ResourcePanel::importResources(const QString& targetDir) {
         }
         ++imported;
     }
+    if (imported > 0) refresh();
     emit statusMessage(QStringLiteral("已导入 %1 个资源到 %2%3")
                            .arg(imported, 0)
                            .arg(QDir::toNativeSeparators(targetDir))
@@ -535,11 +680,7 @@ void ResourcePanel::revealInFinder(const QString& path) {
 void ResourcePanel::refresh() {
     if (rootPath_.isEmpty()) return;
     const QString root = rootPath_;
-    fsModel_->setRootPath(QString());
-    static_cast<ResourceFileSystemModel*>(fsModel_)->clearCaches();
-    const QModelIndex srcRoot = fsModel_->setRootPath(root);
-    treeView_->setRootIndex(proxyModel_->mapFromSource(srcRoot));
-    refreshAtlasMarkers();
+    rebuildModel();
     emit statusMessage(QStringLiteral("已刷新资源目录：%1").arg(QDir::toNativeSeparators(root)));
 }
 
@@ -564,10 +705,7 @@ void ResourcePanel::setRootPath(const QString& rootDir) {
     rootLabel_->setText(dir.dirName() + QStringLiteral(" (") + rootDir + QStringLiteral(")"));
     rootLabel_->setToolTip(rootDir);
 
-    static_cast<ResourceFileSystemModel*>(fsModel_)->clearCaches();
-    const QModelIndex srcRoot = fsModel_->setRootPath(rootDir);
-    treeView_->setRootIndex(proxyModel_->mapFromSource(srcRoot));
-    refreshAtlasMarkers();
+    rebuildModel();
 }
 
 void ResourcePanel::updatePreviewForPath(const QString& filePath) {

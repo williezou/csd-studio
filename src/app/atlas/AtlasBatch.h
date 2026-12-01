@@ -36,4 +36,19 @@ struct AtlasBatchOptions {
 AtlasBatchResult generateAllAtlases(const core::WorkspacePaths& paths,
                                     const AtlasBatchOptions& options = {});
 
+struct AtlasEnsureResult {
+    bool ok = false;
+    // True when the atlas was missing and has just been packed from its .csi.
+    bool generated = false;
+    QString csiPath;      // Absolute .csi that was packed (when generated)
+    QString plistPath;    // Workspace-relative .plist that was requested
+    QString error;
+};
+
+// Makes sure the atlas at `plistRelative` (workspace-relative, e.g.
+// "ui/atlas.plist") exists together with its texture. If it has never been
+// exported, packs the matching `<name>.csi` from the cocosstudio root into res.
+AtlasEnsureResult ensureAtlasForPlist(const core::WorkspacePaths& paths,
+                                      const QString& plistRelative);
+
 } // namespace csdstudio::app

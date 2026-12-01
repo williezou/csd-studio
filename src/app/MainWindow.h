@@ -93,6 +93,9 @@ private:
     void onSaveCurrent();
     bool onSaveAll();
     void onExportCurrentCsb();
+    // Packs any CSD-referenced atlas that has never been exported into the workspace
+    // res root, so the exported CSB finds its .plist and texture.
+    void ensureReferencedAtlases(const QStringList& atlasPlists);
     // Workspace-wide operations (all `.csd` under the mounted cocosstudio root).
     void onExportAllCsb();
     void onCheckWorkspace();

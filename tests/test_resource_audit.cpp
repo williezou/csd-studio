@@ -63,6 +63,8 @@ int main() {
     const QString resRoot = root + QStringLiteral("/res");
 
     CHECK(writeFile(csdRoot + QStringLiteral("/img/a.png"), QByteArray(8, '\0')));
+    // Exists as a packing source only; it must not be exported next to the atlas.
+    CHECK(writeFile(csdRoot + QStringLiteral("/img/subonly.png"), QByteArray(8, '\0')));
     CHECK(writeFile(resRoot + QStringLiteral("/atlas/foo.png"), QByteArray(8, '\0')));
     CHECK(writeFile(resRoot + QStringLiteral("/atlas/foo.plist"),
                     plistWithFrames(QStringLiteral("foo.png"), QStringLiteral("foo/a.png"))));
@@ -76,6 +78,7 @@ int main() {
         "<Root>\n"
         "  <AbstractNodeData Name=\"sp\" ctype=\"SpriteObjectData\">\n"
         "    <FileData Type=\"Normal\" Path=\"img/a.png\" Plist=\"\" />\n"
+        "    <FileData Type=\"MarkedSubImage\" Path=\"img/subonly.png\" Plist=\"atlas/foo.plist\" />\n"
         "    <FileData Type=\"MarkedSubImage\" Path=\"foo/a.png\" Plist=\"atlas/foo.plist\" />\n"
         "    <FileData Type=\"MarkedSubImage\" Path=\"img/a.png\" Plist=\"atlas/missing.plist\" />\n"
         "    <FileData Type=\"Normal\" Path=\"img/a.png\" Plist=\"atlas/stale.plist\" />\n"
@@ -127,7 +130,7 @@ int main() {
 
     const ResourceAuditResult audit = auditWorkspaceResources(paths);
     CHECK(audit.scannedDocuments == 4);
-    CHECK(audit.checkedReferences == 12);
+    CHECK(audit.checkedReferences == 13);
     CHECK(countKind(audit, ResourceIssueKind::MissingFile) == 3);   // CSD + CSI + no-Plist
     CHECK(countKind(audit, ResourceIssueKind::MissingSubCsd) == 1);
     CHECK(countKind(audit, ResourceIssueKind::MissingPlist) == 1);
@@ -150,7 +153,7 @@ int main() {
     // Directory target matches files inside it.
     const QVector<ResourceReference> dirRefs =
         findReferencesTo(paths, csdRoot + QStringLiteral("/img"));
-    CHECK(dirRefs.size() == 2);
+    CHECK(dirRefs.size() == 3);
 
     // Atlas plist: referenced by good.csd and bad.csd.
     const QVector<ResourceReference> plistRefs =
@@ -170,6 +173,10 @@ int main() {
     CHECK(docAssets.contains(QStringLiteral("img/a.png")));
     CHECK(docAssets.contains(QStringLiteral("atlas/foo.plist")));
     CHECK(docAssets.contains(QStringLiteral("atlas/foo.png")));
+    // MarkedSubImage Path is a packing source, not a runtime file.
+    CHECK(!docAssets.contains(QStringLiteral("img/subonly.png")));
+    // Atlas projects themselves contribute no loose source images.
+    CHECK(collectDocumentAssets(paths, csi).isEmpty());
 
     // Exporting the document's resources materializes the plist texture too.
     const QString outDir = root + QStringLiteral("/export");
