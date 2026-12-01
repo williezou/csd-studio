@@ -15,9 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-arm64
-            arch: arm64
+          # `macos-15` is the arm64 runner; `macos-15-arm64` is not a valid label.
+          # Intel x64 needs the explicit `-intel` label.
           - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
             arch: x86_64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -54,7 +56,7 @@ jobs:
   publish:
     name: Publish release
     needs: build
-    runs-on: macos-15-arm64
+    runs-on: macos-15
     steps:
       - name: Download DMGs
         uses: actions/download-artifact@v4
