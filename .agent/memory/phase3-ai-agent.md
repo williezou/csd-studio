@@ -13,7 +13,7 @@ metadata:
 
 不是让模型直接生成整份 XML。**模型负责视觉判断、控件语义、命名和布局决策；机械操作由本地确定性工具完成。**
 
-## 当前基线（2026-12-01，v1.2.1）
+## 当前基线（2026-12-01，v1.3.0）
 
 AI 功能尚未开始写代码，当前处于设计讨论阶段。编辑器侧已有的可复用能力和近期修复如下。
 
@@ -30,7 +30,7 @@ AI 功能尚未开始写代码，当前处于设计讨论阶段。编辑器侧�
 
 ### 发布基线
 
-- v1.2.0、v1.2.1 已通过 GitHub Actions 发布 arm64 / x86_64 DMG。
+- v1.2.0、v1.2.1、v1.3.0 已通过 GitHub Actions 发布 arm64 / x86_64 DMG。
 - runner 标签：`macos-15` 是 arm64，Intel 用 `macos-15-intel`；`macos-15-arm64` 无效。
 - 发布 job 使用 `ubuntu-latest`，避免 macOS runner 排队导致 publish 卡在 queued。
 
