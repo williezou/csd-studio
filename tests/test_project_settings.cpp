@@ -53,9 +53,12 @@ int main(int argc, char** argv) {
         ("csdstudio_settings_" + std::to_string(
                                      std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root / "cocosstudio");
+    // WorkspacePaths canonicalizes every path it exposes (on macOS /var is a symlink to
+    // /private/var), so expected cfg paths must be canonical too.
+    const fs::path rootCanon = fs::weakly_canonical(root);
     const fs::path projectDir = root;
-    const fs::path cfgA = projectDir / "alpha.cfg";
-    const fs::path cfgB = projectDir / "beta.cfg";
+    const fs::path cfgA = rootCanon / "alpha.cfg";
+    const fs::path cfgB = rootCanon / "beta.cfg";
     writeFile(cfgA, cfgText("1334 * 750", "res/"));
     writeFile(cfgB, cfgText("960 * 640", "res1/"));
     writeFile(projectDir / "alpha.ccs", "<Solution />");

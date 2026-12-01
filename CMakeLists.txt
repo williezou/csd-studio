@@ -122,8 +122,6 @@ enable_testing()
 add_executable(test_csdstudio_core
     tests/test_csdstudio_core.cpp
 )
-# The suite is assertion-based; keep asserts alive even in Release builds.
-target_compile_options(test_csdstudio_core PRIVATE -UNDEBUG)
 target_link_libraries(test_csdstudio_core PRIVATE csdstudio_core csd2csb_lib)
 add_test(NAME test_csdstudio_core COMMAND test_csdstudio_core)
 
@@ -205,3 +203,19 @@ target_include_directories(test_project_settings PRIVATE
 )
 target_link_libraries(test_project_settings PRIVATE csdstudio_core Qt6::Core)
 add_test(NAME test_project_settings COMMAND test_project_settings)
+
+# Every suite is assertion-based; keep asserts alive in all build types. Release would
+# otherwise compile them out (NDEBUG) and ctest would pass without running any check.
+set(CSDSTUDIO_TEST_TARGETS
+    test_csdstudio_core
+    test_sprite_sheet_document
+    test_atlas_packer
+    test_atlas_exporter
+    test_plist_atlas
+    test_resource_audit
+    test_atlas_batch
+    test_project_settings
+)
+foreach(test_target IN LISTS CSDSTUDIO_TEST_TARGETS)
+    target_compile_options(${test_target} PRIVATE -UNDEBUG)
+endforeach()
