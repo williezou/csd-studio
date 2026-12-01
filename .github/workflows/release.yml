@@ -56,7 +56,9 @@ jobs:
   publish:
     name: Publish release
     needs: build
-    runs-on: macos-15
+    # Publishing only downloads artifacts and calls the GitHub API; a Linux
+    # runner is faster to schedule than a macOS one and avoids queue pile-ups.
+    runs-on: ubuntu-latest
     steps:
       - name: Download DMGs
         uses: actions/download-artifact@v4
