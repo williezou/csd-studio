@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QFileInfo>
 #include <QMouseEvent>
@@ -76,6 +77,7 @@ int main(int argc, char* argv[]) {
     QString smokeDropCtype;
     QString smokeAtlasPlist;
     QString smokeAtlasFrame;
+    QString smokePreviewDevice;
     double smokeDropX = 0.0;
     double smokeDropY = 0.0;
     bool smokeDropCommit = true;
@@ -130,6 +132,8 @@ int main(int argc, char* argv[]) {
             smokeContextMenu = true;
         } else if (arg == QLatin1String("--smoke-help-menu")) {
             smokeHelpMenu = true;
+        } else if (arg == QLatin1String("--smoke-preview") && i + 1 < argc) {
+            smokePreviewDevice = QString::fromLocal8Bit(argv[++i]);
         } else if ((arg.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive) ||
                     arg.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) &&
                    QFileInfo::exists(arg)) {
@@ -158,8 +162,27 @@ int main(int argc, char* argv[]) {
     if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || smokeHelpMenu ||
         !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() ||
         !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty() ||
-        !smokeAtlasPlist.isEmpty() || smokeAtlasClickRow >= 0 || !smokeImageViewer.isEmpty()) {
+        !smokeAtlasPlist.isEmpty() || smokeAtlasClickRow >= 0 || !smokeImageViewer.isEmpty() ||
+        !smokePreviewDevice.isEmpty()) {
         app.setProperty("csdstudioSmoke", true);
+    }
+
+    if (!smokePreviewDevice.isEmpty()) {
+        QTimer::singleShot(250, &win, [&win, smokePreviewDevice]() {
+            auto* combo = win.findChild<QComboBox*>(
+                QStringLiteral("comboPreviewResolution"));
+            if (!combo) {
+                qCritical("--smoke-preview failed: preview combo not found");
+                return;
+            }
+            const int index = combo->findText(smokePreviewDevice, Qt::MatchContains);
+            if (index < 0) {
+                qCritical("--smoke-preview failed: no preset matching '%s'",
+                          smokePreviewDevice.toLocal8Bit().constData());
+                return;
+            }
+            combo->setCurrentIndex(index);
+        });
     }
 
     // Simulate a widget drag-drop from the 控件 panel at a viewport-local point.

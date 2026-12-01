@@ -626,16 +626,38 @@ void MainWindow::setupMenusAndToolbar() {
     // 多分辨率适配预览：按百分比/拉伸/贴边重新排布，不改写文档。
     auto* previewCombo = new QComboBox(tb);
     previewCombo->setObjectName(QStringLiteral("comboPreviewResolution"));
-    previewCombo->setToolTip(QStringLiteral("多分辨率预览：只改变画布排布，不写入 CSD"));
-    previewCombo->addItem(QStringLiteral("适配预览：关闭"), QSize());
-    previewCombo->addItem(QStringLiteral("1136 × 640"), QSize(1136, 640));
-    previewCombo->addItem(QStringLiteral("1334 × 750"), QSize(1334, 750));
-    previewCombo->addItem(QStringLiteral("750 × 1334"), QSize(750, 1334));
-    previewCombo->addItem(QStringLiteral("1600 × 900"), QSize(1600, 900));
-    previewCombo->addItem(QStringLiteral("2048 × 1536"), QSize(2048, 1536));
-    previewCombo->addItem(QStringLiteral("2208 × 1242"), QSize(2208, 1242));
+    previewCombo->setToolTip(
+        QStringLiteral("多分辨率预览：只改变画布排布，不写入 CSD；iPad 预设会绘制设备边框"));
+    auto addPreviewPreset = [previewCombo](const QString& label, const QSize& size,
+                                           const QString& device) {
+        previewCombo->addItem(label, size);
+        previewCombo->setItemData(previewCombo->count() - 1, device, Qt::UserRole + 1);
+    };
+    addPreviewPreset(QStringLiteral("适配预览：关闭"), QSize(), QString());
+    addPreviewPreset(QStringLiteral("iPhone 5 1136×640"), QSize(1136, 640),
+                     QStringLiteral("iPhone 5"));
+    addPreviewPreset(QStringLiteral("iPhone 6/7/8 1334×750"), QSize(1334, 750),
+                     QStringLiteral("iPhone"));
+    addPreviewPreset(QStringLiteral("iPhone Plus 2208×1242"), QSize(2208, 1242),
+                     QStringLiteral("iPhone Plus"));
+    addPreviewPreset(QStringLiteral("iPad 2048×1536"), QSize(2048, 1536),
+                     QStringLiteral("iPad"));
+    addPreviewPreset(QStringLiteral("iPad 10.2\" 2160×1620"), QSize(2160, 1620),
+                     QStringLiteral("iPad 10.2\""));
+    addPreviewPreset(QStringLiteral("iPad Air 2360×1640"), QSize(2360, 1640),
+                     QStringLiteral("iPad Air"));
+    addPreviewPreset(QStringLiteral("iPad Pro 11\" 2388×1668"), QSize(2388, 1668),
+                     QStringLiteral("iPad Pro 11\""));
+    addPreviewPreset(QStringLiteral("iPad Pro 12.9\" 2732×2048"), QSize(2732, 2048),
+                     QStringLiteral("iPad Pro 12.9\""));
+    addPreviewPreset(QStringLiteral("竖屏 750×1334"), QSize(750, 1334),
+                     QStringLiteral("竖屏"));
+    addPreviewPreset(QStringLiteral("通用 1600×900"), QSize(1600, 900),
+                     QStringLiteral("通用"));
     connect(previewCombo, &QComboBox::currentIndexChanged, this, [this, previewCombo](int) {
         viewport_->setPreviewResolution(previewCombo->currentData().toSize());
+        viewport_->setPreviewDeviceName(
+            previewCombo->currentData(Qt::UserRole + 1).toString());
     });
     tb->addWidget(previewCombo);
 

@@ -52,6 +52,8 @@ add_executable(CSDStudio
     src/app/main.cpp
     src/app/EditorDocument.h
     src/app/EditorDocument.cpp
+    src/app/CsdFileType.h
+    src/app/CsdFileType.cpp
     src/app/DragDrop.h
     src/app/ResourceAudit.h
     src/app/ResourceAudit.cpp
@@ -187,6 +189,16 @@ target_include_directories(test_resource_audit PRIVATE
 target_link_libraries(test_resource_audit PRIVATE csdstudio_core Qt6::Core)
 add_test(NAME test_resource_audit COMMAND test_resource_audit)
 
+add_executable(test_csd_file_type
+    tests/test_csd_file_type.cpp
+    src/app/CsdFileType.cpp
+)
+target_include_directories(test_csd_file_type PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_csd_file_type PRIVATE Qt6::Core)
+add_test(NAME test_csd_file_type COMMAND test_csd_file_type)
+
 add_executable(test_atlas_batch
     tests/test_atlas_batch.cpp
     src/app/atlas/AtlasBatch.cpp
@@ -220,6 +232,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_atlas_exporter
     test_plist_atlas
     test_resource_audit
+    test_csd_file_type
     test_atlas_batch
     test_project_settings
 )

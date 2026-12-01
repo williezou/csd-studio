@@ -15,6 +15,7 @@ class ResourcePanel : public QWidget {
 
 public:
     explicit ResourcePanel(QWidget* parent = nullptr);
+    ~ResourcePanel() override;
 
     void setRootPath(const QString& rootDir);
     QString rootPath() const { return rootPath_; }

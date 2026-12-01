@@ -117,7 +117,33 @@ void SceneViewport::setDesignResolution(QSize res) {
 
 void SceneViewport::setPreviewResolution(QSize res) {
     previewRes_ = res.isValid() && res.width() > 0 && res.height() > 0 ? res : QSize();
+    if (!previewRes_.isValid()) previewDeviceName_.clear();
+    if (doc_) {
+        // Refit so the target device frame and the design frame stay visible after
+        // switching presets (large iPad resolutions otherwise sit outside the view).
+        doc_->setCameraInitialized(false);
+        zoomToFit();
+    }
     update();
+}
+
+void SceneViewport::setPreviewDeviceName(const QString& name) {
+    if (previewDeviceName_ == name) return;
+    previewDeviceName_ = name;
+    update();
+}
+
+QSizeF SceneViewport::previewVisibleSize() const {
+    if (!previewRes_.isValid() || previewRes_.width() <= 0 || previewRes_.height() <= 0) {
+        return {};
+    }
+    const double frameW = previewRes_.width();
+    const double frameH = previewRes_.height();
+    // main.js: fixed-height design resolution, width follows the frame aspect.
+    // 16:10 and narrower use 1000 high (4:3 style), wider screens use 750.
+    const double designHeight = (frameW / frameH <= 16.0 / 10.0) ? 1000.0 : 750.0;
+    const double factor = designHeight / frameH;
+    return QSizeF(frameW * factor, designHeight);
 }
 
 void SceneViewport::computeAdaptedNodeLayout(const csdstudio::core::SceneNode& node,
@@ -128,48 +154,99 @@ void SceneViewport::computeAdaptedNodeLayout(const csdstudio::core::SceneNode& n
     const double parentH = parentSize.height();
     if (parentW <= 1.0 || parentH <= 1.0) return;
 
+    // Mirrors cocos2d-x ui::LayoutComponent::refreshLayout(), which is what the
+    // runtime uses for CSD 3.10 nodes after ui::Helper::doLayout().
+    enum class HEdge { None, Left, Right, Center };
+    enum class VEdge { None, Bottom, Top, Center };
+    HEdge hEdge = HEdge::None;
+    if (node.horizontalEdge == "LeftEdge") hEdge = HEdge::Left;
+    else if (node.horizontalEdge == "RightEdge") hEdge = HEdge::Right;
+    else if (node.horizontalEdge == "BothEdge") hEdge = HEdge::Center;
+    VEdge vEdge = VEdge::None;
+    if (node.verticalEdge == "BottomEdge") vEdge = VEdge::Bottom;
+    else if (node.verticalEdge == "TopEdge") vEdge = VEdge::Top;
+    else if (node.verticalEdge == "BothEdge") vEdge = VEdge::Center;
+
+    // The loader applies position-percent flags before edges; a non-None edge
+    // clears the matching flag, so an edge wins over percent positioning.
+    const bool usePosPercentX = node.posPercentXEnabled && hEdge == HEdge::None;
+    const bool usePosPercentY = node.posPercentYEnabled && vEdge == VEdge::None;
+
     double w = sizeInOut->width();
     double h = sizeInOut->height();
+    double x = positionInOut->x();
+    double y = positionInOut->y();
     const double ax = node.anchorPoint.x;
     const double ay = node.anchorPoint.y;
 
-    const bool leftEdge = node.horizontalEdge == "LeftEdge" || node.horizontalEdge == "BothEdge";
-    const bool rightEdge = node.horizontalEdge == "RightEdge" || node.horizontalEdge == "BothEdge";
-    const bool bottomEdge = node.verticalEdge == "BottomEdge" || node.verticalEdge == "BothEdge";
-    const bool topEdge = node.verticalEdge == "TopEdge" || node.verticalEdge == "BothEdge";
-
-    // 1. Percent size, 2. stretch (BothEdge consumes both margins).
-    if (node.sizePercentXEnabled) w = node.preSize.x * parentW;
-    if (node.sizePercentYEnabled) h = node.preSize.y * parentH;
-    if (node.stretchWidthEnabled && node.horizontalEdge == "BothEdge") {
-        w = std::max(0.0, parentW - node.leftMargin - node.rightMargin);
-    }
-    if (node.stretchHeightEnabled && node.verticalEdge == "BothEdge") {
-        h = std::max(0.0, parentH - node.bottomMargin - node.topMargin);
-    }
-    w = std::max(0.0, w);
-    h = std::max(0.0, h);
-
-    // Position: percent wins; otherwise an edge keeps its margin fixed.
-    double x = positionInOut->x();
-    double y = positionInOut->y();
-    if (node.posPercentXEnabled) {
-        x = node.prePosition.x * parentW;
-    } else if (rightEdge && !leftEdge) {
-        x = parentW - node.rightMargin - (1.0 - ax) * w;
-    } else if (leftEdge) {
+    switch (hEdge) {
+    case HEdge::None:
+        if (node.stretchWidthEnabled) {
+            w = parentW * node.preSize.x;
+            x = node.leftMargin + ax * w;
+        } else {
+            if (usePosPercentX) x = parentW * node.prePosition.x;
+            if (node.sizePercentXEnabled) w = parentW * node.preSize.x;
+        }
+        break;
+    case HEdge::Left:
+        if (node.sizePercentXEnabled || node.stretchWidthEnabled) {
+            w = parentW * node.preSize.x;
+        }
         x = node.leftMargin + ax * w;
+        break;
+    case HEdge::Right:
+        if (node.sizePercentXEnabled || node.stretchWidthEnabled) {
+            w = parentW * node.preSize.x;
+        }
+        x = parentW - (node.rightMargin + (1.0 - ax) * w);
+        break;
+    case HEdge::Center:
+        if (node.stretchWidthEnabled) {
+            w = std::max(0.0, parentW - node.leftMargin - node.rightMargin);
+            x = node.leftMargin + ax * w;
+        } else {
+            if (node.sizePercentXEnabled) w = parentW * node.preSize.x;
+            x = parentW * node.prePosition.x;
+        }
+        break;
     }
-    if (node.posPercentYEnabled) {
-        y = node.prePosition.y * parentH;
-    } else if (topEdge && !bottomEdge) {
-        y = parentH - node.topMargin - (1.0 - ay) * h;
-    } else if (bottomEdge) {
+
+    switch (vEdge) {
+    case VEdge::None:
+        if (node.stretchHeightEnabled) {
+            h = parentH * node.preSize.y;
+            y = node.bottomMargin + ay * h;
+        } else {
+            if (usePosPercentY) y = parentH * node.prePosition.y;
+            if (node.sizePercentYEnabled) h = parentH * node.preSize.y;
+        }
+        break;
+    case VEdge::Bottom:
+        if (node.sizePercentYEnabled || node.stretchHeightEnabled) {
+            h = parentH * node.preSize.y;
+        }
         y = node.bottomMargin + ay * h;
+        break;
+    case VEdge::Top:
+        if (node.sizePercentYEnabled || node.stretchHeightEnabled) {
+            h = parentH * node.preSize.y;
+        }
+        y = parentH - (node.topMargin + (1.0 - ay) * h);
+        break;
+    case VEdge::Center:
+        if (node.stretchHeightEnabled) {
+            h = std::max(0.0, parentH - node.topMargin - node.bottomMargin);
+            y = node.bottomMargin + ay * h;
+        } else {
+            if (node.sizePercentYEnabled) h = parentH * node.preSize.y;
+            y = parentH * node.prePosition.y;
+        }
+        break;
     }
 
     *positionInOut = QPointF(x, y);
-    *sizeInOut = QSizeF(w, h);
+    *sizeInOut = QSizeF(std::max(0.0, w), std::max(0.0, h));
 }
 
 void SceneViewport::setShowGrid(bool show) {
@@ -256,6 +333,16 @@ void SceneViewport::zoomToFit() {
                 centerY = 0.0;
             }
         }
+    }
+
+    // When a multi-resolution preview is active, fit the adapted stage (the engine's
+    // design-resolution space for this device) plus the design frame.
+    if (previewRes_.isValid()) {
+        const QSizeF visible = previewVisibleSize();
+        targetW = std::max({targetW, static_cast<double>(designRes_.width()), visible.width()});
+        targetH = std::max({targetH, static_cast<double>(designRes_.height()), visible.height()});
+        centerX = targetW * 0.5;
+        centerY = targetH * 0.5;
     }
 
     const double z = std::clamp(std::min(availW / targetW, availH / targetH), kMinZoom, 2.0);
@@ -394,6 +481,7 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
                           1.0f,
                           true,
                           0);
+        drawPreviewOverlay(painter);
         drawGuides(painter);
         drawSelectionGizmo(painter);
         drawDropPreview(painter);
@@ -442,10 +530,13 @@ void SceneViewport::drawStageBackdrop(QPainter& p) {
         }
     }
 
-    // Design resolution frame: if root has explicit Size > 0 use root Size, else dashed reference frame
+    // Design resolution frame: when adapting, the stage is the engine's visible
+    // design resolution for the selected device; otherwise use the document frame.
     QSizeF frameSz(designRes_.width(), designRes_.height());
     bool isNodeCsd = false;
-    if (const auto* root = doc_->session().sceneRoot()) {
+    if (previewRes_.isValid()) {
+        frameSz = previewVisibleSize();
+    } else if (const auto* root = doc_->session().sceneRoot()) {
         if (root->size.x > 1.0f && root->size.y > 1.0f) {
             frameSz = QSizeF(root->size.x, root->size.y);
         } else {
@@ -469,28 +560,80 @@ void SceneViewport::drawStageBackdrop(QPainter& p) {
         p.drawRect(QRectF(tl, br));
     }
 
-    // Multi-resolution preview: outline the target resolution on top of the design frame.
-    if (previewRes_.isValid()) {
-        const QPointF tl = worldToScreen(QPointF(0, previewRes_.height()));
-        const QPointF br = worldToScreen(QPointF(previewRes_.width(), 0));
-        const QRectF previewRect(tl, br);
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor(255, 150, 60, 230), 1.6, Qt::DashLine));
-        p.drawRect(previewRect);
-        QFont labelFont = p.font();
-        labelFont.setPixelSize(10);
-        p.setFont(labelFont);
-        p.setPen(QColor(255, 172, 92));
-        p.drawText(previewRect.topLeft() + QPointF(4.0, -5.0),
-                   QStringLiteral("预览 %1 × %2").arg(previewRes_.width()).arg(previewRes_.height()));
-    }
-
     // World origin (0, 0) X (red) and Y (green) axes matching Cocos Studio
     const QPointF originScreen = worldToScreen(QPointF(0, 0));
     p.setPen(QPen(QColor(185, 65, 65, 180), 1.2));
     p.drawLine(QPointF(0, originScreen.y()), QPointF(width(), originScreen.y()));
     p.setPen(QPen(QColor(65, 165, 85, 180), 1.2));
     p.drawLine(QPointF(originScreen.x(), 0), QPointF(originScreen.x(), height()));
+}
+
+void SceneViewport::drawPreviewOverlay(QPainter& p) {
+    if (!previewRes_.isValid()) return;
+
+    const QSizeF visible = previewVisibleSize();
+    QSizeF frameSz(designRes_.width(), designRes_.height());
+    if (doc_) {
+        if (const auto* root = doc_->session().sceneRoot()) {
+            if (root->size.x > 1.0f && root->size.y > 1.0f) {
+                frameSz = QSizeF(root->size.x, root->size.y);
+            }
+        }
+    }
+
+    const QPointF tl = worldToScreen(QPointF(0, visible.height()));
+    const QPointF br = worldToScreen(QPointF(visible.width(), 0));
+    const QRectF previewRect(tl, br);
+
+    // Draw a device bezel for tablet presets so the iPad preview reads as a
+    // device frame rather than just another dashed rectangle.
+    QRectF labelAnchor = previewRect;
+    const bool isTablet =
+        previewDeviceName_.contains(QLatin1String("iPad"), Qt::CaseInsensitive);
+    if (isTablet) {
+        const QRectF deviceRect = previewRect.adjusted(-9.0, -9.0, 9.0, 9.0);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(210, 214, 222, 200), 2.0));
+        p.drawRoundedRect(deviceRect, 12.0, 12.0);
+        const double indicatorW = std::min(54.0, deviceRect.width() * 0.18);
+        p.setPen(QPen(QColor(210, 214, 222, 160), 2.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(deviceRect.center().x() - indicatorW * 0.5,
+                           deviceRect.bottom() - 6.0),
+                   QPointF(deviceRect.center().x() + indicatorW * 0.5,
+                           deviceRect.bottom() - 6.0));
+        labelAnchor = deviceRect;
+    }
+
+    // The authored design frame sits at the bottom-left of the adapted stage and is
+    // only a reference: the runtime lays content out against the visible size.
+    const QPointF designTl = worldToScreen(QPointF(0, frameSz.height()));
+    const QPointF designBr = worldToScreen(QPointF(frameSz.width(), 0));
+    p.setPen(QPen(QColor(120, 132, 152, 150), 1.0, Qt::DashLine));
+    p.drawRect(QRectF(designTl, designBr));
+
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(QColor(255, 150, 60, 230), 1.6, Qt::DashLine));
+    p.drawRect(previewRect);
+
+    QFont labelFont = p.font();
+    labelFont.setPixelSize(10);
+    p.setFont(labelFont);
+    p.setPen(QColor(255, 172, 92));
+    const QString deviceName =
+        previewDeviceName_.isEmpty() ? QStringLiteral("预览") : previewDeviceName_;
+    const double pixelScale = visible.height() > 0.0
+                                  ? previewRes_.height() / visible.height()
+                                  : 1.0;
+    p.drawText(labelAnchor.topLeft() + QPointF(4.0, -6.0),
+               QStringLiteral("设计 %1 × %2  →  %3 %4 × %5 · 适配 %6 × %7 (×%8)")
+                   .arg(qRound(frameSz.width()))
+                   .arg(qRound(frameSz.height()))
+                   .arg(deviceName)
+                   .arg(previewRes_.width())
+                   .arg(previewRes_.height())
+                   .arg(qRound(visible.width()))
+                   .arg(qRound(visible.height()))
+                   .arg(QString::number(pixelScale, 'f', 2)));
 }
 
 void SceneViewport::drawNodeRecursive(QPainter& p,
@@ -507,10 +650,14 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
         return;
     }
 
+    // A nested ProjectNode's CSD is an ordinary child: its root adapts to the
+    // ProjectNode, while only the tab's own scene root sees the whole stage.
+    const bool isTopLevelRoot = node.isSceneRoot && projectNodeDepth == 0;
+
     QSizeF sz = computeEffectiveNodeSize(node);
     QPointF layoutPosition(node.position.x, node.position.y);
     bool layoutAdapted = false;
-    if (previewRes_.isValid() && !node.isSceneRoot && parentLayoutSize.width() > 1.0 &&
+    if (previewRes_.isValid() && !isTopLevelRoot && parentLayoutSize.width() > 1.0 &&
         parentLayoutSize.height() > 1.0) {
         computeAdaptedNodeLayout(node, parentLayoutSize, &layoutPosition, &sz);
         layoutAdapted = true;
@@ -561,10 +708,10 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
         node.cascadeColor ? effectiveColor : csdstudio::core::ColorRGBA{255, 255, 255, 255};
     const float childCascadeOpacity = node.cascadeOpacity ? effectiveOpacity : 1.0f;
 
-    // Root children are laid out against the preview/design stage (the runtime root
-    // layer is resized to the target resolution); nested nodes use their adapted size.
+    // Root children are laid out against the engine's visible design resolution
+    // (the runtime root is resized to it); nested nodes use their adapted size.
     const QSizeF childLayoutSize =
-        (node.isSceneRoot && previewRes_.isValid()) ? QSizeF(previewRes_) : sz;
+        (isTopLevelRoot && previewRes_.isValid()) ? previewVisibleSize() : sz;
     for (const auto* ch : orderedChildren) {
         drawNodeRecursive(p, *ch, nodeWorld, childCascadeColor, childCascadeOpacity,
                           collectPickList, projectNodeDepth, childLayoutSize);
@@ -651,7 +798,8 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     if (node.ctype == "ProjectNodeObjectData" && projectNodeDepth < 6 && !node.fileData.path.empty()) {
         if (const auto* subSession = assetCache_->getProjectNodeCsd(node.fileData.path)) {
             if (const auto* subRoot = subSession->sceneRoot()) {
-                drawNodeRecursive(p, *subRoot, nodeWorld, tintColor, effectiveOpacity, false, projectNodeDepth + 1);
+                drawNodeRecursive(p, *subRoot, nodeWorld, tintColor, effectiveOpacity, false,
+                                  projectNodeDepth + 1, sz);
                 return;
             }
         }

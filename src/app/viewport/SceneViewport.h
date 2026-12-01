@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QPointF>
+#include <QPixmap>
 #include <QSize>
+#include <QSizeF>
 #include <QString>
 #include <QTransform>
 #include <QWidget>
@@ -56,6 +58,9 @@ public:
     // is drawn on top of the design frame. An invalid QSize turns the preview off.
     void setPreviewResolution(QSize res);
     QSize previewResolution() const { return previewRes_; }
+    // Optional device label shown by the multi-resolution preview (e.g. "iPad").
+    void setPreviewDeviceName(const QString& name);
+    QString previewDeviceName() const { return previewDeviceName_; }
 
     void setShowGrid(bool show);
     bool showGrid() const { return showGrid_; }
@@ -139,6 +144,10 @@ private:
     QPointF worldToScreen(QPointF worldPt) const;
 
     QSizeF computeEffectiveNodeSize(const csdstudio::core::SceneNode& node);
+    // Engine design-resolution space for the selected device: fixed design height
+    // (750 for wider-than-16:10 screens, 1000 otherwise) with the width following
+    // the device aspect. This is the parent size the runtime lays the root out in.
+    QSizeF previewVisibleSize() const;
     // Applies percent size/position, stretch and edge layout for the given parent
     // size (multi-resolution preview). Leaves unconfigured axes untouched.
     void computeAdaptedNodeLayout(const csdstudio::core::SceneNode& node,
@@ -153,6 +162,7 @@ private:
     const csdstudio::core::NodeAnimSample* animSampleFor(long actionTag) const;
 
     void drawStageBackdrop(QPainter& p);
+    void drawPreviewOverlay(QPainter& p);
     void drawNodeRecursive(QPainter& p,
                            const csdstudio::core::SceneNode& node,
                            const QTransform& parentWorld,
@@ -213,6 +223,7 @@ private:
     ViewportTool activeTool_ = ViewportTool::SelectMove;
     QSize designRes_{1334, 750};
     QSize previewRes_; // invalid => multi-resolution preview off
+    QString previewDeviceName_;
     bool showGrid_ = true;
     bool showRulers_ = true;
     bool snapToEdges_ = true;
