@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QMainWindow>
 #include <QString>
+#include <QStringList>
 #include <QTabBar>
 #include <memory>
 #include <vector>
@@ -48,6 +49,9 @@ public:
     // (commit=false only paints the dashed drop preview).
     bool simulateWidgetDropForSmoke(const QString& ctype, double viewportX, double viewportY,
                                     bool commit = true);
+    // Exports the active CSD/CSB into `dir` exactly like 文件 → 导出当前 CSB, including
+    // referenced resources. Used by --smoke-export-csb.
+    void exportCurrentCsbForSmoke(const QString& dir);
 
 protected:
     void changeEvent(QEvent* event) override;

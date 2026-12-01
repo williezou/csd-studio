@@ -1689,69 +1689,11 @@ void MainWindow::onPublishProject() {
             outputPanel_->appendLog(QStringLiteral("发布已取消（已复制的文件保留）"));
             return;
         }
-        auto canonicalOrClean = [](const QString& p) {
-            const QString canonical = QFileInfo(p).canonicalFilePath();
-            return canonical.isEmpty() ? QFileInfo(p).absoluteFilePath() : canonical;
-        };
-        std::function<void(const QString&)> copyAsset = [&](const QString& relative) {
-            const std::string src = paths_.resolveAsset(relative.toStdString()).string();
-            if (src.empty()) {
-                copyErrors << QStringLiteral("源文件缺失：%1").arg(relative);
-                return;
-            }
-            const QString srcPath = QString::fromStdString(src);
-            const QString dstPath = QDir(outDir).filePath(QDir::cleanPath(relative));
-            const QFileInfo srcInfo(srcPath);
-            const QFileInfo dstInfo(dstPath);
-            if (dstInfo.exists() && canonicalOrClean(srcPath) == canonicalOrClean(dstPath)) {
-                ++skipped;
-                return;
-            }
-            if (dstInfo.exists() && dstInfo.size() == srcInfo.size() &&
-                dstInfo.lastModified() >= srcInfo.lastModified()) {
-                ++skipped;
-                return;
-            }
-            QDir().mkpath(dstInfo.absolutePath());
-            if (dstInfo.exists() && !QFile::remove(dstPath)) {
-                copyErrors << QStringLiteral("无法覆盖：%1").arg(relative);
-                return;
-            }
-            if (QFile::copy(srcPath, dstPath)) {
-                ++copied;
-            } else {
-                copyErrors << QStringLiteral("复制失败：%1").arg(relative);
-            }
-        };
-
         const QStringList assets = collectReferencedAssets(paths_);
-        for (const QString& relative : assets) {
-            copyAsset(relative);
-            if (relative.endsWith(QLatin1String(".plist"), Qt::CaseInsensitive)) {
-                QFile plist(QDir(outDir).filePath(relative));
-                if (plist.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                    const QString text = QString::fromUtf8(plist.readAll());
-                    static const QRegularExpression textureRe(
-                        QStringLiteral("<key>(?:realTextureFileName|textureFileName)</key>\\s*"
-                                       "<string>([^<]+)</string>"));
-                    if (const auto m = textureRe.match(text); m.hasMatch()) {
-                        QString texture = m.captured(1);
-                        texture.replace(QLatin1Char('\\'), QLatin1Char('/'));
-                        copyAsset(QDir(QFileInfo(relative).path()).filePath(texture));
-                    }
-                }
-            } else if (relative.endsWith(QLatin1String(".fnt"), Qt::CaseInsensitive)) {
-                QFile fnt(QDir(outDir).filePath(relative));
-                if (fnt.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                    const QString text = QString::fromUtf8(fnt.readAll());
-                    static const QRegularExpression pageRe(
-                        QStringLiteral("page\\s+file=\"([^\"]+)\""));
-                    if (const auto m = pageRe.match(text); m.hasMatch()) {
-                        copyAsset(QDir(QFileInfo(relative).path()).filePath(m.captured(1)));
-                    }
-                }
-            }
-        }
+        const AssetCopyResult copy = copyAssetsToDirectory(paths_, assets, outDir);
+        copied = copy.copied;
+        skipped = copy.skipped;
+        copyErrors = copy.errors;
         outputPanel_->appendLog(
             QStringLiteral("发布 · 资源：更新 %1，跳过 %2，失败 %3")
                 .arg(copied)
@@ -1839,6 +1781,13 @@ bool MainWindow::onSaveAll() {
     return allSaved;
 }
 
+void MainWindow::exportCurrentCsbForSmoke(const QString& dir) {
+    const QString saved = exportCsbDir_;
+    exportCsbDir_ = dir;
+    onExportCurrentCsb();
+    exportCsbDir_ = saved;
+}
+
 void MainWindow::onExportCurrentCsb() {
     EditorDocument* doc = activeDocument();
     if (!doc) return;
@@ -1871,6 +1820,25 @@ void MainWindow::onExportCurrentCsb() {
     outputPanel_->appendLog(QStringLiteral("✓ 已导出原生 CSB (%1 ms) → %2")
                                 .arg(elapsedMs)
                                 .arg(QString::fromStdString(csbOut.string())));
+
+    // A custom export directory is a standalone res tree; bring the assets this
+    // CSD references along so the exported CSB is runnable there.
+    if (!exportCsbDir_.isEmpty()) {
+        const QStringList assets =
+            collectDocumentAssets(paths_, QString::fromStdString(csdFile.string()));
+        const AssetCopyResult copy = copyAssetsToDirectory(paths_, assets, exportCsbDir_);
+        outputPanel_->appendLog(
+            QStringLiteral("✓ 已同步 CSD 引用资源：更新 %1，跳过 %2，失败 %3 → %4")
+                .arg(copy.copied)
+                .arg(copy.skipped)
+                .arg(copy.errors.size())
+                .arg(QDir::toNativeSeparators(exportCsbDir_)),
+            !copy.errors.isEmpty());
+        for (int i = 0; i < copy.errors.size() && i < 20; ++i) {
+            outputPanel_->appendLog(QStringLiteral("  · %1").arg(copy.errors[i]), true);
+        }
+    }
+
     statusBar()->showMessage(QStringLiteral("已导出 CSB：%1 (%2 ms)")
                                  .arg(QString::fromStdString(csbOut.filename().string()))
                                  .arg(elapsedMs),
@@ -1916,6 +1884,20 @@ void MainWindow::onExportAllCsb() {
             .arg(summary.failed)
             .arg(summary.issueCount)
             .arg(QString::fromStdString(csbRoot.string())));
+    if (!exportCsbDir_.isEmpty()) {
+        const AssetCopyResult copy = copyAssetsToDirectory(
+            paths_, collectReferencedAssets(paths_), exportCsbDir_);
+        outputPanel_->appendLog(
+            QStringLiteral("已同步引用资源：更新 %1，跳过 %2，失败 %3 → %4")
+                .arg(copy.copied)
+                .arg(copy.skipped)
+                .arg(copy.errors.size())
+                .arg(QDir::toNativeSeparators(exportCsbDir_)),
+            !copy.errors.isEmpty());
+        for (int i = 0; i < copy.errors.size() && i < 20; ++i) {
+            outputPanel_->appendLog(QStringLiteral("  · %1").arg(copy.errors[i]), true);
+        }
+    }
     if (!summary.scanError.empty()) {
         outputPanel_->appendLog(QStringLiteral("扫描失败：%1")
                                     .arg(QString::fromStdString(summary.scanError)),

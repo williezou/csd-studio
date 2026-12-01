@@ -55,6 +55,25 @@ QString resourceIssueKindLabel(ResourceIssueKind kind);
 // because publishing exports them to .csb separately.
 QStringList collectReferencedAssets(const core::WorkspacePaths& paths);
 
+// Assets referenced by a single .csd/.csi document, as workspace-relative paths.
+// Nested .csd references are skipped for the same reason as collectReferencedAssets.
+QStringList collectDocumentAssets(const core::WorkspacePaths& paths,
+                                  const QString& documentFile);
+
+struct AssetCopyResult {
+    int copied = 0;
+    int skipped = 0;
+    QStringList errors;
+    bool ok() const { return errors.isEmpty(); }
+};
+
+// Copies `assets` into `outDir`, preserving workspace-relative paths, and follows
+// atlas plists to their texture and BMFonts to their page image. Existing files with
+// the same size and an equal-or-newer timestamp are skipped.
+AssetCopyResult copyAssetsToDirectory(const core::WorkspacePaths& paths,
+                                      const QStringList& assets,
+                                      const QString& outDir);
+
 // Absolute canonical paths of the source images referenced by every `.csi` sprite-sheet
 // project under `csdRootPath`. These are the frames packed into atlases.
 QStringList collectAtlasSourceFiles(const QString& csdRootPath);

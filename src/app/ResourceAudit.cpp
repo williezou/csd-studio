@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <QXmlStreamReader>
 #include <algorithm>
@@ -312,10 +313,11 @@ QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,
     return result;
 }
 
-QStringList collectReferencedAssets(const core::WorkspacePaths& paths) {
-    QStringList result;
-    if (paths.csdRoot().empty()) return result;
+namespace {
 
+QStringList collectAssetsForDocuments(const core::WorkspacePaths& paths,
+                                      const QStringList& documents) {
+    QStringList result;
     QSet<QString> seen;
     auto addAsset = [&](const QString& relative) {
         QString normalized = relative;
@@ -328,7 +330,8 @@ QStringList collectReferencedAssets(const core::WorkspacePaths& paths) {
         result.push_back(normalized);
     };
 
-    for (const QString& doc : workspaceDocuments(paths, QStringLiteral("*.csd"))) {
+    for (const QString& doc : documents) {
+        const bool isCsi = doc.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive);
         forEachReference(doc, [&](const ReferenceHit& hit) {
             if (hit.path.isEmpty()) return;
             const bool directResolved = !paths.resolveAsset(hit.path.toStdString()).empty();
@@ -336,7 +339,7 @@ QStringList collectReferencedAssets(const core::WorkspacePaths& paths) {
                 addAsset(hit.path);
                 return;
             }
-            if (hit.plist.isEmpty()) return;
+            if (isCsi || hit.plist.isEmpty()) return;
             addAsset(hit.plist);
             const auto plistResolved = paths.resolveAsset(hit.plist.toStdString());
             if (plistResolved.empty()) return;
@@ -353,11 +356,105 @@ QStringList collectReferencedAssets(const core::WorkspacePaths& paths) {
         });
     }
 
-    for (const QString& doc : workspaceDocuments(paths, QStringLiteral("*.csi"))) {
-        forEachReference(doc, [&](const ReferenceHit& hit) { addAsset(hit.path); });
+    result.sort(Qt::CaseInsensitive);
+    return result;
+}
+
+} // namespace
+
+QStringList collectReferencedAssets(const core::WorkspacePaths& paths) {
+    if (paths.csdRoot().empty()) return {};
+    QStringList documents = workspaceDocuments(paths, QStringLiteral("*.csd"));
+    documents += workspaceDocuments(paths, QStringLiteral("*.csi"));
+    return collectAssetsForDocuments(paths, documents);
+}
+
+QStringList collectDocumentAssets(const core::WorkspacePaths& paths,
+                                  const QString& documentFile) {
+    if (documentFile.isEmpty()) return {};
+    return collectAssetsForDocuments(paths, {documentFile});
+}
+
+AssetCopyResult copyAssetsToDirectory(const core::WorkspacePaths& paths,
+                                      const QStringList& assets,
+                                      const QString& outDir) {
+    AssetCopyResult result;
+    QSet<QString> visited;
+
+    auto canonicalOrClean = [](const QString& p) {
+        const QString canonical = QFileInfo(p).canonicalFilePath();
+        return canonical.isEmpty() ? QFileInfo(p).absoluteFilePath() : canonical;
+    };
+    auto copyAsset = [&](const QString& relative) {
+        // An atlas texture can appear both in the asset list and as a plist
+        // dependency; count each destination only once.
+        const QString key = QDir::cleanPath(relative);
+        if (visited.contains(key)) return;
+        visited.insert(key);
+        const std::string src = paths.resolveAsset(relative.toStdString()).string();
+        if (src.empty()) {
+            result.errors << QStringLiteral("源文件缺失：%1").arg(relative);
+            return;
+        }
+        const QString srcPath = QString::fromStdString(src);
+        const QString dstPath = QDir(outDir).filePath(QDir::cleanPath(relative));
+        const QFileInfo srcInfo(srcPath);
+        const QFileInfo dstInfo(dstPath);
+        if (dstInfo.exists() && canonicalOrClean(srcPath) == canonicalOrClean(dstPath)) {
+            ++result.skipped;
+            return;
+        }
+        if (dstInfo.exists() && dstInfo.size() == srcInfo.size() &&
+            dstInfo.lastModified() >= srcInfo.lastModified()) {
+            ++result.skipped;
+            return;
+        }
+        QDir().mkpath(dstInfo.absolutePath());
+        if (dstInfo.exists() && !QFile::remove(dstPath)) {
+            result.errors << QStringLiteral("无法覆盖：%1").arg(relative);
+            return;
+        }
+        if (QFile::copy(srcPath, dstPath)) {
+            ++result.copied;
+        } else {
+            result.errors << QStringLiteral("复制失败：%1").arg(relative);
+        }
+    };
+
+    for (const QString& relative : assets) {
+        copyAsset(relative);
+        // Atlas plists and BMFonts reference a texture/page file that is not named
+        // in the CSD itself; read the source copy so a skipped destination still
+        // resolves its dependency.
+        const QString sourcePath =
+            QString::fromStdString(paths.resolveAsset(relative.toStdString()).string());
+        if (sourcePath.isEmpty()) continue;
+        if (relative.endsWith(QLatin1String(".plist"), Qt::CaseInsensitive)) {
+            QFile plist(sourcePath);
+            if (plist.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QString text = QString::fromUtf8(plist.readAll());
+                static const QRegularExpression textureRe(
+                    QStringLiteral("<key>(?:realTextureFileName|textureFileName)</key>\\s*"
+                                   "<string>([^<]+)</string>"));
+                if (const auto m = textureRe.match(text); m.hasMatch()) {
+                    QString texture = m.captured(1);
+                    texture.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                    copyAsset(QDir(QFileInfo(relative).path()).filePath(texture));
+                }
+            }
+        } else if (relative.endsWith(QLatin1String(".fnt"), Qt::CaseInsensitive)) {
+            QFile fnt(sourcePath);
+            if (fnt.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QString text = QString::fromUtf8(fnt.readAll());
+                static const QRegularExpression pageRe(
+                    QStringLiteral("file=\"([^\"]+)\""));
+                if (const auto m = pageRe.match(text); m.hasMatch()) {
+                    copyAsset(QDir(QFileInfo(relative).path()).filePath(m.captured(1)));
+                }
+            }
+        }
     }
 
-    result.sort(Qt::CaseInsensitive);
     return result;
 }
 

@@ -163,6 +163,50 @@ int main() {
     CHECK(atlasSources.contains(
         QFileInfo(csdRoot + QStringLiteral("/img/a.png")).canonicalFilePath()));
 
+    // Per-document dependencies: a direct image and the atlas plist (not the stale
+    // plist attached to a resolvable image, and not the nested .csd).
+    const QStringList docAssets = collectDocumentAssets(paths, goodCsd);
+    CHECK(docAssets.size() == 3); // image + atlas plist + atlas texture
+    CHECK(docAssets.contains(QStringLiteral("img/a.png")));
+    CHECK(docAssets.contains(QStringLiteral("atlas/foo.plist")));
+    CHECK(docAssets.contains(QStringLiteral("atlas/foo.png")));
+
+    // Exporting the document's resources materializes the plist texture too.
+    const QString outDir = root + QStringLiteral("/export");
+    const AssetCopyResult firstCopy =
+        copyAssetsToDirectory(paths, docAssets, outDir);
+    CHECK(firstCopy.ok());
+    CHECK(firstCopy.copied == 3); // plist + texture + image
+    CHECK(firstCopy.skipped == 0);
+    CHECK(QFileInfo::exists(outDir + QStringLiteral("/img/a.png")));
+    CHECK(QFileInfo::exists(outDir + QStringLiteral("/atlas/foo.plist")));
+    CHECK(QFileInfo::exists(outDir + QStringLiteral("/atlas/foo.png")));
+
+    const AssetCopyResult secondCopy =
+        copyAssetsToDirectory(paths, docAssets, outDir);
+    CHECK(secondCopy.ok());
+    CHECK(secondCopy.copied == 0);
+    CHECK(secondCopy.skipped == 3);
+
+    // BMFont references bring their page texture along.
+    CHECK(writeFile(csdRoot + QStringLiteral("/fonts/f.fnt"),
+                    QByteArray("info face=\"f\"\npage id=0 file=\"f.png\"\n")));
+    CHECK(writeFile(csdRoot + QStringLiteral("/fonts/f.png"), QByteArray(8, '\0')));
+    const QString fontCsd = csdRoot + QStringLiteral("/font.csd");
+    CHECK(writeFile(fontCsd, QByteArray(
+        "<Root>\n"
+        "  <AbstractNodeData Name=\"bm\" ctype=\"TextBMFontObjectData\">\n"
+        "    <LabelBMFontFile_CNB Type=\"Normal\" Path=\"fonts/f.fnt\" Plist=\"\" />\n"
+        "  </AbstractNodeData>\n"
+        "</Root>\n")));
+    const QString fontOut = root + QStringLiteral("/font-export");
+    const AssetCopyResult fontCopy =
+        copyAssetsToDirectory(paths, collectDocumentAssets(paths, fontCsd), fontOut);
+    CHECK(fontCopy.ok());
+    CHECK(fontCopy.copied == 2); // .fnt + page
+    CHECK(QFileInfo::exists(fontOut + QStringLiteral("/fonts/f.fnt")));
+    CHECK(QFileInfo::exists(fontOut + QStringLiteral("/fonts/f.png")));
+
     std::printf("test_resource_audit passed\n");
     return 0;
 }

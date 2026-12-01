@@ -78,6 +78,7 @@ int main(int argc, char* argv[]) {
     QString smokeAtlasPlist;
     QString smokeAtlasFrame;
     QString smokePreviewDevice;
+    QString smokeExportCsbDir;
     double smokeDropX = 0.0;
     double smokeDropY = 0.0;
     bool smokeDropCommit = true;
@@ -134,6 +135,8 @@ int main(int argc, char* argv[]) {
             smokeHelpMenu = true;
         } else if (arg == QLatin1String("--smoke-preview") && i + 1 < argc) {
             smokePreviewDevice = QString::fromLocal8Bit(argv[++i]);
+        } else if (arg == QLatin1String("--smoke-export-csb") && i + 1 < argc) {
+            smokeExportCsbDir = QString::fromLocal8Bit(argv[++i]);
         } else if ((arg.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive) ||
                     arg.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) &&
                    QFileInfo::exists(arg)) {
@@ -163,7 +166,7 @@ int main(int argc, char* argv[]) {
         !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() ||
         !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty() ||
         !smokeAtlasPlist.isEmpty() || smokeAtlasClickRow >= 0 || !smokeImageViewer.isEmpty() ||
-        !smokePreviewDevice.isEmpty()) {
+        !smokePreviewDevice.isEmpty() || !smokeExportCsbDir.isEmpty()) {
         app.setProperty("csdstudioSmoke", true);
     }
 
@@ -182,6 +185,12 @@ int main(int argc, char* argv[]) {
                 return;
             }
             combo->setCurrentIndex(index);
+        });
+    }
+
+    if (!smokeExportCsbDir.isEmpty()) {
+        QTimer::singleShot(300, &win, [&win, smokeExportCsbDir]() {
+            win.exportCurrentCsbForSmoke(smokeExportCsbDir);
         });
     }
 
