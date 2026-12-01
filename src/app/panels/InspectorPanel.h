@@ -8,13 +8,19 @@
 #include "app/EditorDocument.h"
 #include "core/workspace/WorkspacePaths.h"
 
+namespace csdstudio::renderer {
+class AssetCache;
+}
+
 namespace csdstudio::app {
 
 class InspectorPanel : public QWidget {
     Q_OBJECT
 
 public:
-    explicit InspectorPanel(const csdstudio::core::WorkspacePaths& paths, QWidget* parent = nullptr);
+    explicit InspectorPanel(const csdstudio::core::WorkspacePaths& paths,
+                            csdstudio::renderer::AssetCache* assetCache,
+                            QWidget* parent = nullptr);
 
     void setWorkspacePaths(const csdstudio::core::WorkspacePaths& paths) { paths_ = paths; }
     void setDocument(EditorDocument* doc);
@@ -36,11 +42,19 @@ protected:
 
 private:
     void rebuildForm(const csdstudio::core::SceneNode& node);
+    // Adopts the assigned texture's natural size for Sprite / ImageView nodes.
+    // Handles both loose images and plist sub-frames (uses the final displayed
+    // image, so trimmed/rotated atlas frames resolve to their sourceSize).
+    // Returns true when the node size changed.
+    bool syncNodeSizeToTexture(const std::vector<int>& scenePath,
+                               const std::string& xmlTag,
+                               const csdstudio::core::ResourceSpec& spec);
     // Installs this panel as an event filter on every property editor under `container`
     // so Tab-jump selects all text and Enter commits + advances like Tab (统一输入行为).
     void installInputEventFilter(QWidget* container);
 
     csdstudio::core::WorkspacePaths paths_;
+    csdstudio::renderer::AssetCache* assetCache_ = nullptr;
     EditorDocument* doc_ = nullptr;
     QScrollArea* scrollArea_ = nullptr;
     QWidget* formContainer_ = nullptr;

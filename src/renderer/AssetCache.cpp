@@ -36,6 +36,10 @@ void AssetCache::setWorkspacePaths(const csdstudio::core::WorkspacePaths& paths)
     clear();
 }
 
+void AssetCache::setLiveSessionProvider(LiveSessionProvider provider) {
+    liveSessionProvider_ = std::move(provider);
+}
+
 void AssetCache::clear() {
     imageCache_.clear();
     tintedCache_.clear();
@@ -165,24 +169,35 @@ QFont AssetCache::getFont(const csdstudio::core::ResourceSpec& fontRes,
     QString family;
     const std::string fontPath = !fontRes.path.empty() ? fontRes.path : fontName;
     if (!fontPath.empty()) {
+        const auto resolved = paths_.resolveAsset(fontPath);
+        const bool hasFile = !resolved.empty();
+        const qint64 stamp = hasFile ? fileStamp(resolved) : -1;
         auto it = fontFamilyCache_.find(fontPath);
-        if (it != fontFamilyCache_.end()) {
-            family = it->second;
+        if (it != fontFamilyCache_.end() && it->second.stamp == stamp) {
+            family = it->second.family;
         } else {
-            auto resolved = paths_.resolveAsset(fontPath);
-            if (!resolved.empty()) {
-                int id = QFontDatabase::addApplicationFont(QString::fromStdString(resolved.string()));
+            // Unregister the previous copy so a regenerated font file is re-read
+            // instead of silently keeping its old glyph outlines.
+            if (it != fontFamilyCache_.end() && it->second.id >= 0) {
+                QFontDatabase::removeApplicationFont(it->second.id);
+            }
+            CachedFont entry;
+            entry.stamp = stamp;
+            if (hasFile) {
+                const int id = QFontDatabase::addApplicationFont(
+                    QString::fromStdString(resolved.string()));
+                entry.id = id;
                 if (id >= 0) {
                     const QStringList families = QFontDatabase::applicationFontFamilies(id);
                     if (!families.isEmpty()) {
-                        family = families.first();
+                        entry.family = families.first();
                     }
                 }
+            } else if (fontPath.find('.') == std::string::npos) {
+                entry.family = QString::fromStdString(fontPath);
             }
-            if (family.isEmpty() && fontPath.find('.') == std::string::npos) {
-                family = QString::fromStdString(fontPath);
-            }
-            fontFamilyCache_.emplace(fontPath, family);
+            family = entry.family;
+            fontFamilyCache_[fontPath] = entry;
         }
     }
 
@@ -193,20 +208,27 @@ QFont AssetCache::getFont(const csdstudio::core::ResourceSpec& fontRes,
 
 const BmFontAtlas* AssetCache::getBmFont(const csdstudio::core::ResourceSpec& fntRes) {
     if (fntRes.path.empty()) return nullptr;
-    auto existing = bmFontCache_.find(fntRes.path);
-    if (existing != bmFontCache_.end()) {
-        return existing->second.get();
-    }
 
     auto resolved = paths_.resolveAsset(fntRes.path);
     if (resolved.empty()) {
-        bmFontCache_.emplace(fntRes.path, nullptr);
+        bmFontCache_.erase(fntRes.path);
         return nullptr;
+    }
+    const qint64 fntStamp = fileStamp(resolved);
+
+    // The visible bitmap font depends on the .fnt metrics and its page texture;
+    // fold both stamps so regenerating either one reloads the atlas.
+    auto existing = bmFontCache_.find(fntRes.path);
+    if (existing != bmFontCache_.end()) {
+        const qint64 stamp = fntStamp ^ fileStamp(existing->second.pagePath);
+        if (existing->second.stamp == stamp) {
+            return existing->second.atlas.get();
+        }
     }
 
     QFile file(QString::fromStdString(resolved.string()));
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        bmFontCache_.emplace(fntRes.path, nullptr);
+        bmFontCache_.erase(fntRes.path);
         return nullptr;
     }
 
@@ -244,80 +266,106 @@ const BmFontAtlas* AssetCache::getBmFont(const csdstudio::core::ResourceSpec& fn
         }
     }
 
+    QString pagePath;
     if (!pageFileName.isEmpty()) {
-        auto pngPath = resolved.parent_path() / pageFileName.toStdString();
+        const auto pngPath = resolved.parent_path() / pageFileName.toStdString();
         if (std::filesystem::exists(pngPath)) {
-            atlas->pageImage = QImage(QString::fromStdString(pngPath.string()))
+            pagePath = QString::fromStdString(pngPath.string());
+            atlas->pageImage = QImage(pagePath)
                                    .convertToFormat(QImage::Format_ARGB32_Premultiplied);
         }
     }
 
-    const BmFontAtlas* ptr = atlas.get();
-    bmFontCache_.emplace(fntRes.path, std::move(atlas));
+    CachedBmFont entry;
+    entry.atlas = std::move(atlas);
+    entry.pagePath = pagePath;
+    entry.stamp = fntStamp ^ fileStamp(pagePath);
+    const BmFontAtlas* ptr = entry.atlas.get();
+    bmFontCache_.insert_or_assign(fntRes.path, std::move(entry));
     return ptr;
 }
 
 const csdstudio::core::CsdEditorSession* AssetCache::getProjectNodeCsd(const std::string& relativeCsdPath) {
     if (relativeCsdPath.empty()) return nullptr;
+
+    const auto resolved = paths_.resolveAsset(relativeCsdPath);
+    // An open tab is the freshest source, including unsaved edits.
+    if (!resolved.empty() && liveSessionProvider_) {
+        if (const auto* live = liveSessionProvider_(resolved.string())) {
+            return live;
+        }
+    }
+
+    const qint64 stamp = fileStamp(resolved);
     auto it = subCsdCache_.find(relativeCsdPath);
-    if (it != subCsdCache_.end()) {
-        return it->second.get();
+    if (it != subCsdCache_.end() && it->second.stamp == stamp) {
+        return it->second.session.get();
     }
 
-    auto resolved = paths_.resolveAsset(relativeCsdPath);
-    if (resolved.empty()) {
-        subCsdCache_.emplace(relativeCsdPath, nullptr);
-        return nullptr;
+    CachedSubCsd entry;
+    entry.stamp = stamp;
+    if (!resolved.empty()) {
+        auto session = std::make_unique<csdstudio::core::CsdEditorSession>();
+        if (session->loadFromFile(resolved.string())) {
+            entry.session = std::move(session);
+        }
     }
-
-    auto session = std::make_unique<csdstudio::core::CsdEditorSession>();
-    if (!session->loadFromFile(resolved.string())) {
-        subCsdCache_.emplace(relativeCsdPath, nullptr);
-        return nullptr;
-    }
-
-    const auto* ptr = session.get();
-    subCsdCache_.emplace(relativeCsdPath, std::move(session));
-    return ptr;
+    auto [ins, _] = subCsdCache_.insert_or_assign(relativeCsdPath, std::move(entry));
+    return ins->second.session.get();
 }
 
 const ParticleSystemDesc* AssetCache::getParticleSystem(const std::string& plistRelPath) {
     if (plistRelPath.empty()) return nullptr;
-    auto it = particleCache_.find(plistRelPath);
-    if (it != particleCache_.end()) return &it->second;
-
-    ParticleSystemDesc desc;
     const auto resolved = paths_.resolveAsset(plistRelPath);
-    if (!resolved.empty()) {
-        loadParticlePlist(QString::fromStdString(resolved.string()), &desc);
+    const qint64 plistStamp = fileStamp(resolved);
+
+    auto it = particleCache_.find(plistRelPath);
+    if (it != particleCache_.end() &&
+        it->second.stamp == (plistStamp ^ fileStamp(it->second.texturePath))) {
+        return &it->second.desc;
     }
-    return &particleCache_.emplace(plistRelPath, std::move(desc)).first->second;
+
+    CachedParticle entry;
+    if (!resolved.empty()) {
+        loadParticlePlist(QString::fromStdString(resolved.string()), &entry.desc);
+        if (!entry.desc.textureFileName.isEmpty()) {
+            const std::string fileName = entry.desc.textureFileName.toStdString();
+            // Particle plists usually store either a res-root-relative path or a
+            // bare file name sitting next to the .plist.
+            auto texture = paths_.resolveAsset(fileName);
+            if (texture.empty()) {
+                const auto parentDir = std::filesystem::path(plistRelPath).parent_path();
+                if (!parentDir.empty()) {
+                    texture = paths_.resolveAsset((parentDir / fileName).generic_string());
+                }
+            }
+            if (!texture.empty()) {
+                entry.texturePath = QString::fromStdString(texture.string());
+            }
+        }
+    }
+    entry.stamp = plistStamp ^ fileStamp(entry.texturePath);
+    auto [ins, _] = particleCache_.insert_or_assign(plistRelPath, std::move(entry));
+    return &ins->second.desc;
 }
 
 const ParticleSnapshot* AssetCache::getParticleSnapshot(const std::string& plistRelPath) {
     if (plistRelPath.empty()) return nullptr;
-    auto it = particleSnapshotCache_.find(plistRelPath);
-    if (it != particleSnapshotCache_.end()) return &it->second;
+    const ParticleSystemDesc* desc = getParticleSystem(plistRelPath);
+    auto pit = particleCache_.find(plistRelPath);
+    const qint64 stamp = pit != particleCache_.end() ? pit->second.stamp : -1;
+
+    auto sit = particleSnapshotCache_.find(plistRelPath);
+    if (sit != particleSnapshotCache_.end() && sit->second.stamp == stamp) {
+        return &sit->second.snapshot;
+    }
 
     ParticleSnapshot snapshot;
-    const ParticleSystemDesc* desc = getParticleSystem(plistRelPath);
     if (desc && desc->loaded) {
         QImage texture;
-        if (!desc->textureFileName.isEmpty()) {
-            const std::string fileName = desc->textureFileName.toStdString();
-            // Particle plists usually store either a res-root-relative path or a
-            // bare file name sitting next to the .plist.
-            auto resolved = paths_.resolveAsset(fileName);
-            if (resolved.empty()) {
-                const auto parentDir = std::filesystem::path(plistRelPath).parent_path();
-                if (!parentDir.empty()) {
-                    resolved = paths_.resolveAsset((parentDir / fileName).generic_string());
-                }
-            }
-            if (!resolved.empty()) {
-                texture = QImage(QString::fromStdString(resolved.string()))
-                              .convertToFormat(QImage::Format_ARGB32_Premultiplied);
-            }
+        if (pit != particleCache_.end() && !pit->second.texturePath.isEmpty()) {
+            texture = QImage(pit->second.texturePath)
+                          .convertToFormat(QImage::Format_ARGB32_Premultiplied);
         }
         if (texture.isNull() && !desc->textureImageData.isEmpty()) {
             texture = decodeParticleTextureData(desc->textureImageData)
@@ -327,7 +375,11 @@ const ParticleSnapshot* AssetCache::getParticleSnapshot(const std::string& plist
             snapshot = renderParticleSnapshot(*desc, texture);
         }
     }
-    return &particleSnapshotCache_.emplace(plistRelPath, std::move(snapshot)).first->second;
+    CachedParticleSnapshot entry;
+    entry.snapshot = std::move(snapshot);
+    entry.stamp = stamp;
+    auto [ins, _] = particleSnapshotCache_.insert_or_assign(plistRelPath, std::move(entry));
+    return &ins->second.snapshot;
 }
 
 } // namespace csdstudio::renderer

@@ -1,5 +1,6 @@
 #include "app/atlas/AtlasExporter.h"
 #include "app/atlas/SpriteSheetDocument.h"
+#include "core/scene/CsdTemplates.h"
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "renderer/AssetCache.h"
@@ -29,6 +30,18 @@ bool writeFile(const QString& path, const QString& text) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
     return file.write(text.toUtf8()) == text.toUtf8().size();
+}
+
+qint64 imagePixelSum(const QImage& image) {
+    const QImage argb = image.convertToFormat(QImage::Format_ARGB32);
+    qint64 sum = 0;
+    for (int y = 0; y < argb.height(); ++y) {
+        const QRgb* line = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
+        for (int x = 0; x < argb.width(); ++x) {
+            sum += static_cast<qint64>(line[x]);
+        }
+    }
+    return sum;
 }
 
 } // namespace
@@ -427,12 +440,171 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Regenerate both the texture and the frame metadata with a new sourceSize;
+    // the reconstructed sprite must adopt the new natural size.
+    const QString atlasPlistRegen = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<plist version=\"1.0\"><dict>\n"
+        "  <key>frames</key><dict>\n"
+        "    <key>frame.png</key><dict>\n"
+        "      <key>frame</key><string>{{0,0},{12,10}}</string>\n"
+        "      <key>offset</key><string>{0,0}</string>\n"
+        "      <key>rotated</key><false/>\n"
+        "      <key>sourceColorRect</key><string>{{0,0},{12,10}}</string>\n"
+        "      <key>sourceSize</key><string>{12,10}</string>\n"
+        "    </dict>\n"
+        "  </dict>\n"
+        "  <key>metadata</key><dict>\n"
+        "    <key>textureFileName</key><string>invalidate_atlas.png</string>\n"
+        "  </dict>\n"
+        "</dict></plist>\n");
+    if (!expect(writeFile(atlasPlistPath, atlasPlistRegen), "rewrite atlas plist")) return 1;
     QImage atlasGreen(16, 16, QImage::Format_ARGB32_Premultiplied);
     atlasGreen.fill(Qt::green);
     if (!expect(atlasGreen.save(atlasTexturePath, "PNG"), "rewrite atlas png")) return 1;
     const QImage atlasSecond = invalidateCache.getSpriteImage(atlasSpec);
     if (!expect(!atlasSecond.isNull() && qGreen(atlasSecond.pixel(1, 1)) > 200,
                 "plist atlas follows regenerated texture")) {
+        return 1;
+    }
+    if (!expect(atlasSecond.size() == QSize(12, 10),
+                "plist atlas follows regenerated source size")) {
+        return 1;
+    }
+
+    // Bitmap font caches follow both the .fnt metrics and its page texture.
+    const QString bmDir = csdRoot + QStringLiteral("/ui/bm");
+    if (!expect(QDir().mkpath(bmDir), "create bmfont dir")) return 1;
+    QImage bmPage(8, 8, QImage::Format_ARGB32_Premultiplied);
+    bmPage.fill(Qt::red);
+    if (!expect(bmPage.save(bmDir + QStringLiteral("/page.png"), "PNG"), "write bmfont page")) {
+        return 1;
+    }
+    const QString fntHead = QStringLiteral(
+        "info face=\"Test\" size=32 bold=0 italic=0 charset=\"\" unicode=1 "
+        "stretchH=100 smooth=1 aa=1 padding=0,0,0,0 spacing=1,1\n"
+        "page id=0 file=\"page.png\"\n"
+        "chars count=1\n"
+        "char id=65 x=0 y=0 width=8 height=8 xoffset=0 yoffset=0 xadvance=8 "
+        "page=0 chnl=15\n");
+    const QString fntPath = bmDir + QStringLiteral("/font.fnt");
+    if (!expect(writeFile(fntPath,
+                          QStringLiteral("common lineHeight=32 base=26 scaleW=8 scaleH=8 "
+                                         "pages=1 packed=0\n") + fntHead),
+                "write bmfont fnt")) {
+        return 1;
+    }
+
+    csdstudio::renderer::AssetCache bmCache(paths);
+    csdstudio::core::ResourceSpec bmSpec;
+    bmSpec.path = "ui/bm/font.fnt";
+    const auto* bmFirst = bmCache.getBmFont(bmSpec);
+    if (!expect(bmFirst && bmFirst->lineHeight == 32 && !bmFirst->pageImage.isNull(),
+                "initial bmfont atlas")) {
+        return 1;
+    }
+
+    QImage bmPageGreen(12, 12, QImage::Format_ARGB32_Premultiplied);
+    bmPageGreen.fill(Qt::green);
+    if (!expect(bmPageGreen.save(bmDir + QStringLiteral("/page.png"), "PNG"),
+                "rewrite bmfont page")) {
+        return 1;
+    }
+    if (!expect(writeFile(fntPath,
+                          QStringLiteral("common lineHeight=128 base=100 scaleW=12 scaleH=12 "
+                                         "pages=1 packed=0\n") + fntHead),
+                "rewrite bmfont fnt")) {
+        return 1;
+    }
+    const auto* bmSecond = bmCache.getBmFont(bmSpec);
+    if (!expect(bmSecond && bmSecond->lineHeight == 128,
+                "bmfont follows regenerated metrics")) {
+        return 1;
+    }
+    if (!expect(qGreen(bmSecond->pageImage.pixel(1, 1)) > 200,
+                "bmfont follows regenerated page texture")) {
+        return 1;
+    }
+
+    // Nested ProjectNode sessions reload from disk after external regeneration.
+    const QString subDir = csdRoot + QStringLiteral("/ui/sub");
+    if (!expect(QDir().mkpath(subDir), "create sub csd dir")) return 1;
+    const QString subPath = subDir + QStringLiteral("/sub.csd");
+    const QString subXmlV1 = QString::fromStdString(csdstudio::core::makeCsdTemplate(
+        csdstudio::core::NewFileKind::Scene, "SubScene",
+        "00000000-0000-0000-0000-000000000001"));
+    const QString subXmlV2 = QStringLiteral(
+        "<GameFile>\n"
+        "  <PropertyGroup Name=\"Sub\" Type=\"Scene\" ID=\"sub-2\" Version=\"3.10.0.0\" />\n"
+        "  <Content ctype=\"GameProjectContent\">\n"
+        "    <Content>\n"
+        "      <Animation Duration=\"0\" Speed=\"1.0000\" />\n"
+        "      <ObjectData Name=\"Scene\" Tag=\"1\" ctype=\"GameNodeObjectData\">\n"
+        "        <Size X=\"64.0000\" Y=\"32.0000\" />\n"
+        "        <Children>\n"
+        "        </Children>\n"
+        "      </ObjectData>\n"
+        "    </Content>\n"
+        "  </Content>\n"
+        "</GameFile>\n");
+    if (!expect(writeFile(subPath, subXmlV1), "write sub csd v1")) return 1;
+
+    csdstudio::renderer::AssetCache subCache(paths);
+    const auto* subFirst = subCache.getProjectNodeCsd("ui/sub/sub.csd");
+    if (!expect(subFirst && subFirst->sceneRoot() &&
+                    std::abs(subFirst->sceneRoot()->size.x - 1334.0f) < 0.01f,
+                "initial sub csd session")) {
+        return 1;
+    }
+    if (!expect(writeFile(subPath, subXmlV2), "rewrite sub csd v2")) return 1;
+    const auto* subSecond = subCache.getProjectNodeCsd("ui/sub/sub.csd");
+    if (!expect(subSecond && subSecond->sceneRoot() &&
+                    std::abs(subSecond->sceneRoot()->size.x - 64.0f) < 0.01f,
+                "sub csd follows regenerated file")) {
+        return 1;
+    }
+
+    // An open editor tab wins over the cached disk copy.
+    csdstudio::core::CsdEditorSession liveSession;
+    if (!expect(liveSession.loadFromString(subXmlV2.toStdString()),
+                "load live sub session")) {
+        return 1;
+    }
+    bool providerCalled = false;
+    subCache.setLiveSessionProvider([&](const std::string& absolutePath) {
+        providerCalled = !absolutePath.empty();
+        return &liveSession;
+    });
+    const auto* live = subCache.getProjectNodeCsd("ui/sub/sub.csd");
+    if (!expect(providerCalled && live == &liveSession,
+                "live sub csd session takes precedence")) {
+        return 1;
+    }
+
+    // Particle descriptors and baked snapshots follow plist/texture regeneration.
+    const auto* fireFirst = particleCache.getParticleSystem("particle/fire.plist");
+    if (!expect(fireFirst && fireFirst->maxParticles == 40, "initial particle system")) {
+        return 1;
+    }
+    const QImage snapshotBefore =
+        particleCache.getParticleSnapshot("particle/fire.plist")->image;
+    QString particleRegen = particlePlist;
+    particleRegen.replace(QStringLiteral("<integer>40</integer>"),
+                          QStringLiteral("<integer>12</integer>"));
+    particleRegen += QStringLiteral("<!-- regenerated -->\n");
+    if (!expect(writeFile(particleDir + QStringLiteral("/fire.plist"), particleRegen),
+                "rewrite particle plist")) {
+        return 1;
+    }
+    const auto* fireSecond = particleCache.getParticleSystem("particle/fire.plist");
+    if (!expect(fireSecond && fireSecond->maxParticles == 12,
+                "particle system follows regenerated plist")) {
+        return 1;
+    }
+    const QImage snapshotAfter =
+        particleCache.getParticleSnapshot("particle/fire.plist")->image;
+    if (!expect(imagePixelSum(snapshotBefore) != imagePixelSum(snapshotAfter),
+                "particle snapshot follows regenerated plist")) {
         return 1;
     }
 

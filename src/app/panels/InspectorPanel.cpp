@@ -35,6 +35,7 @@
 #include "app/DragDrop.h"
 #include "app/atlas/PlistFramePickerDialog.h"
 #include "core/scene/BlendFactors.h"
+#include "renderer/AssetCache.h"
 
 namespace csdstudio::app {
 
@@ -240,8 +241,10 @@ protected:
 
 } // namespace
 
-InspectorPanel::InspectorPanel(const csdstudio::core::WorkspacePaths& paths, QWidget* parent)
-    : QWidget(parent), paths_(paths) {
+InspectorPanel::InspectorPanel(const csdstudio::core::WorkspacePaths& paths,
+                               csdstudio::renderer::AssetCache* assetCache,
+                               QWidget* parent)
+    : QWidget(parent), paths_(paths), assetCache_(assetCache) {
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(0, 0, 0, 0);
 
@@ -262,6 +265,49 @@ void InspectorPanel::setDocument(EditorDocument* doc) {
 
 void InspectorPanel::scheduleInspectorRebuild() {
     QTimer::singleShot(0, this, [this]() { refreshInspector(true); });
+}
+
+bool InspectorPanel::syncNodeSizeToTexture(const std::vector<int>& scenePath,
+                                           const std::string& xmlTag,
+                                           const csdstudio::core::ResourceSpec& spec) {
+    if (!doc_ || !assetCache_) return false;
+    if (xmlTag != "FileData" || spec.path.empty()) return false;
+    const csdstudio::core::SceneNode* node = doc_->session().nodeAt(scenePath);
+    if (!node) return false;
+    if (node->ctype != "SpriteObjectData" && node->ctype != "ImageViewObjectData") {
+        return false;
+    }
+    // Zero-sized nodes already follow the texture in SceneViewport.
+    if (node->size.x <= 0.0f || node->size.y <= 0.0f) return false;
+
+    // getSpriteImage handles loose files and plist sub-frames (returning the
+    // sourceSize-sized reconstruction) and follows regenerated assets.
+    const QImage texture = assetCache_->getSpriteImage(spec);
+    if (texture.isNull()) return false;
+
+    const float width = static_cast<float>(texture.width());
+    const float height = static_cast<float>(texture.height());
+    if (std::abs(node->size.x - width) < 0.01f &&
+        std::abs(node->size.y - height) < 0.01f) {
+        return false;
+    }
+
+    // Capture nine-patch data before the mutation invalidates the node pointer.
+    const bool syncScale9 = node->scale9Enabled && node->scale9Width > 0.0f &&
+                            node->scale9Height > 0.0f;
+    const int leftEdge = node->leftEdge;
+    const int rightEdge = node->rightEdge;
+    const int topEdge = node->topEdge;
+    const int bottomEdge = node->bottomEdge;
+
+    if (!doc_->session().setNodeSize(scenePath, width, height)) return false;
+    if (syncScale9) {
+        const int middleWidth = std::max(0, texture.width() - leftEdge - rightEdge);
+        const int middleHeight = std::max(0, texture.height() - topEdge - bottomEdge);
+        doc_->session().setNodeAttr(scenePath, "Scale9Width", std::to_string(middleWidth));
+        doc_->session().setNodeAttr(scenePath, "Scale9Height", std::to_string(middleHeight));
+    }
+    return true;
 }
 
 void InspectorPanel::refreshInspector(bool forceRebuild) {
@@ -291,14 +337,35 @@ void InspectorPanel::refreshInspector(bool forceRebuild) {
                 }
             }
         };
-        syncDouble(QStringLiteral("spin_pos_x"), node->position.x);
-        syncDouble(QStringLiteral("spin_pos_y"), node->position.y);
-        syncDouble(QStringLiteral("spin_size_w"), node->size.x);
-        syncDouble(QStringLiteral("spin_size_h"), node->size.y);
+        // In percent mode the same spin boxes hold percentages; convert so a
+        // canvas drag doesn't overwrite them with raw pixel values.
+        const csdstudio::core::SceneNode* parent = doc_->session().parentOf(node->scenePath);
+        const double parentW = parent ? static_cast<double>(parent->size.x) : 0.0;
+        const double parentH = parent ? static_cast<double>(parent->size.y) : 0.0;
+        const double posX = (posUnitMode_ == 1 && parentW > 0.0)
+                                ? node->position.x / parentW * 100.0
+                                : node->position.x;
+        const double posY = (posUnitMode_ == 1 && parentH > 0.0)
+                                ? node->position.y / parentH * 100.0
+                                : node->position.y;
+        const double sizeW = (sizeUnitMode_ == 1 && parentW > 0.0)
+                                 ? node->size.x / parentW * 100.0
+                                 : node->size.x;
+        const double sizeH = (sizeUnitMode_ == 1 && parentH > 0.0)
+                                 ? node->size.y / parentH * 100.0
+                                 : node->size.y;
+        syncDouble(QStringLiteral("spin_pos_x"), posX);
+        syncDouble(QStringLiteral("spin_pos_y"), posY);
+        syncDouble(QStringLiteral("spin_size_w"), sizeW);
+        syncDouble(QStringLiteral("spin_size_h"), sizeH);
         syncDouble(QStringLiteral("spin_margin_l"), node->leftMargin);
         syncDouble(QStringLiteral("spin_margin_r"), node->rightMargin);
         syncDouble(QStringLiteral("spin_margin_t"), node->topMargin);
         syncDouble(QStringLiteral("spin_margin_b"), node->bottomMargin);
+        // The canvas rotation knob writes RotationSkew directly; keep the
+        // inspector fields in sync instead of showing the pre-drag angle.
+        syncDouble(QStringLiteral("spin_skew_x"), node->rotationSkew.x);
+        syncDouble(QStringLiteral("spin_skew_y"), node->rotationSkew.y);
         return;
     }
 
@@ -658,13 +725,9 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto* posLayout = new QHBoxLayout(posRow);
         posLayout->setContentsMargins(0, 0, 0, 0);
         posLayout->setSpacing(4);
-        auto* spPosX = makeFloatSpin(posPercent ? 0.0 : -99999.0,
-                                     posPercent ? 99999.0 : 99999.0,
-                                     1.0, 2, posXValue, posRow);
+        auto* spPosX = makeFloatSpin(-99999.0, 99999.0, 1.0, 2, posXValue, posRow);
         spPosX->setObjectName(QStringLiteral("spin_pos_x"));
-        auto* spPosY = makeFloatSpin(posPercent ? 0.0 : -99999.0,
-                                     posPercent ? 99999.0 : 99999.0,
-                                     1.0, 2, posYValue, posRow);
+        auto* spPosY = makeFloatSpin(-99999.0, 99999.0, 1.0, 2, posYValue, posRow);
         spPosY->setObjectName(QStringLiteral("spin_pos_y"));
         if (posPercent) {
             spPosX->setDecimals(2);
@@ -690,13 +753,13 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                                           "insp-pos-percent");
                 if (ok) {
                     // Flip the LayoutComponent percent flags on the same undo step.
-                    doc_->session().setNodeAttr(path, "PositionPercentXEnabled", "true",
+                    doc_->session().setNodeAttr(path, "PositionPercentXEnabled", "True",
                                                 "", "insp-pos-percent");
-                    doc_->session().setNodeAttr(path, "PositionPercentYEnabled", "true",
+                    doc_->session().setNodeAttr(path, "PositionPercentYEnabled", "True",
                                                 "", "insp-pos-percent");
-                    doc_->session().setNodeAttr(path, "PositionPercentXEnable", "true",
+                    doc_->session().setNodeAttr(path, "PositionPercentXEnable", "True",
                                                 "", "insp-pos-percent");
-                    doc_->session().setNodeAttr(path, "PositionPercentYEnable", "true",
+                    doc_->session().setNodeAttr(path, "PositionPercentYEnable", "True",
                                                 "", "insp-pos-percent");
                     emit propertyEdited();
                 }
@@ -774,13 +837,13 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                                       static_cast<float>(h),
                                                       "insp-size-percent");
                 if (ok) {
-                    doc_->session().setNodeAttr(path, "PercentWidthEnabled", "true",
+                    doc_->session().setNodeAttr(path, "PercentWidthEnabled", "True",
                                                 "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentHeightEnabled", "true",
+                    doc_->session().setNodeAttr(path, "PercentHeightEnabled", "True",
                                                 "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentWidthEnable", "true",
+                    doc_->session().setNodeAttr(path, "PercentWidthEnable", "True",
                                                 "", "insp-size-percent");
-                    doc_->session().setNodeAttr(path, "PercentHeightEnable", "true",
+                    doc_->session().setNodeAttr(path, "PercentHeightEnable", "True",
                                                 "", "insp-size-percent");
                     emit propertyEdited();
                 }
@@ -1215,8 +1278,15 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             csdstudio::core::ResourceSpec next = spec;
             next.path = edit->text().trimmed().toStdString();
             if (next.type == "Default" && !next.path.empty()) next.type = "Normal";
-            if (doc_->session().setNodeResource(path, xmlTag, next)) {
+            const bool pathEdited = next.path != spec.path || next.type != spec.type;
+            const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+            // Only adopt the texture size when the user actually edited the path;
+            // plain focus-out must not reset a deliberately scaled node.
+            const bool resized =
+                pathEdited && syncNodeSizeToTexture(path, xmlTag, next);
+            if (changed || resized) {
                 emit propertyEdited();
+                scheduleInspectorRebuild();
             }
         });
 
@@ -1227,11 +1297,12 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             next.type = "Normal";
             next.plist.clear();
             const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+            const bool resized = syncNodeSizeToTexture(path, xmlTag, next);
             edit->setText(QString::fromStdString(next.path));
             // Always notify: re-dropping the same path after the underlying file
             // was regenerated must still repaint the canvas with the new pixels.
             emit propertyEdited();
-            if (changed) {
+            if (changed || resized) {
                 scheduleInspectorRebuild();
             }
         };
@@ -1275,11 +1346,12 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                         next.path = frame.toStdString();
                         next.plist = plist.toStdString();
                         const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+                        const bool resized = syncNodeSizeToTexture(path, xmlTag, next);
                         edit->setText(frame);
                         // Repaint even when the selection is unchanged so a regenerated
                         // atlas shows its new pixels immediately.
                         emit propertyEdited();
-                        if (changed) {
+                        if (changed || resized) {
                             scheduleInspectorRebuild();
                         }
                     });
