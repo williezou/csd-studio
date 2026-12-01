@@ -40,6 +40,9 @@ public:
 
     // Saves unsaved edits before workspace-wide operations. Returns false on failure.
     bool saveIfDirty();
+    // Re-reads the .csi and its source images after a directory refresh. Unsaved
+    // edits are preserved; only thumbnails/preview caches are reloaded in that case.
+    void reloadFromDisk();
 
 signals:
     void statusMessage(const QString& text);
@@ -73,6 +76,7 @@ private:
     bool saveDocument(bool showErrors);
     bool maybeSave();
     bool generateAtlas();
+    void setPinned(bool pinned);
 
     struct Snapshot {
         QVector<QString> images;
@@ -106,6 +110,7 @@ private:
     AtlasImageTable* imageTable_ = nullptr;
     AtlasPreviewWidget* preview_ = nullptr;
     QPushButton* saveButton_ = nullptr;
+    QPushButton* pinButton_ = nullptr;
     QPushButton* undoButton_ = nullptr;
     QPushButton* redoButton_ = nullptr;
     QPushButton* removeButton_ = nullptr;

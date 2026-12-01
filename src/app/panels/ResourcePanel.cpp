@@ -1,25 +1,35 @@
 #include "app/panels/ResourcePanel.h"
 
+#include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
+#include <QFrame>
+#include <QGuiApplication>
 #include <QHash>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QInputDialog>
 #include <QImageReader>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollBar>
 #include <QSet>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -39,9 +49,9 @@ QString normalizedFilePath(const QString& path) {
     return canonical.isEmpty() ? QDir::cleanPath(QFileInfo(path).absoluteFilePath()) : canonical;
 }
 
-// File icon with a colored dot in its top-left corner. Used for the orange "packed
-// into a .csi atlas" marker on image rows.
-QIcon iconWithCornerDot(const QIcon& base, const QColor& dotColor) {
+// File icon with a solid "A" corner badge. The previous tiny orange dot disappeared
+// into busy artwork; a filled badge with a contrasting glyph stays readable at 16 px.
+QIcon iconWithAtlasBadge(const QIcon& base) {
     constexpr int kLogicalSize = 16;
     constexpr qreal kDpr = 2.0;
     QPixmap pm = base.pixmap(QSize(kLogicalSize * 2, kLogicalSize * 2));
@@ -59,18 +69,24 @@ QIcon iconWithCornerDot(const QIcon& base, const QColor& dotColor) {
 
     QPainter painter(&pm);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(QPen(QColor(28, 30, 34), 0.6 * kDpr));
-    painter.setBrush(dotColor);
-    painter.drawEllipse(QPointF(2.5 * kDpr, 2.5 * kDpr), 1.6 * kDpr, 1.6 * kDpr);
+    // QPainter already scales by the pixmap's device pixel ratio, so draw in logical
+    // coordinates here (multiplying by kDpr again would make the badge twice as large).
+    const QRectF badge(0.25, 0.25, 6.5, 6.5);
+    painter.setPen(QPen(QColor(24, 26, 31, 235), 0.45));
+    painter.setBrush(QColor(155, 123, 255)); // violet = same "A" as .csi thumbnails
+    painter.drawRoundedRect(badge, 1.8, 1.8);
+
+    QFont font;
+    font.setBold(true);
+    font.setPixelSize(5);
+    painter.setFont(font);
+    painter.setPen(QColor(255, 255, 255));
+    painter.drawText(badge, Qt::AlignCenter, QStringLiteral("A"));
     painter.end();
 
     QIcon icon = base;
     icon.addPixmap(pm);
     return icon;
-}
-
-QIcon iconWithAtlasDot(const QIcon& base) {
-    return iconWithCornerDot(base, QColor(255, 149, 0)); // orange
 }
 
 QColor csdTypeColor(CsdFileType type) {
@@ -152,26 +168,43 @@ QSize csdRootDesignSize(const QString& path) {
     return {};
 }
 
-QIcon imageThumbnailIcon(const QString& path) {
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-    const QSize sourceSize = reader.size();
-    if (!sourceSize.isValid() || sourceSize.isEmpty()) return {};
-
+// One generic picture glyph for every image row. Real pixels are shown in the hover
+// preview instead, so the list is calmer and the atlas "A" marker stays readable.
+QIcon genericImageThumbnail() {
     constexpr int kDpr = 2;
-    const int targetSide = kResourceThumbnailSide * kDpr;
-    QSize decodeSize = sourceSize;
-    if (decodeSize.width() > targetSide || decodeSize.height() > targetSide) {
-        decodeSize = decodeSize.scaled(targetSide, targetSide, Qt::KeepAspectRatio);
-    }
-    reader.setScaledSize(decodeSize);
+    const int px = kResourceThumbnailSide * kDpr;
+    QPixmap pm(px, px);
+    pm.fill(Qt::transparent);
 
-    const QImage image = reader.read();
-    if (image.isNull()) return {};
+    QPainter painter(&pm);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QColor stroke(150, 156, 168);
+    const QRectF frame(3.5, 5.5, 25.0, 21.0);
+    painter.setPen(QPen(stroke, 2.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(frame, 3.0, 3.0);
 
-    QPixmap pixmap = QPixmap::fromImage(image);
-    pixmap.setDevicePixelRatio(kDpr);
-    return QIcon(pixmap);
+    painter.save();
+    QPainterPath clip;
+    clip.addRoundedRect(frame.adjusted(1.5, 1.5, -1.5, -1.5), 2.0, 2.0);
+    painter.setClipPath(clip);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(150, 156, 168, 210));
+    painter.drawEllipse(QPointF(22.5, 11.5), 2.4, 2.4);
+    QPainterPath mountains;
+    mountains.moveTo(5.5, 25.0);
+    mountains.lineTo(13.0, 14.5);
+    mountains.lineTo(17.5, 20.0);
+    mountains.lineTo(20.5, 16.5);
+    mountains.lineTo(26.5, 25.0);
+    mountains.closeSubpath();
+    painter.setBrush(QColor(150, 156, 168, 200));
+    painter.drawPath(mountains);
+    painter.restore();
+    painter.end();
+
+    pm.setDevicePixelRatio(kDpr);
+    return QIcon(pm);
 }
 
 // QFileSystemModel only needs to hand out file URLs here. The custom payload lets
@@ -183,6 +216,10 @@ public:
     void setAtlasSourceFiles(QSet<QString> files) {
         atlasSourceFiles_ = std::move(files);
         imageIconCache_.clear();
+    }
+
+    bool isAtlasSource(const QString& path) const {
+        return atlasSourceFiles_.contains(normalizedFilePath(path));
     }
 
     QVariant data(const QModelIndex& index, int role) const override {
@@ -215,19 +252,26 @@ public:
                 return csiTypeIcon();
             }
 
-            if (role == Qt::DecorationRole && isPreviewImageFile(path)) {                const bool isAtlas = atlasSourceFiles_.contains(normalizedFilePath(path));
+            if (role == Qt::ToolTipRole && isPreviewImageFile(path) &&
+                atlasSourceFiles_.contains(normalizedFilePath(path))) {
+                const QString baseTip = QFileSystemModel::data(index, role).toString();
+                const QString marker = QStringLiteral("已作为源图打包进 .csi 图集");
+                return baseTip.isEmpty() ? marker
+                                         : baseTip + QLatin1Char('\n') + marker;
+            }
+
+            if (role == Qt::DecorationRole && isPreviewImageFile(path)) {
+                const bool isAtlas = atlasSourceFiles_.contains(normalizedFilePath(path));
                 const auto it = imageIconCache_.constFind(path);
-                if (it != imageIconCache_.constEnd() && it->stamp == stampForPath() &&
-                    it->atlas == isAtlas) {
+                if (it != imageIconCache_.constEnd() && it->atlas == isAtlas) {
                     return it->icon;
                 }
 
-                QIcon base = imageThumbnailIcon(path);
-                if (base.isNull()) {
-                    base = QFileSystemModel::data(index, role).value<QIcon>();
-                }
-                const QIcon icon = isAtlas ? iconWithAtlasDot(base) : base;
-                imageIconCache_.insert(path, CachedImageIcon{stampForPath(), isAtlas, icon});
+                // Every image row uses the same generic glyph; the real pixels are
+                // shown by the hover preview in ResourcePanel.
+                const QIcon base = imageTypeIcon();
+                const QIcon icon = isAtlas ? iconWithAtlasBadge(base) : base;
+                imageIconCache_.insert(path, CachedImageIcon{isAtlas, icon});
                 return icon;
             }
         }
@@ -250,15 +294,26 @@ public:
     }
 
     QMimeData* mimeData(const QModelIndexList& indexes) const override {
-        auto* mime = new QMimeData;
+        QStringList paths;
         for (const QModelIndex& index : indexes) {
             const QString path = filePath(index);
-            if (!QFileInfo(path).isFile()) continue;
-            mime->setData(kResourcePathMimeType, path.toUtf8());
-            mime->setUrls({QUrl::fromLocalFile(path)});
-            mime->setText(path);
-            break;
+            if (!QFileInfo(path).isFile() || paths.contains(path)) continue;
+            paths.append(path);
         }
+        if (paths.isEmpty()) return nullptr;
+
+        auto* mime = new QMimeData;
+        // Keep the single-path custom format for drop targets that only accept one
+        // resource, and expose every selected file through text/uri-list so the
+        // atlas editor can receive a multi-file drag.
+        mime->setData(kResourcePathMimeType, paths.first().toUtf8());
+        QList<QUrl> urls;
+        urls.reserve(paths.size());
+        for (const QString& path : paths) {
+            urls.append(QUrl::fromLocalFile(path));
+        }
+        mime->setUrls(urls);
+        mime->setText(paths.join(QLatin1Char('\n')));
         return mime;
     }
 
@@ -271,7 +326,6 @@ private:
     };
 
     struct CachedImageIcon {
-        qint64 stamp = -1;
         bool atlas = false;
         QIcon icon;
     };
@@ -304,11 +358,19 @@ private:
         return csiIconCache_;
     }
 
+    QIcon imageTypeIcon() const {
+        if (genericImageIconCache_.isNull()) {
+            genericImageIconCache_ = genericImageThumbnail();
+        }
+        return genericImageIconCache_;
+    }
+
     QSet<QString> atlasSourceFiles_;
     mutable QHash<QString, CachedImageIcon> imageIconCache_;
     mutable QHash<QString, CachedCsdType> csdTypeCache_;
     mutable QHash<int, QIcon> csdTypeIconCache_;
     mutable QIcon csiIconCache_;
+    mutable QIcon genericImageIconCache_;
 };
 
 // Sorts folders before files, then by name. QFileSystemModel interleaves both kinds in
@@ -318,6 +380,21 @@ public:
     using QSortFilterProxyModel::QSortFilterProxyModel;
 
 protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override {
+        if (!QSortFilterProxyModel::filterAcceptsRow(sourceRow, sourceParent)) {
+            return false;
+        }
+        // QFileSystemModel can keep a node alive after the file was removed behind
+        // its watcher's back (external delete, unmounted volume, watcher limit).
+        // Never render an entry whose path no longer exists on disk.
+        auto* fsModel = qobject_cast<QFileSystemModel*>(sourceModel());
+        if (!fsModel) return true;
+        const QModelIndex idx = fsModel->index(sourceRow, 0, sourceParent);
+        if (!idx.isValid()) return true;
+        const QString path = fsModel->filePath(idx);
+        return path.isEmpty() || QFileInfo::exists(path);
+    }
+
     bool lessThan(const QModelIndex& left, const QModelIndex& right) const override {
         auto* fsModel = qobject_cast<QFileSystemModel*>(sourceModel());
         if (!fsModel) return QSortFilterProxyModel::lessThan(left, right);
@@ -371,11 +448,53 @@ ResourcePanel::ResourcePanel(QWidget* parent)
     treeView_->setIconSize(QSize(kResourceThumbnailSide, kResourceThumbnailSide));
     treeView_->setIndentation(14);
     treeView_->setAnimated(false);
+    treeView_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    treeView_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    treeView_->setToolTip(
+        QStringLiteral("支持 ⌘ / Shift 多选；拖动选中项可一次带出多个资源"));
     treeView_->setDragEnabled(true);
     treeView_->setDragDropMode(QAbstractItemView::DragOnly);
     treeView_->setDefaultDropAction(Qt::CopyAction);
     createModels();
     layout->addWidget(treeView_, 1);
+
+    // Hover preview: the list shows one generic picture glyph, and the real image
+    // appears next to the pointer after a short delay.
+    hoverPreview_ = new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint);
+    hoverPreview_->setObjectName(QStringLiteral("resourceHoverPreview"));
+    hoverPreview_->setAttribute(Qt::WA_ShowWithoutActivating);
+    hoverPreview_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    hoverPreview_->setAttribute(Qt::WA_TranslucentBackground);
+    hoverPreview_->setFocusPolicy(Qt::NoFocus);
+    auto* hoverLayout = new QVBoxLayout(hoverPreview_);
+    hoverLayout->setContentsMargins(6, 6, 6, 6);
+    hoverLayout->setSpacing(4);
+    hoverPreviewImage_ = new QLabel(hoverPreview_);
+    hoverPreviewImage_->setObjectName(QStringLiteral("resourceHoverImage"));
+    hoverPreviewImage_->setAlignment(Qt::AlignCenter);
+    hoverLayout->addWidget(hoverPreviewImage_);
+    hoverPreviewCaption_ = new QLabel(hoverPreview_);
+    hoverPreviewCaption_->setObjectName(QStringLiteral("resourceHoverCaption"));
+    hoverPreviewCaption_->setWordWrap(true);
+    hoverPreviewCaption_->setMaximumWidth(260);
+    hoverPreviewCaption_->setAlignment(Qt::AlignCenter);
+    hoverLayout->addWidget(hoverPreviewCaption_);
+    hoverPreview_->setStyleSheet(QStringLiteral(
+        "QFrame#resourceHoverPreview { background: #1b1c21; border: 1px solid #4a4d57; "
+        "border-radius: 6px; }"
+        "QLabel#resourceHoverCaption { color: #c8ccd4; font-size: 11px; }"));
+    hoverPreview_->hide();
+
+    hoverTimer_ = new QTimer(this);
+    hoverTimer_->setSingleShot(true);
+    hoverTimer_->setInterval(220);
+    connect(hoverTimer_, &QTimer::timeout, this, &ResourcePanel::showHoverPreview);
+
+    treeView_->setMouseTracking(true);
+    treeView_->viewport()->setMouseTracking(true);
+    treeView_->viewport()->installEventFilter(this);
+    connect(treeView_->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int) { hideHoverPreview(); });
 
     // Compact asset preview bar at bottom (shows image dimensions/thumbnail or CSD path)
     auto* previewBox = new QWidget(this);
@@ -499,6 +618,8 @@ void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
                                      const QString& currentPath) {
     if (!treeView_ || !proxyModel_ || !fsModel_) return;
     for (const QString& path : expandedPaths) {
+        // A folder may have been deleted since the previous model was snapshot.
+        if (!QFileInfo::exists(path)) continue;
         const QModelIndex srcIdx = fsModel_->index(path);
         if (!srcIdx.isValid()) continue;
         const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
@@ -509,7 +630,7 @@ void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
             proxyModel_->fetchMore(proxyIdx);
         }
     }
-    if (currentPath.isEmpty()) return;
+    if (currentPath.isEmpty() || !QFileInfo::exists(currentPath)) return;
     const QModelIndex srcIdx = fsModel_->index(currentPath);
     if (!srcIdx.isValid()) return;
     const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
@@ -519,7 +640,18 @@ void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
 }
 
 void ResourcePanel::rebuildModel() {
-    if (rootPath_.isEmpty() || !QFileInfo(rootPath_).isDir()) return;
+    hideHoverPreview();
+    hoverPreviewCache_.clear();
+    if (rootPath_.isEmpty()) return;
+    if (!QFileInfo(rootPath_).isDir()) {
+        // Never keep painting the previous root's entries when the mount vanished.
+        treeView_->setModel(nullptr);
+        delete proxyModel_;
+        proxyModel_ = nullptr;
+        delete fsModel_;
+        fsModel_ = nullptr;
+        return;
+    }
     const QString currentPath = selectedFilePath();
     const QStringList expandedPaths = expandedFilePaths();
 
@@ -559,7 +691,13 @@ void ResourcePanel::showContextMenu(const QPoint& pos) {
     const QModelIndex proxyIndex = treeView_->indexAt(pos);
     QString targetPath;
     if (proxyIndex.isValid()) {
-        treeView_->setCurrentIndex(proxyIndex);
+        // Keep an existing multi-selection when right-clicking one of its rows;
+        // clicking anywhere else starts a fresh single selection.
+        if (!treeView_->selectionModel() ||
+            !treeView_->selectionModel()->isSelected(proxyIndex)) {
+            treeView_->clearSelection();
+            treeView_->setCurrentIndex(proxyIndex);
+        }
         targetPath = fsModel_->filePath(proxyModel_->mapToSource(proxyIndex));
     }
     const QFileInfo targetInfo(targetPath);
@@ -592,7 +730,8 @@ void ResourcePanel::showContextMenu(const QPoint& pos) {
     actImport->setEnabled(!targetDir.isEmpty() && QFileInfo(targetDir).isDir());
 
     menu.addSeparator();
-    QAction* actRefresh = menu.addAction(QStringLiteral("刷新 (Refresh)"), this, &ResourcePanel::refresh);
+    QAction* actRefresh = menu.addAction(QStringLiteral("刷新 (Refresh)"), this,
+                                         &ResourcePanel::refreshAll);
     actRefresh->setEnabled(!rootPath_.isEmpty());
 
     menu.addSeparator();
@@ -684,6 +823,13 @@ void ResourcePanel::refresh() {
     emit statusMessage(QStringLiteral("已刷新资源目录：%1").arg(QDir::toNativeSeparators(root)));
 }
 
+void ResourcePanel::refreshAll() {
+    refresh();
+    // Let the main window reload open documents/editors as well; the tree rebuild
+    // alone cannot refresh their in-memory copies of the changed files.
+    emit refreshed();
+}
+
 void ResourcePanel::refreshAtlasMarkers() {
     QSet<QString> files;
     if (!rootPath_.isEmpty()) {
@@ -691,8 +837,183 @@ void ResourcePanel::refreshAtlasMarkers() {
             files.insert(normalizedFilePath(path));
         }
     }
-    static_cast<ResourceFileSystemModel*>(fsModel_)->setAtlasSourceFiles(std::move(files));
+    if (fsModel_) {
+        static_cast<ResourceFileSystemModel*>(fsModel_)->setAtlasSourceFiles(std::move(files));
+    }
+    hoverPreviewCache_.clear();
+    hideHoverPreview();
     treeView_->viewport()->update();
+}
+
+QString ResourcePanel::imagePathAt(const QPoint& viewportPos) const {
+    if (!treeView_ || !proxyModel_ || !fsModel_) return {};
+    const QModelIndex index = treeView_->indexAt(viewportPos);
+    if (!index.isValid()) return {};
+    const QModelIndex srcIndex = proxyModel_->mapToSource(index);
+    if (!srcIndex.isValid() || fsModel_->isDir(srcIndex)) return {};
+    const QString path = fsModel_->filePath(srcIndex);
+    return isPreviewImageFile(path) ? path : QString();
+}
+
+bool ResourcePanel::isAtlasSourcePath(const QString& path) const {
+    if (!fsModel_) return false;
+    return static_cast<const ResourceFileSystemModel*>(fsModel_)->isAtlasSource(path);
+}
+
+QPixmap ResourcePanel::hoverPixmap(const QString& path, QSize* sourceSize) {
+    const auto cached = hoverPreviewCache_.constFind(path);
+    if (cached != hoverPreviewCache_.constEnd()) {
+        if (sourceSize) *sourceSize = cached->sourceSize;
+        return cached->pixmap;
+    }
+
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QSize imageSize = reader.size();
+    if (!imageSize.isValid() || imageSize.isEmpty()) return {};
+    if (sourceSize) *sourceSize = imageSize;
+
+    constexpr QSize kMaxLogical(260, 220);
+    QSize logical = imageSize.scaled(kMaxLogical, Qt::KeepAspectRatio);
+    // Cap magnification so a 1×1 or 4×4 sprite does not turn into a giant blurry
+    // square, while normal 16–32 px UI sprites still get a useful enlargement.
+    constexpr int kMaxMagnification = 8;
+    const QSize magnified = imageSize * kMaxMagnification;
+    if (logical.width() > magnified.width() || logical.height() > magnified.height()) {
+        logical = imageSize.scaled(magnified, Qt::KeepAspectRatio);
+    }
+    logical.setWidth(std::max(1, logical.width()));
+    logical.setHeight(std::max(1, logical.height()));
+
+    const qreal dpr = treeView_ ? std::max<qreal>(1.0, treeView_->devicePixelRatioF()) : 1.0;
+    const QSize decodeSize(std::max(1, qRound(logical.width() * dpr)),
+                           std::max(1, qRound(logical.height() * dpr)));
+    reader.setScaledSize(decodeSize);
+    const QImage image = reader.read();
+    if (image.isNull()) return {};
+
+    QPixmap pixmap = QPixmap::fromImage(image);
+    pixmap.setDevicePixelRatio(dpr);
+    // Some format readers ignore setScaledSize; enforce the bound without distortion.
+    if (pixmap.width() > decodeSize.width() || pixmap.height() > decodeSize.height()) {
+        pixmap = pixmap.scaled(decodeSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        pixmap.setDevicePixelRatio(dpr);
+    }
+    // Keep the preview cache bounded; hovering a large texture directory should not
+    // pin every decoded image in memory.
+    constexpr int kMaxHoverCacheEntries = 24;
+    if (hoverPreviewCache_.size() >= kMaxHoverCacheEntries) {
+        hoverPreviewCache_.clear();
+    }
+    hoverPreviewCache_.insert(path, HoverPreviewEntry{pixmap, imageSize});
+    return pixmap;
+}
+
+void ResourcePanel::showHoverPreview() {
+    if (hoverPath_.isEmpty() || !hoverPreview_ || !hoverPreviewImage_) return;
+    if (!QFileInfo::exists(hoverPath_)) {
+        hideHoverPreview();
+        return;
+    }
+
+    QSize sourceSize;
+    const QPixmap pixmap = hoverPixmap(hoverPath_, &sourceSize);
+    if (pixmap.isNull()) {
+        hideHoverPreview();
+        return;
+    }
+
+    hoverPreviewImage_->setPixmap(pixmap);
+    QString caption = QStringLiteral("%1\n%2 × %3 px")
+                          .arg(QFileInfo(hoverPath_).fileName())
+                          .arg(sourceSize.width())
+                          .arg(sourceSize.height());
+    if (isAtlasSourcePath(hoverPath_)) {
+        caption += QStringLiteral("\n图集源图 · 已打包进 .csi");
+    }
+    hoverPreviewCaption_->setText(caption);
+    hoverPreview_->adjustSize();
+    positionHoverPreview(QCursor::pos());
+    hoverPreview_->show();
+    hoverPreview_->raise();
+}
+
+void ResourcePanel::hideHoverPreview() {
+    if (hoverTimer_) hoverTimer_->stop();
+    hoverPath_.clear();
+    if (hoverPreview_) hoverPreview_->hide();
+}
+
+void ResourcePanel::positionHoverPreview(const QPoint& globalPos) {
+    if (!hoverPreview_) return;
+    constexpr int kOffset = 18;
+    QPoint pos = globalPos + QPoint(kOffset, kOffset);
+    const QSize size = hoverPreview_->size();
+
+    QScreen* screen = QGuiApplication::screenAt(globalPos);
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (screen) {
+        const QRect area = screen->availableGeometry();
+        if (pos.x() + size.width() > area.right()) {
+            pos.setX(globalPos.x() - size.width() - kOffset);
+        }
+        if (pos.y() + size.height() > area.bottom()) {
+            pos.setY(globalPos.y() - size.height() - kOffset);
+        }
+        const int maxX = std::max(area.left(), area.right() - size.width() + 1);
+        const int maxY = std::max(area.top(), area.bottom() - size.height() + 1);
+        pos.setX(qBound(area.left(), pos.x(), maxX));
+        pos.setY(qBound(area.top(), pos.y(), maxY));
+    }
+    hoverPreview_->move(pos);
+}
+
+bool ResourcePanel::eventFilter(QObject* watched, QEvent* event) {
+    if (treeView_ && watched == treeView_->viewport()) {
+        switch (event->type()) {
+        case QEvent::MouseMove: {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            // Do not pop a preview while dragging a resource or rubber-band selecting.
+            if (mouse->buttons() != Qt::NoButton) {
+                hideHoverPreview();
+                break;
+            }
+            const QString path = imagePathAt(mouse->position().toPoint());
+            if (path.isEmpty()) {
+                hideHoverPreview();
+            } else if (path != hoverPath_) {
+                hideHoverPreview();
+                hoverPath_ = path;
+                if (hoverTimer_) hoverTimer_->start();
+            }
+            break;
+        }
+        case QEvent::Leave:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::Wheel:
+        case QEvent::KeyPress:
+            hideHoverPreview();
+            break;
+        case QEvent::ToolTip: {
+            const auto* help = static_cast<QHelpEvent*>(event);
+            const QString path = imagePathAt(help->pos());
+            if (!path.isEmpty()) {
+                hoverPath_ = path;
+                if (hoverTimer_) hoverTimer_->stop();
+                if (!hoverPreview_ || !hoverPreview_->isVisible()) {
+                    showHoverPreview();
+                }
+                // Suppress the native tooltip so it cannot cover the preview.
+                if (hoverPreview_ && hoverPreview_->isVisible()) return true;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void ResourcePanel::setRootPath(const QString& rootDir) {
@@ -700,6 +1021,7 @@ void ResourcePanel::setRootPath(const QString& rootDir) {
     QDir dir(rootDir);
     if (!dir.exists()) {
         rootLabel_->setText(QStringLiteral("未找到目录: %1").arg(rootDir));
+        rebuildModel();
         return;
     }
     rootLabel_->setText(dir.dirName() + QStringLiteral(" (") + rootDir + QStringLiteral(")"));

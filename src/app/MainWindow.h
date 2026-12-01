@@ -86,6 +86,9 @@ private:
                          const QString& startDirOverride = QString());
     void onRenameResource(const QString& path);
     void onDeleteResource(const QString& path);
+    // User pressed 刷新 in the resource tree: reload clean CSD documents, open atlas
+    // editors and texture caches so every view reflects the new on-disk state.
+    void onResourceDirectoryRefreshed();
     // Blocks rename/delete when a .csd/.csi still references the target.
     bool ensureNoResourceReferences(const QString& actionLabel, const QString& path,
                                     bool ignoreSourcesInsideTarget = false);

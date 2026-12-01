@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CSDStudio VERSION 1.4.0 LANGUAGES CXX)
+project(CSDStudio VERSION 1.4.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -248,6 +248,27 @@ target_include_directories(test_atlas_batch PRIVATE
 target_link_libraries(test_atlas_batch PRIVATE csdstudio_core Qt6::Core Qt6::Gui)
 add_test(NAME test_atlas_batch COMMAND test_atlas_batch)
 
+add_executable(test_sprite_sheet_editor
+    tests/test_sprite_sheet_editor.cpp
+    src/app/atlas/SpriteSheetEditorDialog.cpp
+    src/app/atlas/AtlasPreviewWidget.cpp
+    src/app/atlas/AtlasExporter.cpp
+    src/app/atlas/AtlasImage.cpp
+    src/app/atlas/AtlasPacker.cpp
+    src/app/atlas/SpriteSheetDocument.cpp
+    src/app/ImageViewerDialog.cpp
+)
+target_include_directories(test_sprite_sheet_editor PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_sprite_sheet_editor PRIVATE
+    csdstudio_core Qt6::Core Qt6::Gui Qt6::Widgets
+)
+add_test(NAME test_sprite_sheet_editor COMMAND test_sprite_sheet_editor)
+set_tests_properties(test_sprite_sheet_editor PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
 add_executable(test_project_settings
     tests/test_project_settings.cpp
     src/app/ProjectSettings.cpp
@@ -270,6 +291,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_csd_file_type
     test_scale9_editor
     test_atlas_batch
+    test_sprite_sheet_editor
     test_project_settings
 )
 foreach(test_target IN LISTS CSDSTUDIO_TEST_TARGETS)

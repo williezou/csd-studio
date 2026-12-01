@@ -31,6 +31,7 @@
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -131,6 +132,9 @@ SpriteSheetEditorDialog::SpriteSheetEditorDialog(const core::WorkspacePaths& pat
     setWindowModality(Qt::NonModal);
     setWindowTitle(QStringLiteral("图集编辑器"));
     setAcceptDrops(true);
+    // Remember the user's pin preference across atlas editor sessions.
+    setWindowFlag(Qt::WindowStaysOnTopHint,
+                  QSettings().value(QStringLiteral("atlasEditor/alwaysOnTop"), false).toBool());
     resize(1120, 720);
 
     buildUi();
@@ -159,6 +163,18 @@ void SpriteSheetEditorDialog::buildUi() {
     pathLabel_->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
     pathLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     header->addWidget(pathLabel_, 1);
+
+    pinButton_ = new QPushButton(this);
+    pinButton_->setObjectName(QStringLiteral("atlas-pin"));
+    pinButton_->setCheckable(true);
+    const bool pinned = windowFlags().testFlag(Qt::WindowStaysOnTopHint);
+    pinButton_->setChecked(pinned);
+    pinButton_->setText(pinned ? QStringLiteral("已置顶") : QStringLiteral("置顶"));
+    pinButton_->setToolTip(
+        QStringLiteral("窗口保持在其它窗口之上，方便从资源树连续拖入素材（会记住设置）"));
+    connect(pinButton_, &QPushButton::toggled, this,
+            [this](bool checked) { setPinned(checked); });
+    header->addWidget(pinButton_);
     root->addLayout(header);
 
     auto* splitter = new QSplitter(Qt::Horizontal, this);
@@ -269,7 +285,7 @@ void SpriteSheetEditorDialog::buildUi() {
     imageLayout->addLayout(buttonRow);
 
     auto* hint = new QLabel(
-        QStringLiteral("可从左侧资源树或 Finder 把 PNG/JPG 拖入子图列表（也可拖到窗口任意位置）；双击资源树中的 .csi 可再次打开。"), imageGroup);
+        QStringLiteral("可从左侧资源树或 Finder 把 PNG/JPG 拖入子图列表（也可拖到窗口任意位置）；资源树支持 ⌘/Shift 多选后一次拖入。窗口顶部「置顶」可保持浮在其它窗口上方。"), imageGroup);
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color: #8b909b; font-size: 11px;"));
     imageLayout->addWidget(hint);
@@ -566,6 +582,36 @@ void SpriteSheetEditorDialog::refreshPreview() {
     updateUndoButtons();
 }
 
+void SpriteSheetEditorDialog::reloadFromDisk() {
+    if (!valid_) return;
+
+    // Never discard unsaved list/property edits; still pick up replaced images.
+    if (document_.isDirty()) {
+        refreshTable();
+        if (preview_) preview_->clearImageCache();
+        refreshPreview();
+        return;
+    }
+
+    QString error;
+    if (!document_.loadFromFile(document_.filePath(), &error)) {
+        emit statusMessage(QStringLiteral("刷新图集失败：%1").arg(error));
+        refreshTable();
+        if (preview_) preview_->clearImageCache();
+        refreshPreview();
+        return;
+    }
+
+    undoStack_.clear();
+    redoStack_.clear();
+    populateForm();
+    refreshTable();
+    if (preview_) preview_->clearImageCache();
+    refreshPreview();
+    updateTitle();
+    updateUndoButtons();
+}
+
 void SpriteSheetEditorDialog::refreshStatus() {
     if (!preview_) return;
     const int total = document_.images().size();
@@ -790,6 +836,26 @@ bool SpriteSheetEditorDialog::saveDocument(bool showErrors) {
     emit statusMessage(message);
     emit atlasChanged(document_.filePath());
     return true;
+}
+
+void SpriteSheetEditorDialog::setPinned(bool pinned) {
+    QSettings().setValue(QStringLiteral("atlasEditor/alwaysOnTop"), pinned);
+    if (pinButton_) {
+        const QSignalBlocker blocker(pinButton_);
+        pinButton_->setChecked(pinned);
+        pinButton_->setText(pinned ? QStringLiteral("已置顶") : QStringLiteral("置顶"));
+    }
+    if (windowFlags().testFlag(Qt::WindowStaysOnTopHint) == pinned) return;
+
+    // Changing window flags re-creates the native window on macOS, so preserve the
+    // editor's position and bring it back immediately if it was already visible.
+    const QRect previousGeometry = geometry();
+    const bool wasVisible = isVisible();
+    setWindowFlag(Qt::WindowStaysOnTopHint, pinned);
+    if (wasVisible) show();
+    if (previousGeometry.isValid()) setGeometry(previousGeometry);
+    raise();
+    activateWindow();
 }
 
 bool SpriteSheetEditorDialog::maybeSave() {

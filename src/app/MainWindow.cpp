@@ -240,6 +240,8 @@ void MainWindow::setupDockPanels() {
             });
     connect(resourcePanel_, &ResourcePanel::renameRequested, this, &MainWindow::onRenameResource);
     connect(resourcePanel_, &ResourcePanel::deleteRequested, this, &MainWindow::onDeleteResource);
+    connect(resourcePanel_, &ResourcePanel::refreshed, this,
+            &MainWindow::onResourceDirectoryRefreshed);
     connect(resourcePanel_, &ResourcePanel::statusMessage, this, [this](const QString& message) {
         outputPanel_->appendLog(message);
     });
@@ -1419,6 +1421,50 @@ void MainWindow::onDeleteResource(const QString& path) {
     }
     outputPanel_->appendLog(QStringLiteral("已删除：%1").arg(QDir::toNativeSeparators(path)));
     resourcePanel_->refresh();
+}
+
+void MainWindow::onResourceDirectoryRefreshed() {
+    // Texture files may have been replaced outside the app; drop decoded atlases and
+    // loose images so the next paint reads the new pixels.
+    assetCache_->clear();
+
+    bool activeReloaded = false;
+    for (const auto& doc : documents_) {
+        // Keep unsaved edits untouched.
+        if (doc->session().isDirty()) continue;
+
+        const std::vector<std::vector<int>> selection = doc->selectionPaths();
+        const double zoom = doc->zoom();
+        const QPointF pan = doc->panOffset();
+        const bool cameraInitialized = doc->cameraInitialized();
+
+        QString error;
+        if (!doc->openFile(doc->filePath(), &error)) continue;
+
+        doc->clearSelection();
+        doc->setZoom(zoom);
+        doc->setPanOffset(pan);
+        doc->setCameraInitialized(cameraInitialized);
+        if (!selection.empty()) doc->setSelectionPaths(selection);
+        doc->pruneNodeLocks();
+        doc->runLint(csdLinter_);
+        if (doc.get() == activeDocument()) activeReloaded = true;
+    }
+
+    // Atlas editors keep their own snapshot of the .csi plus an image cache.
+    for (SpriteSheetEditorDialog* dialog : findChildren<SpriteSheetEditorDialog*>()) {
+        dialog->reloadFromDisk();
+    }
+
+    if (activeReloaded) {
+        syncAllViewsForActiveDocument(true, true);
+    } else {
+        // No clean CSD was reloaded, but the active view may still show changed
+        // textures; refresh its cached previews in place.
+        viewport_->update();
+        inspectorPanel_->refreshInspector(true);
+    }
+    outputPanel_->appendLog(QStringLiteral("已刷新目录，并重新加载打开的 CSD 与图集"));
 }
 
 void MainWindow::onOpenCsdDialog() {
