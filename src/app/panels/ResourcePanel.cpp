@@ -13,6 +13,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHelpEvent>
+#include <QIdentityProxyModel>
 #include <QInputDialog>
 #include <QImageReader>
 #include <QMenu>
@@ -39,6 +40,7 @@
 #include "app/ImageViewerDialog.h"
 #include "app/ResourceAudit.h"
 #include "core/scene/SceneModel.h"
+#include "renderer/PlistAtlas.h"
 
 namespace csdstudio::app {
 
@@ -47,6 +49,15 @@ namespace {
 QString normalizedFilePath(const QString& path) {
     const QString canonical = QFileInfo(path).canonicalFilePath();
     return canonical.isEmpty() ? QDir::cleanPath(QFileInfo(path).absoluteFilePath()) : canonical;
+}
+
+qint64 resourceFileStamp(const QString& path) {
+    const QFileInfo info(path);
+    return info.lastModified().toMSecsSinceEpoch() * 1000003 + info.size();
+}
+
+bool isAtlasPlistPath(const QString& path) {
+    return path.endsWith(QLatin1String(".plist"), Qt::CaseInsensitive);
 }
 
 // File icon with a solid "A" corner badge. The previous tiny orange dot disappeared
@@ -146,6 +157,14 @@ QIcon csdTypeThumbnail(CsdFileType type) {
 // .csi atlas project: "A" on violet so it stands apart from the S/L/N CSD badges.
 QIcon csiThumbnail() {
     return letterBadgeThumbnail(QStringLiteral("A"), QColor(155, 123, 255));
+}
+
+// Frame rows under an expanded .plist: a teal "F" keeps single frames visually
+// distinct from loose image files while still reading as an image asset.
+QIcon frameThumbnail() {
+    static const QIcon icon =
+        letterBadgeThumbnail(QStringLiteral("F"), QColor(86, 184, 154));
+    return icon;
 }
 
 constexpr int kResourceThumbnailSide = 16;
@@ -415,6 +434,426 @@ protected:
 
 } // namespace
 
+using renderer::PlistFrame;
+
+// Proxy above the sorted filesystem model that exposes one child row per frame
+// for every TexturePacker/Cocos `.plist` atlas. Cocos Studio shows these loose
+// images under the atlas, and they are what artists drag onto the canvas.
+class ResourceTreeModel : public QIdentityProxyModel {
+public:
+    ResourceTreeModel(QFileSystemModel* fsModel,
+                      QSortFilterProxyModel* sortedProxy,
+                      QString rootPath,
+                      QObject* parent = nullptr)
+        : QIdentityProxyModel(parent),
+          fsModel_(fsModel),
+          sortProxy_(sortedProxy),
+          rootPath_(std::move(rootPath)) {
+        setSourceModel(sortedProxy);
+    }
+
+    QModelIndex mapToSource(const QModelIndex& proxyIndex) const override {
+        if (!proxyIndex.isValid() || isAtlasFrameIndex(proxyIndex)) {
+            return {};
+        }
+        return QIdentityProxyModel::mapToSource(proxyIndex);
+    }
+
+    QModelIndex index(int row, int column,
+                      const QModelIndex& parent = QModelIndex()) const override {
+        if (row < 0 || column < 0 || !sourceModel()) return {};
+        if (isAtlasFrameIndex(parent)) return {};
+        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+            if (column >= columnCount(parent)) return {};
+            const CachedAtlas* atlas = atlasForPath(sourceFilePath(parent));
+            if (atlas && row < atlas->nodes.size()) {
+                return createIndex(row, column, atlas->nodes.at(row));
+            }
+            return {};
+        }
+        return QIdentityProxyModel::index(row, column, parent);
+    }
+
+    QModelIndex sibling(int row, int column, const QModelIndex& idx) const override {
+        if (isAtlasFrameIndex(idx)) {
+            return index(row, column, parent(idx));
+        }
+        return QIdentityProxyModel::sibling(row, column, idx);
+    }
+
+    QModelIndex parent(const QModelIndex& child) const override {
+        if (!child.isValid() || !sourceModel()) return {};
+        if (isAtlasFrameIndex(child)) {
+            const auto* node = static_cast<const AtlasFrameNode*>(child.internalPointer());
+            const QModelIndex fsIndex = fsModel_ ? fsModel_->index(node->plistAbsPath)
+                                                 : QModelIndex();
+            if (!fsIndex.isValid() || !sortProxy_) return {};
+            return mapFromSource(sortProxy_->mapFromSource(fsIndex));
+        }
+        return QIdentityProxyModel::parent(child);
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override {
+        if (!sourceModel()) return 0;
+        if (isAtlasFrameIndex(parent)) return 0;
+        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+            const CachedAtlas* atlas = atlasForPath(sourceFilePath(parent));
+            return atlas ? atlas->frames.size() : 0;
+        }
+        return QIdentityProxyModel::rowCount(parent);
+    }
+
+    int columnCount(const QModelIndex& parent = QModelIndex()) const override {
+        if (!sourceModel()) return 0;
+        if (isAtlasFrameIndex(parent)) return 0;
+        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+            return sourceModel()->columnCount(QModelIndex());
+        }
+        return QIdentityProxyModel::columnCount(parent);
+    }
+
+    bool hasChildren(const QModelIndex& parent = QModelIndex()) const override {
+        if (isAtlasFrameIndex(parent)) return false;
+        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+            return plistHasExpandableFrames(sourceFilePath(parent));
+        }
+        return QIdentityProxyModel::hasChildren(parent);
+    }
+
+    bool canFetchMore(const QModelIndex& parent) const override {
+        if (!sourceModel()) return false;
+        if (isAtlasFrameIndex(parent)) return false;
+        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+            // Frames are parsed synchronously into the model.
+            return false;
+        }
+        return sourceModel()->canFetchMore(mapToSource(parent));
+    }
+
+    void fetchMore(const QModelIndex& parent) override {
+        if (!sourceModel()) return;
+        if (isAtlasFrameIndex(parent)) return;
+        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) return;
+        sourceModel()->fetchMore(mapToSource(parent));
+    }
+
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override {
+        if (isAtlasFrameIndex(index)) {
+            const auto* node = static_cast<const AtlasFrameNode*>(index.internalPointer());
+            const PlistFrame* frame = frameForIndex(index);
+            if (!frame) return {};
+            const QSize size = frameSourceSize(*frame);
+            switch (role) {
+            case Qt::DisplayRole:
+                return frame->name;
+            case Qt::DecorationRole:
+                return frameIcon(node->plistAbsPath, node->frameIndex);
+            case Qt::ToolTipRole:
+                return QStringLiteral("%1\n尺寸 %2 × %3\n图集: %4\n拖到画布或对象结构可创建 Sprite")
+                    .arg(frame->name)
+                    .arg(size.width())
+                    .arg(size.height())
+                    .arg(relativePlistPath(node->plistAbsPath));
+            case Qt::UserRole:
+                return QStringLiteral("atlas-frame");
+            case Qt::TextAlignmentRole:
+                return static_cast<int>(Qt::AlignVCenter | Qt::AlignLeft);
+            default:
+                return {};
+            }
+        }
+        return sourceModel() ? sourceModel()->data(mapToSource(index), role) : QVariant();
+    }
+
+    Qt::ItemFlags flags(const QModelIndex& index) const override {
+        if (isAtlasFrameIndex(index)) {
+            return Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled |
+                   Qt::ItemNeverHasChildren;
+        }
+        Qt::ItemFlags base =
+            sourceModel() ? sourceModel()->flags(mapToSource(index)) : Qt::NoItemFlags;
+        if (index.isValid()) {
+            const QString path = sourceFilePath(index);
+            if (isAtlasPlistPath(path) && plistHasExpandableFrames(path)) {
+                // QFileSystemModel marks every regular file with Qt::ItemNeverHasChildren,
+                // which makes QTreeView hide the expand arrow and ignore hasChildren().
+                base &= ~Qt::ItemNeverHasChildren;
+            }
+        }
+        return base;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation,
+                        int role = Qt::DisplayRole) const override {
+        return sourceModel() ? sourceModel()->headerData(section, orientation, role)
+                             : QVariant();
+    }
+
+    QStringList mimeTypes() const override {
+        QStringList types = sourceModel() ? sourceModel()->mimeTypes() : QStringList();
+        const QString frameType = QString::fromLatin1(kAtlasFrameMimeType);
+        if (!types.contains(frameType)) types.append(frameType);
+        return types;
+    }
+
+    QMimeData* mimeData(const QModelIndexList& indexes) const override {
+        for (const QModelIndex& index : indexes) {
+            if (!isAtlasFrameIndex(index)) continue;
+            const auto* node = static_cast<const AtlasFrameNode*>(index.internalPointer());
+            const PlistFrame* frame = frameForIndex(index);
+            if (!frame) continue;
+            AtlasFrameDragPayload payload;
+            payload.plistPath = relativePlistPath(node->plistAbsPath);
+            payload.frameName = frame->name;
+            payload.sourceSize = frameSourceSize(*frame);
+            auto* mime = new QMimeData;
+            mime->setData(QString::fromLatin1(kAtlasFrameMimeType),
+                          encodeAtlasFrameDragPayload(payload));
+            mime->setText(frame->name);
+            return mime;
+        }
+
+        QModelIndexList sourceIndexes;
+        for (const QModelIndex& index : indexes) {
+            const QModelIndex sourceIndex = mapToSource(index);
+            if (sourceIndex.isValid()) sourceIndexes.append(sourceIndex);
+        }
+        return sourceModel() ? sourceModel()->mimeData(sourceIndexes) : nullptr;
+    }
+
+    Qt::DropActions supportedDragActions() const override {
+        return sourceModel() ? sourceModel()->supportedDragActions() : Qt::CopyAction;
+    }
+
+    void sort(int column, Qt::SortOrder order = Qt::AscendingOrder) override {
+        if (sourceModel()) sourceModel()->sort(column, order);
+    }
+
+    bool isAtlasFrameIndex(const QModelIndex& index) const {
+        return index.isValid() && index.model() == this &&
+               frameNodeSet_.contains(
+                   static_cast<AtlasFrameNode*>(index.internalPointer()));
+    }
+
+    bool atlasFrameInfo(const QModelIndex& index,
+                        QString* plistAbsPath,
+                        QString* frameName,
+                        QSize* sourceSize) const {
+        if (!isAtlasFrameIndex(index)) return false;
+        const auto* node = static_cast<const AtlasFrameNode*>(index.internalPointer());
+        const PlistFrame* frame = frameForIndex(index);
+        if (!frame) return false;
+        if (plistAbsPath) *plistAbsPath = node->plistAbsPath;
+        if (frameName) *frameName = frame->name;
+        if (sourceSize) *sourceSize = frameSourceSize(*frame);
+        return true;
+    }
+
+    // Absolute path for file rows, and the owning plist for frame rows.
+    QString filePathForIndex(const QModelIndex& index) const {
+        if (!index.isValid()) return {};
+        if (isAtlasFrameIndex(index)) {
+            return static_cast<const AtlasFrameNode*>(index.internalPointer())->plistAbsPath;
+        }
+        return sourceFilePath(index);
+    }
+
+    QImage atlasFrameImage(const QString& plistAbsPath, const QString& frameName) const {
+        CachedAtlas* entry = mutableAtlasForPath(plistAbsPath);
+        if (!entry) return {};
+        for (int i = 0; i < entry->frames.size(); ++i) {
+            if (entry->frames.at(i).name == frameName) {
+                return renderFrameImage(plistAbsPath, entry, i);
+            }
+        }
+        return {};
+    }
+
+private:
+    struct AtlasFrameNode {
+        QString plistAbsPath;
+        int frameIndex = 0;
+    };
+
+    struct CachedAtlas {
+        qint64 stamp = -1;
+        QString texturePath;
+        bool textureLoaded = false;
+        QImage textureImage;
+        QVector<PlistFrame> frames; // sorted by name for stable display order
+        QVector<AtlasFrameNode*> nodes;
+        QHash<int, QIcon> frameIcons;
+    };
+
+    QString sourceFilePath(const QModelIndex& proxyIndex) const {
+        if (!proxyIndex.isValid() || !fsModel_ || !sortProxy_) return {};
+        const QModelIndex sortIndex = mapToSource(proxyIndex);
+        if (!sortIndex.isValid()) return {};
+        const QModelIndex fsIndex = sortProxy_->mapToSource(sortIndex);
+        return fsIndex.isValid() ? fsModel_->filePath(fsIndex) : QString();
+    }
+
+    const PlistFrame* frameForIndex(const QModelIndex& index) const {
+        if (!isAtlasFrameIndex(index)) return nullptr;
+        const auto* node = static_cast<const AtlasFrameNode*>(index.internalPointer());
+        const CachedAtlas* atlas = atlasForPath(node->plistAbsPath);
+        if (!atlas || node->frameIndex < 0 || node->frameIndex >= atlas->frames.size()) {
+            return nullptr;
+        }
+        return &atlas->frames.at(node->frameIndex);
+    }
+
+    static QSize frameSourceSize(const PlistFrame& frame) {
+        if (frame.sourceSize.isValid() && !frame.sourceSize.isEmpty()) {
+            return frame.sourceSize;
+        }
+        return frame.rect.size();
+    }
+
+    QString relativePlistPath(const QString& absolutePath) const {
+        if (rootPath_.isEmpty()) return absolutePath;
+        QString relative = QDir(rootPath_).relativeFilePath(absolutePath);
+        relative.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        return relative;
+    }
+
+    bool plistHasExpandableFrames(const QString& path) const {
+        const qint64 stamp = resourceFileStamp(path);
+        const auto it = atlases_.constFind(path);
+        if (it != atlases_.constEnd() && it->stamp == stamp) {
+            return !it->frames.isEmpty();
+        }
+        const auto probeIt = hasFramesCache_.constFind(path);
+        if (probeIt != hasFramesCache_.constEnd() && probeIt->first == stamp) {
+            return probeIt->second;
+        }
+        const bool hasFrames = renderer::plistHasFrames(path);
+        hasFramesCache_.insert(path, qMakePair(stamp, hasFrames));
+        return hasFrames;
+    }
+
+    const CachedAtlas* atlasForPath(const QString& path) const {
+        return mutableAtlasForPath(path);
+    }
+
+    CachedAtlas* mutableAtlasForPath(const QString& path) const {
+        if (!isAtlasPlistPath(path)) return nullptr;
+        const qint64 stamp = resourceFileStamp(path);
+        auto it = atlases_.find(path);
+        if (it != atlases_.end() && it->stamp == stamp) return &it.value();
+
+        CachedAtlas entry;
+        entry.stamp = stamp;
+        renderer::PlistAtlas atlas;
+        // Only metadata is needed when listing frames; the backing texture is
+        // decoded lazily on demand when visible thumbnails or previews are drawn.
+        if (renderer::loadPlistAtlas(path, &atlas, nullptr, false)) {
+            const QFileInfo plistInfo(path);
+            const QString textureName =
+                atlas.textureFileName.isEmpty()
+                    ? plistInfo.completeBaseName() + QStringLiteral(".png")
+                    : atlas.textureFileName;
+            entry.texturePath = QDir(plistInfo.absolutePath()).filePath(textureName);
+            entry.frames = atlas.frames;
+            std::sort(entry.frames.begin(), entry.frames.end(),
+                      [](const renderer::PlistFrame& a, const renderer::PlistFrame& b) {
+                          return QString::localeAwareCompare(a.name, b.name) < 0;
+                      });
+            entry.nodes.reserve(entry.frames.size());
+            for (int i = 0; i < entry.frames.size(); ++i) {
+                auto node = std::make_unique<AtlasFrameNode>();
+                node->plistAbsPath = path;
+                node->frameIndex = i;
+                AtlasFrameNode* raw = node.get();
+                frameNodeStore_.push_back(std::move(node));
+                frameNodeSet_.insert(raw);
+                entry.nodes.push_back(raw);
+            }
+        }
+
+        if (it != atlases_.end()) {
+            for (AtlasFrameNode* node : it->nodes) frameNodeSet_.remove(node);
+            loadedTexturePaths_.removeAll(path);
+            it.value() = std::move(entry);
+            return &it.value();
+        }
+        return &atlases_.insert(path, std::move(entry)).value();
+    }
+
+    QImage ensureAtlasTexture(const QString& plistAbsPath, CachedAtlas* entry) const {
+        if (!entry) return {};
+        if (!entry->textureLoaded) {
+            entry->textureLoaded = true;
+            if (!entry->texturePath.isEmpty()) {
+                entry->textureImage = QImage(entry->texturePath);
+            }
+            loadedTexturePaths_.removeAll(plistAbsPath);
+            if (!entry->textureImage.isNull()) {
+                loadedTexturePaths_.append(plistAbsPath);
+                constexpr int kMaxLoadedAtlasTextures = 8;
+                while (loadedTexturePaths_.size() > kMaxLoadedAtlasTextures) {
+                    const QString evicted = loadedTexturePaths_.takeFirst();
+                    auto evIt = atlases_.find(evicted);
+                    if (evIt != atlases_.end()) {
+                        evIt->textureImage = QImage();
+                        evIt->textureLoaded = false;
+                    }
+                }
+            }
+        }
+        return entry->textureImage;
+    }
+
+    QImage renderFrameImage(const QString& plistAbsPath,
+                            CachedAtlas* entry,
+                            int frameIndex) const {
+        if (!entry || frameIndex < 0 || frameIndex >= entry->frames.size()) return {};
+        const QImage sheet = ensureAtlasTexture(plistAbsPath, entry);
+        if (sheet.isNull()) return {};
+        renderer::PlistAtlas atlas;
+        atlas.image = sheet;
+        return renderer::reconstructPlistFrame(atlas, entry->frames.at(frameIndex));
+    }
+
+    QIcon frameIcon(const QString& plistAbsPath, int frameIndex) const {
+        CachedAtlas* entry = mutableAtlasForPath(plistAbsPath);
+        if (!entry || frameIndex < 0 || frameIndex >= entry->frames.size()) {
+            return frameThumbnail();
+        }
+        const auto cached = entry->frameIcons.constFind(frameIndex);
+        if (cached != entry->frameIcons.constEnd()) return cached.value();
+
+        const QImage img = renderFrameImage(plistAbsPath, entry, frameIndex);
+        if (img.isNull()) {
+            entry->frameIcons.insert(frameIndex, frameThumbnail());
+            return frameThumbnail();
+        }
+
+        constexpr int kLogicalSide = kResourceThumbnailSide;
+        constexpr int kDpr = 2;
+        const int px = kLogicalSide * kDpr;
+        QPixmap canvas(px, px);
+        canvas.fill(Qt::transparent);
+        const QImage scaled = img.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        QPainter painter(&canvas);
+        painter.drawImage((px - scaled.width()) / 2, (px - scaled.height()) / 2, scaled);
+        painter.end();
+        canvas.setDevicePixelRatio(kDpr);
+        const QIcon icon(canvas);
+        entry->frameIcons.insert(frameIndex, icon);
+        return icon;
+    }
+
+    QFileSystemModel* fsModel_ = nullptr;
+    QSortFilterProxyModel* sortProxy_ = nullptr;
+    QString rootPath_;
+    mutable QHash<QString, CachedAtlas> atlases_;
+    mutable QStringList loadedTexturePaths_;
+    mutable QHash<QString, QPair<qint64, bool>> hasFramesCache_;
+    mutable std::vector<std::unique_ptr<AtlasFrameNode>> frameNodeStore_;
+    mutable QSet<AtlasFrameNode*> frameNodeSet_;
+};
+
 ResourcePanel::ResourcePanel(QWidget* parent)
     : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
@@ -521,9 +960,29 @@ ResourcePanel::ResourcePanel(QWidget* parent)
 
     connect(treeView_, &QTreeView::doubleClicked, this,
             [this](const QModelIndex& index) {
-                if (!index.isValid()) return;
-                const QModelIndex srcIdx = proxyModel_->mapToSource(index);
-                const QString path = fsModel_->filePath(srcIdx);
+                if (!index.isValid() || !treeModel_) return;
+                if (treeModel_->isAtlasFrameIndex(index)) {
+                    QString plistAbsPath;
+                    QString frameName;
+                    if (!treeModel_->atlasFrameInfo(index, &plistAbsPath, &frameName, nullptr)) {
+                        return;
+                    }
+                    const QImage frameImg = treeModel_->atlasFrameImage(plistAbsPath, frameName);
+                    if (frameImg.isNull()) return;
+                    QString atlasLabel = plistAbsPath;
+                    if (!rootPath_.isEmpty()) {
+                        atlasLabel = QDir(rootPath_).relativeFilePath(plistAbsPath);
+                        atlasLabel.replace(QLatin1Char('\\'), QLatin1Char('/'));
+                    }
+                    const QString subtitle =
+                        QStringLiteral("%1 · %2").arg(atlasLabel, frameName);
+                    const QString cacheKey =
+                        normalizedFilePath(plistAbsPath) + QLatin1Char('#') + frameName;
+                    showImagePreview(frameImg, frameName, subtitle, cacheKey, this);
+                    return;
+                }
+                const QString path = treeModel_->filePathForIndex(index);
+                if (path.isEmpty()) return;
                 if (path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) {
                     emit csdFileActivated(path);
                 } else if (path.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) {
@@ -566,7 +1025,8 @@ void ResourcePanel::createModels() {
     proxyModel_->setSortCaseSensitivity(Qt::CaseInsensitive);
     proxyModel_->setSortLocaleAware(true);
 
-    treeView_->setModel(proxyModel_);
+    treeModel_ = new ResourceTreeModel(fsModel_, proxyModel_, rootPath_, this);
+    treeView_->setModel(treeModel_);
     treeView_->sortByColumn(0, Qt::AscendingOrder);
     // setModel() re-creates the header's sections, so hide the Size / Type / Date
     // columns again; only the name column is wanted here.
@@ -583,30 +1043,37 @@ void ResourcePanel::createModels() {
     // preview to it every time the models are re-created.
     connect(treeView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
             [this](const QModelIndex& current, const QModelIndex& /*previous*/) {
-                if (!current.isValid()) return;
-                const QModelIndex srcIdx = proxyModel_->mapToSource(current);
-                updatePreviewForPath(fsModel_->filePath(srcIdx));
+                if (!current.isValid() || !treeModel_) return;
+                QString plistAbsPath;
+                QString frameName;
+                QSize sourceSize;
+                if (treeModel_->atlasFrameInfo(current, &plistAbsPath, &frameName,
+                                               &sourceSize)) {
+                    updatePreviewForFrame(plistAbsPath, frameName, sourceSize);
+                    return;
+                }
+                const QString path = treeModel_->filePathForIndex(current);
+                if (!path.isEmpty()) updatePreviewForPath(path);
             });
 }
 
 QString ResourcePanel::selectedFilePath() const {
-    if (!treeView_ || !proxyModel_ || !fsModel_) return {};
-    const QModelIndex current = treeView_->currentIndex();
-    if (!current.isValid()) return {};
-    const QModelIndex srcIdx = proxyModel_->mapToSource(current);
-    return srcIdx.isValid() ? fsModel_->filePath(srcIdx) : QString();
+    if (!treeView_ || !treeModel_) return {};
+    return treeModel_->filePathForIndex(treeView_->currentIndex());
 }
 
 QStringList ResourcePanel::expandedFilePaths() const {
     QStringList paths;
-    if (!treeView_ || !proxyModel_ || !fsModel_) return paths;
+    if (!treeView_ || !treeModel_) return paths;
     std::function<void(const QModelIndex&)> walk = [&](const QModelIndex& parent) {
-        const int rows = proxyModel_->rowCount(parent);
+        const int rows = treeModel_->rowCount(parent);
         for (int row = 0; row < rows; ++row) {
-            const QModelIndex index = proxyModel_->index(row, 0, parent);
+            const QModelIndex index = treeModel_->index(row, 0, parent);
+            // Frame rows are leaves; only folders and atlases carry expansion state.
+            if (treeModel_->isAtlasFrameIndex(index)) continue;
             if (!treeView_->isExpanded(index)) continue;
-            const QModelIndex srcIdx = proxyModel_->mapToSource(index);
-            if (srcIdx.isValid()) paths.append(fsModel_->filePath(srcIdx));
+            const QString path = treeModel_->filePathForIndex(index);
+            if (!path.isEmpty()) paths.append(path);
             walk(index);
         }
     };
@@ -616,27 +1083,30 @@ QStringList ResourcePanel::expandedFilePaths() const {
 
 void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
                                      const QString& currentPath) {
-    if (!treeView_ || !proxyModel_ || !fsModel_) return;
+    if (!treeView_ || !proxyModel_ || !fsModel_ || !treeModel_) return;
+    auto modelIndexForPath = [this](const QString& path) {
+        const QModelIndex srcIdx = fsModel_->index(path);
+        if (!srcIdx.isValid()) return QModelIndex();
+        const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
+        if (!proxyIdx.isValid()) return QModelIndex();
+        return treeModel_->mapFromSource(proxyIdx);
+    };
     for (const QString& path : expandedPaths) {
         // A folder may have been deleted since the previous model was snapshot.
         if (!QFileInfo::exists(path)) continue;
-        const QModelIndex srcIdx = fsModel_->index(path);
-        if (!srcIdx.isValid()) continue;
-        const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
-        if (proxyIdx.isValid()) {
-            treeView_->expand(proxyIdx);
+        const QModelIndex modelIdx = modelIndexForPath(path);
+        if (modelIdx.isValid()) {
+            treeView_->expand(modelIdx);
             // Expanding only schedules a layout; ask for the children explicitly so a
             // restore that happens before the view is laid out still populates them.
-            proxyModel_->fetchMore(proxyIdx);
+            treeModel_->fetchMore(modelIdx);
         }
     }
     if (currentPath.isEmpty() || !QFileInfo::exists(currentPath)) return;
-    const QModelIndex srcIdx = fsModel_->index(currentPath);
-    if (!srcIdx.isValid()) return;
-    const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
-    if (!proxyIdx.isValid()) return;
-    treeView_->setCurrentIndex(proxyIdx);
-    treeView_->scrollTo(proxyIdx);
+    const QModelIndex modelIdx = modelIndexForPath(currentPath);
+    if (!modelIdx.isValid()) return;
+    treeView_->setCurrentIndex(modelIdx);
+    treeView_->scrollTo(modelIdx);
 }
 
 void ResourcePanel::rebuildModel() {
@@ -646,6 +1116,8 @@ void ResourcePanel::rebuildModel() {
     if (!QFileInfo(rootPath_).isDir()) {
         // Never keep painting the previous root's entries when the mount vanished.
         treeView_->setModel(nullptr);
+        delete treeModel_;
+        treeModel_ = nullptr;
         delete proxyModel_;
         proxyModel_ = nullptr;
         delete fsModel_;
@@ -659,6 +1131,8 @@ void ResourcePanel::rebuildModel() {
     // change slips past it (too many watches, an unmounted/remounted volume, ...)
     // there is no public API to force a re-read. Re-creating the models re-scans.
     treeView_->setModel(nullptr);
+    delete treeModel_;
+    treeModel_ = nullptr;
     delete proxyModel_;
     proxyModel_ = nullptr;
     delete fsModel_;
@@ -666,7 +1140,7 @@ void ResourcePanel::rebuildModel() {
     createModels();
 
     const QModelIndex srcRoot = fsModel_->setRootPath(rootPath_);
-    treeView_->setRootIndex(proxyModel_->mapFromSource(srcRoot));
+    treeView_->setRootIndex(treeModel_->mapFromSource(proxyModel_->mapFromSource(srcRoot)));
     restoreViewState(expandedPaths, currentPath);
 
     // A fresh model populates directories asynchronously, so saved indexes may not
@@ -689,6 +1163,7 @@ void ResourcePanel::rebuildModel() {
 
 void ResourcePanel::showContextMenu(const QPoint& pos) {
     const QModelIndex proxyIndex = treeView_->indexAt(pos);
+    const bool isFrame = treeModel_ && treeModel_->isAtlasFrameIndex(proxyIndex);
     QString targetPath;
     if (proxyIndex.isValid()) {
         // Keep an existing multi-selection when right-clicking one of its rows;
@@ -698,7 +1173,7 @@ void ResourcePanel::showContextMenu(const QPoint& pos) {
             treeView_->clearSelection();
             treeView_->setCurrentIndex(proxyIndex);
         }
-        targetPath = fsModel_->filePath(proxyModel_->mapToSource(proxyIndex));
+        targetPath = treeModel_->filePathForIndex(proxyIndex);
     }
     const QFileInfo targetInfo(targetPath);
     const bool hasTarget = !targetPath.isEmpty() && targetInfo.exists();
@@ -737,10 +1212,10 @@ void ResourcePanel::showContextMenu(const QPoint& pos) {
     menu.addSeparator();
     QAction* actRename = menu.addAction(QStringLiteral("重命名 (Rename)…"), this,
                                         [this, targetPath]() { emit renameRequested(targetPath); });
-    actRename->setEnabled(hasTarget && !targetIsRoot);
+    actRename->setEnabled(hasTarget && !targetIsRoot && !isFrame);
     QAction* actDelete = menu.addAction(QStringLiteral("删除 (Delete)"), this,
                                         [this, targetPath]() { emit deleteRequested(targetPath); });
-    actDelete->setEnabled(hasTarget && !targetIsRoot);
+    actDelete->setEnabled(hasTarget && !targetIsRoot && !isFrame);
 
     menu.addSeparator();
     QAction* actReveal = menu.addAction(QStringLiteral("打开所在文件夹 (Open Containing Folder)"),
@@ -846,13 +1321,36 @@ void ResourcePanel::refreshAtlasMarkers() {
 }
 
 QString ResourcePanel::imagePathAt(const QPoint& viewportPos) const {
-    if (!treeView_ || !proxyModel_ || !fsModel_) return {};
+    if (!treeView_ || !treeModel_ || !proxyModel_ || !fsModel_) return {};
     const QModelIndex index = treeView_->indexAt(viewportPos);
-    if (!index.isValid()) return {};
-    const QModelIndex srcIndex = proxyModel_->mapToSource(index);
-    if (!srcIndex.isValid() || fsModel_->isDir(srcIndex)) return {};
-    const QString path = fsModel_->filePath(srcIndex);
+    if (!index.isValid() || treeModel_->isAtlasFrameIndex(index)) return {};
+    const QModelIndex sortIndex = treeModel_->mapToSource(index);
+    if (!sortIndex.isValid()) return {};
+    const QModelIndex fsIndex = proxyModel_->mapToSource(sortIndex);
+    if (!fsIndex.isValid() || fsModel_->isDir(fsIndex)) return {};
+    const QString path = fsModel_->filePath(fsIndex);
     return isPreviewImageFile(path) ? path : QString();
+}
+
+bool ResourcePanel::hoverTargetAt(const QPoint& viewportPos,
+                                  QString* pathOut,
+                                  QString* frameNameOut) const {
+    if (pathOut) pathOut->clear();
+    if (frameNameOut) frameNameOut->clear();
+    if (!treeView_ || !treeModel_) return false;
+    const QModelIndex index = treeView_->indexAt(viewportPos);
+    if (!index.isValid()) return false;
+    QString plistPath;
+    QString frameName;
+    if (treeModel_->atlasFrameInfo(index, &plistPath, &frameName, nullptr)) {
+        if (pathOut) *pathOut = plistPath;
+        if (frameNameOut) *frameNameOut = frameName;
+        return true;
+    }
+    const QString imagePath = imagePathAt(viewportPos);
+    if (imagePath.isEmpty()) return false;
+    if (pathOut) *pathOut = imagePath;
+    return true;
 }
 
 bool ResourcePanel::isAtlasSourcePath(const QString& path) const {
@@ -909,6 +1407,47 @@ QPixmap ResourcePanel::hoverPixmap(const QString& path, QSize* sourceSize) {
     return pixmap;
 }
 
+QPixmap ResourcePanel::hoverFramePixmap(const QString& plistPath,
+                                        const QString& frameName,
+                                        QSize* sourceSize) {
+    if (!treeModel_) return {};
+    const QString cacheKey = plistPath + QLatin1Char('#') + frameName;
+    const auto cached = hoverPreviewCache_.constFind(cacheKey);
+    if (cached != hoverPreviewCache_.constEnd()) {
+        if (sourceSize) *sourceSize = cached->sourceSize;
+        return cached->pixmap;
+    }
+
+    const QImage image = treeModel_->atlasFrameImage(plistPath, frameName);
+    if (image.isNull()) return {};
+    const QSize imageSize = image.size();
+    if (sourceSize) *sourceSize = imageSize;
+
+    constexpr QSize kMaxLogical(260, 220);
+    QSize logical = imageSize.scaled(kMaxLogical, Qt::KeepAspectRatio);
+    constexpr int kMaxMagnification = 8;
+    const QSize magnified = imageSize * kMaxMagnification;
+    if (logical.width() > magnified.width() || logical.height() > magnified.height()) {
+        logical = imageSize.scaled(magnified, Qt::KeepAspectRatio);
+    }
+    logical.setWidth(std::max(1, logical.width()));
+    logical.setHeight(std::max(1, logical.height()));
+
+    const qreal dpr = treeView_ ? std::max<qreal>(1.0, treeView_->devicePixelRatioF()) : 1.0;
+    const QSize decodeSize(std::max(1, qRound(logical.width() * dpr)),
+                           std::max(1, qRound(logical.height() * dpr)));
+    QPixmap pixmap = QPixmap::fromImage(
+        image.scaled(decodeSize, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    pixmap.setDevicePixelRatio(dpr);
+
+    constexpr int kMaxHoverCacheEntries = 24;
+    if (hoverPreviewCache_.size() >= kMaxHoverCacheEntries) {
+        hoverPreviewCache_.clear();
+    }
+    hoverPreviewCache_.insert(cacheKey, HoverPreviewEntry{pixmap, imageSize});
+    return pixmap;
+}
+
 void ResourcePanel::showHoverPreview() {
     if (hoverPath_.isEmpty() || !hoverPreview_ || !hoverPreviewImage_) return;
     if (!QFileInfo::exists(hoverPath_)) {
@@ -917,20 +1456,40 @@ void ResourcePanel::showHoverPreview() {
     }
 
     QSize sourceSize;
-    const QPixmap pixmap = hoverPixmap(hoverPath_, &sourceSize);
-    if (pixmap.isNull()) {
-        hideHoverPreview();
-        return;
+    QPixmap pixmap;
+    QString caption;
+    if (!hoverFrameName_.isEmpty()) {
+        pixmap = hoverFramePixmap(hoverPath_, hoverFrameName_, &sourceSize);
+        if (pixmap.isNull()) {
+            hideHoverPreview();
+            return;
+        }
+        QString atlasName = hoverPath_;
+        if (!rootPath_.isEmpty()) {
+            atlasName = QDir(rootPath_).relativeFilePath(hoverPath_);
+            atlasName.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        }
+        caption = QStringLiteral("%1\n%2 × %3 px\n图集: %4")
+                      .arg(hoverFrameName_)
+                      .arg(sourceSize.width())
+                      .arg(sourceSize.height())
+                      .arg(atlasName);
+    } else {
+        pixmap = hoverPixmap(hoverPath_, &sourceSize);
+        if (pixmap.isNull()) {
+            hideHoverPreview();
+            return;
+        }
+        caption = QStringLiteral("%1\n%2 × %3 px")
+                      .arg(QFileInfo(hoverPath_).fileName())
+                      .arg(sourceSize.width())
+                      .arg(sourceSize.height());
+        if (isAtlasSourcePath(hoverPath_)) {
+            caption += QStringLiteral("\n图集源图 · 已打包进 .csi");
+        }
     }
 
     hoverPreviewImage_->setPixmap(pixmap);
-    QString caption = QStringLiteral("%1\n%2 × %3 px")
-                          .arg(QFileInfo(hoverPath_).fileName())
-                          .arg(sourceSize.width())
-                          .arg(sourceSize.height());
-    if (isAtlasSourcePath(hoverPath_)) {
-        caption += QStringLiteral("\n图集源图 · 已打包进 .csi");
-    }
     hoverPreviewCaption_->setText(caption);
     hoverPreview_->adjustSize();
     positionHoverPreview(QCursor::pos());
@@ -941,6 +1500,7 @@ void ResourcePanel::showHoverPreview() {
 void ResourcePanel::hideHoverPreview() {
     if (hoverTimer_) hoverTimer_->stop();
     hoverPath_.clear();
+    hoverFrameName_.clear();
     if (hoverPreview_) hoverPreview_->hide();
 }
 
@@ -978,12 +1538,14 @@ bool ResourcePanel::eventFilter(QObject* watched, QEvent* event) {
                 hideHoverPreview();
                 break;
             }
-            const QString path = imagePathAt(mouse->position().toPoint());
-            if (path.isEmpty()) {
+            QString path;
+            QString frameName;
+            if (!hoverTargetAt(mouse->position().toPoint(), &path, &frameName)) {
                 hideHoverPreview();
-            } else if (path != hoverPath_) {
+            } else if (path != hoverPath_ || frameName != hoverFrameName_) {
                 hideHoverPreview();
                 hoverPath_ = path;
+                hoverFrameName_ = frameName;
                 if (hoverTimer_) hoverTimer_->start();
             }
             break;
@@ -997,9 +1559,14 @@ bool ResourcePanel::eventFilter(QObject* watched, QEvent* event) {
             break;
         case QEvent::ToolTip: {
             const auto* help = static_cast<QHelpEvent*>(event);
-            const QString path = imagePathAt(help->pos());
-            if (!path.isEmpty()) {
-                hoverPath_ = path;
+            QString path;
+            QString frameName;
+            if (hoverTargetAt(help->pos(), &path, &frameName)) {
+                if (path != hoverPath_ || frameName != hoverFrameName_) {
+                    hideHoverPreview();
+                    hoverPath_ = path;
+                    hoverFrameName_ = frameName;
+                }
                 if (hoverTimer_) hoverTimer_->stop();
                 if (!hoverPreview_ || !hoverPreview_->isVisible()) {
                     showHoverPreview();
@@ -1028,6 +1595,31 @@ void ResourcePanel::setRootPath(const QString& rootDir) {
     rootLabel_->setToolTip(rootDir);
 
     rebuildModel();
+}
+
+void ResourcePanel::updatePreviewForFrame(const QString& plistPath,
+                                          const QString& frameName,
+                                          const QSize& sourceSize) {
+    previewThumb_->clear();
+    const QImage frameImg =
+        treeModel_ ? treeModel_->atlasFrameImage(plistPath, frameName) : QImage();
+    if (!frameImg.isNull()) {
+        previewThumb_->setPixmap(
+            QPixmap::fromImage(frameImg).scaled(38, 38, Qt::KeepAspectRatio,
+                                                Qt::SmoothTransformation));
+    } else {
+        previewThumb_->setText(QStringLiteral("F"));
+    }
+    QString atlasName = plistPath;
+    if (!rootPath_.isEmpty()) {
+        atlasName = QDir(rootPath_).relativeFilePath(plistPath);
+        atlasName.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    }
+    previewMeta_->setText(QStringLiteral("%1\n%2 × %3 · 图集 %4\n可拖到画布或对象结构")
+                              .arg(frameName)
+                              .arg(sourceSize.width())
+                              .arg(sourceSize.height())
+                              .arg(atlasName));
 }
 
 void ResourcePanel::updatePreviewForPath(const QString& filePath) {

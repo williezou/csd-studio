@@ -62,6 +62,18 @@ void parseCfg(const QString& cfgPath, ProjectSettings* settings) {
     if (const auto m = publishRe.match(text); m.hasMatch()) {
         settings->publishDirectory = m.captured(1);
     }
+    static const QRegularExpression customSerRe(
+        QStringLiteral("<CustomSerializer\\s+Value=\"([^\"]*)\""));
+    static const QRegularExpression defaultSerRe(
+        QStringLiteral("<DefaultSerializer\\s+Value=\"([^\"]*)\""));
+    const QString customSer = customSerRe.match(text).captured(1).trimmed();
+    const QString defaultSer = defaultSerRe.match(text).captured(1).trimmed();
+    if (customSer.compare(QStringLiteral("Serializer_Json"), Qt::CaseInsensitive) == 0 ||
+        defaultSer.compare(QStringLiteral("Serializer_Json"), Qt::CaseInsensitive) == 0) {
+        settings->exportFormat = ExportFormat::Json;
+    } else {
+        settings->exportFormat = ExportFormat::Csb;
+    }
 }
 
 bool writeCfg(const QString& cfgPath, const ProjectSettings& settings, QString* errorOut) {
@@ -77,12 +89,26 @@ bool writeCfg(const QString& cfgPath, const ProjectSettings& settings, QString* 
         QStringLiteral("(<SolutionSize\\s+Value=\"\\s*)\\d+\\s*\\*\\s*\\d+(\\s*\")"));
     static const QRegularExpression publishRe(
         QStringLiteral("(<PublishDirectory\\s+Value=\")[^\"]*(\")"));
+    static const QRegularExpression customSerRe(
+        QStringLiteral("(<CustomSerializer\\s+Value=\")[^\"]*(\")"));
+    static const QRegularExpression defaultSerLineRe(
+        QStringLiteral("([ \\t]*<DefaultSerializer\\s+Value=\"[^\"]*\"\\s*/>)"));
     const QString sizeReplacement =
         QStringLiteral("\\1%1 * %2\\2")
             .arg(settings.designResolution.width())
             .arg(settings.designResolution.height());
     text.replace(sizeRe, sizeReplacement);
     text.replace(publishRe, QStringLiteral("\\1%1\\2").arg(settings.publishDirectory));
+
+    const QString customSerializerVal =
+        (settings.exportFormat == ExportFormat::Json) ? QStringLiteral("Serializer_Json") : QString();
+    if (customSerRe.match(text).hasMatch()) {
+        text.replace(customSerRe, QStringLiteral("\\1%1\\2").arg(customSerializerVal));
+    } else if (settings.exportFormat == ExportFormat::Json &&
+               defaultSerLineRe.match(text).hasMatch()) {
+        text.replace(defaultSerLineRe,
+                     QStringLiteral("\\1\n  <CustomSerializer Value=\"Serializer_Json\" />"));
+    }
 
     QSaveFile output(cfgPath);
     if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
@@ -128,6 +154,12 @@ ProjectSettings loadProjectSettings(const csdstudio::core::WorkspacePaths& paths
     if (width > 0 && height > 0) settings.designResolution = QSize(width, height);
     const QString publish = stored.value(base + QStringLiteral("/publishDir")).toString();
     if (!publish.isEmpty()) settings.publishDirectory = publish;
+    const QString fmt = stored.value(base + QStringLiteral("/exportFormat")).toString().trimmed();
+    if (fmt.compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0) {
+        settings.exportFormat = ExportFormat::Json;
+    } else if (fmt.compare(QStringLiteral("csb"), Qt::CaseInsensitive) == 0) {
+        settings.exportFormat = ExportFormat::Csb;
+    }
     return settings;
 }
 
@@ -141,6 +173,9 @@ bool saveProjectSettings(const csdstudio::core::WorkspacePaths& paths,
     stored.setValue(base + QStringLiteral("/designHeight"), settings.designResolution.height());
     stored.setValue(base + QStringLiteral("/publishDir"), settings.publishDirectory);
     stored.setValue(base + QStringLiteral("/cfgPath"), settings.cfgPath);
+    stored.setValue(base + QStringLiteral("/exportFormat"),
+                    settings.exportFormat == ExportFormat::Json ? QStringLiteral("json")
+                                                                : QStringLiteral("csb"));
     stored.setValue(base + QStringLiteral("/updatedAt"),
                     QDateTime::currentDateTime().toString(Qt::ISODate));
 

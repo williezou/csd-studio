@@ -115,6 +115,18 @@ fs::path WorkspacePaths::toCsbPath(const fs::path& csdFile, const fs::path& csbR
     return fallback;
 }
 
+fs::path WorkspacePaths::toJsonPath(const fs::path& csdFile) const {
+    fs::path out = toCsbPath(csdFile);
+    out.replace_extension(".json");
+    return out;
+}
+
+fs::path WorkspacePaths::toJsonPath(const fs::path& csdFile, const fs::path& outRoot) const {
+    fs::path out = toCsbPath(csdFile, outRoot);
+    out.replace_extension(".json");
+    return out;
+}
+
 fs::path WorkspacePaths::resolveAsset(const std::string& relativePath) const {
     if (relativePath.empty()) return {};
     std::string normalized = relativePath;

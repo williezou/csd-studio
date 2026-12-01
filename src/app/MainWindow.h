@@ -5,6 +5,7 @@
 #include <QDockWidget>
 #include <QLabel>
 #include <QMainWindow>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 #include <QTabBar>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "app/EditorDocument.h"
+#include "app/ProjectSettings.h"
 #include "app/panels/HierarchyPanel.h"
 #include "app/panels/InspectorPanel.h"
 #include "app/panels/OutputPanel.h"
@@ -22,6 +24,7 @@
 #include "core/scene/CsdTemplates.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "csd2csb/BatchRunner.h"
+#include "csd2csb/CsdJsonSerializer.h"
 #include "csd2csb/CsdLinter.h"
 #include "csd2csb/CsdSerializer.h"
 #include "renderer/AssetCache.h"
@@ -135,6 +138,22 @@ private:
     void createNodeFromWidgetDrop(const QString& ctype,
                                   const std::vector<int>& parentScenePath,
                                   QPointF parentLocalPos);
+    // Creates a ProjectNode that references a .csd dragged from the resource tree.
+    // `hasPosition` is false for hierarchy-panel drops (centered placement).
+    bool createProjectNodeFromCsd(const QString& csdFilePath,
+                                  const std::vector<int>& parentScenePath,
+                                  bool hasPosition,
+                                  QPointF position,
+                                  int insertIndex = -1);
+    // Creates a Sprite referencing one frame of a `.plist` atlas dragged from the
+    // resource tree. `hasPosition` is false for hierarchy-panel drops.
+    bool createSpriteFromAtlasFrame(const QString& plistPath,
+                                    const QString& frameName,
+                                    QSize sourceSize,
+                                    const std::vector<int>& parentScenePath,
+                                    bool hasPosition,
+                                    QPointF position,
+                                    int insertIndex = -1);
     void deleteSelectedNode();
     void duplicateSelectedNode();
     bool createCustomWidgetUnder(const std::vector<int>& parentScenePath,
@@ -146,6 +165,7 @@ private:
     csdstudio::core::WorkspacePaths paths_;
     std::shared_ptr<csdstudio::renderer::AssetCache> assetCache_;
     csd2csb::CsdSerializer csdSerializer_;
+    csd2csb::CsdJsonSerializer csdJsonSerializer_;
     csd2csb::CsdLinter csdLinter_;
 
     std::vector<std::unique_ptr<EditorDocument>> documents_;
@@ -154,18 +174,21 @@ private:
     // Actions
     QAction* actSave_ = nullptr;
     QAction* actExport_ = nullptr;
+    QAction* actExportAll_ = nullptr;
+    QAction* actExportDir_ = nullptr;
     QAction* actUndo_ = nullptr;
     QAction* actRedo_ = nullptr;
     QAction* actDeleteNode_ = nullptr;
     QAction* actDuplicateNode_ = nullptr;
 
-    // Empty -> export into the workspace CSB root. Persisted in QSettings.
+    // Empty -> export into the workspace res root. Persisted in QSettings.
     QString exportCsbDir_;
 
-    // 工程设置（设计分辨率 / 发布目录），按 cocosstudio 根目录记忆。
+    // 工程设置（设计分辨率 / 发布目录 / 导出内容），按 cocosstudio 根目录记忆。
     QSize projectDesignResolution_{1334, 750};
     QString projectPublishDir_;
     QString projectCfgPath_;
+    ExportFormat projectExportFormat_ = ExportFormat::Csb;
 
     // Center Workspace
     QTabBar* docTabBar_ = nullptr;

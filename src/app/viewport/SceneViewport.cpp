@@ -4,6 +4,7 @@
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFileInfo>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <functional>
 
+#include "app/DragDrop.h"
 #include "app/WidgetTypes.h"
 #include "core/scene/BlendFactors.h"
 
@@ -95,6 +97,11 @@ SceneViewport::SceneViewport(std::shared_ptr<csdstudio::renderer::AssetCache> as
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setAcceptDrops(true); // widgets dragged from the 控件 panel are created here
+
+    particleClock_.start();
+    particleTimer_ = new QTimer(this);
+    particleTimer_->setInterval(33); // ~30 fps live particle preview
+    connect(particleTimer_, &QTimer::timeout, this, qOverload<>(&QWidget::update));
 }
 
 void SceneViewport::setDocument(EditorDocument* doc) {
@@ -472,6 +479,7 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
     drawStageBackdrop(painter);
 
     pickItems_.clear();
+    sawParticleThisFrame_ = false;
     if (doc_ && doc_->session().sceneRoot()) {
         const auto* root = doc_->session().sceneRoot();
         drawNodeRecursive(painter,
@@ -493,6 +501,14 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
         painter.setFont(f);
         painter.drawText(rect(), Qt::AlignCenter,
                          QStringLiteral("在左下角「资源」面板双击任意 .csd 文件打开场景画布\n(空格+左键拖拽平移，滚轮缩放，点击/拖拽节点实时精调)"));
+    }
+
+    if (particleTimer_) {
+        if (sawParticleThisFrame_ && !particleTimer_->isActive()) {
+            particleTimer_->start();
+        } else if (!sawParticleThisFrame_ && particleTimer_->isActive()) {
+            particleTimer_->stop();
+        }
     }
 
     if (showRulers_) {
@@ -997,16 +1013,18 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     else if (ct == "ProjectNodeObjectData") {
         if (node.fileData.path.empty()) dashedPlaceholder();
     } else if (ct == "ParticleObjectData") {
-        const auto* snapshot = node.fileData.path.empty()
-                                   ? nullptr
-                                   : assetCache_->getParticleSnapshot(node.fileData.path);
-        if (snapshot && !snapshot->image.isNull() && snapshot->worldSize.width() > 0.0) {
-            // Static representative frame from the .plist, centered on the emitter.
+        const auto* desc = node.fileData.path.empty()
+                               ? nullptr
+                               : assetCache_->getParticleSystem(node.fileData.path);
+        const QImage tex = (desc && desc->loaded)
+                               ? assetCache_->getParticleTexture(node.fileData.path)
+                               : QImage();
+        if (desc && desc->loaded && !tex.isNull()) {
+            sawParticleThisFrame_ = true;
             p.save();
-            p.setCompositionMode(blendCompositionMode(node.blendSrc, node.blendDst));
-            const double w = snapshot->worldSize.width();
-            const double h = snapshot->worldSize.height();
-            p.drawImage(QRectF(-w * 0.5, -h * 0.5, w, h), snapshot->image);
+            p.setCompositionMode(blendCompositionMode(desc->blendSrc, desc->blendDst));
+            const double elapsedSec = static_cast<double>(particleClock_.elapsed()) / 1000.0;
+            csdstudio::renderer::renderParticleFrame(p, *desc, tex, elapsedSec);
             p.restore();
         } else {
             // Keep emitter nodes visible/selectable even without a preview.
@@ -2169,6 +2187,14 @@ QString widgetCtypeFromMime(const QMimeData* mime) {
     return QString::fromUtf8(mime->data(format)).trimmed();
 }
 
+QString csdResourcePathFromMime(const QMimeData* mime) {
+    const QString path = localResourcePathFromMime(mime);
+    if (path.isEmpty() || !path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) {
+        return {};
+    }
+    return QFileInfo(path).isFile() ? path : QString();
+}
+
 } // namespace
 
 std::vector<int> SceneViewport::dropParentPathFor(QPointF screenPt) const {
@@ -2210,6 +2236,45 @@ void SceneViewport::updateDropPreview(const QString& ctype, QPointF screenPt) {
     const auto defaultSize =
         csdstudio::core::CsdEditorSession::defaultSizeForCtype(ctype.toStdString());
     dropPreviewSize_ = QSizeF(defaultSize.x, defaultSize.y);
+    dropPreviewActive_ = true;
+    update();
+}
+
+void SceneViewport::updateProjectNodeDropPreview(const QString& csdFilePath, QPointF screenPt) {
+    if (!doc_ || csdFilePath.isEmpty()) {
+        clearDropPreview();
+        return;
+    }
+    dropPreviewCtype_ = QStringLiteral("ProjectNodeObjectData");
+    dropPreviewParent_ = dropParentPathFor(screenPt);
+    dropPreviewLocalPos_ = parentLocalPoint(dropPreviewParent_, screenPt);
+
+    // ProjectNode adopts the referenced CSD's root size. A zero-size root uses the
+    // target-ring preview, matching the node's actual on-canvas footprint.
+    const QSize rootSize = assetCache_->projectNodeRootSize(csdFilePath);
+    dropPreviewSize_ = (rootSize.width() > 0 && rootSize.height() > 0)
+                           ? QSizeF(rootSize)
+                           : QSizeF(0.0, 0.0);
+    dropPreviewActive_ = true;
+    update();
+}
+
+void SceneViewport::updateAtlasFrameDropPreview(const QString& frameName, QSize sourceSize,
+                                                QPointF screenPt) {
+    if (!doc_ || frameName.isEmpty()) {
+        clearDropPreview();
+        return;
+    }
+    dropPreviewCtype_ = QStringLiteral("SpriteObjectData");
+    dropPreviewParent_ = dropParentPathFor(screenPt);
+    dropPreviewLocalPos_ = parentLocalPoint(dropPreviewParent_, screenPt);
+    if (sourceSize.isValid() && !sourceSize.isEmpty()) {
+        dropPreviewSize_ = QSizeF(sourceSize);
+    } else {
+        const auto defaultSize = csdstudio::core::CsdEditorSession::defaultSizeForCtype(
+            "SpriteObjectData");
+        dropPreviewSize_ = QSizeF(defaultSize.x, defaultSize.y);
+    }
     dropPreviewActive_ = true;
     update();
 }
@@ -2279,8 +2344,27 @@ bool SceneViewport::simulateWidgetDropForSmoke(const QString& ctype, QPointF scr
 }
 
 void SceneViewport::dragEnterEvent(QDragEnterEvent* event) {
+    if (!doc_) {
+        event->ignore();
+        return;
+    }
+    AtlasFrameDragPayload framePayload;
+    if (decodeAtlasFrameDragPayload(event->mimeData(), &framePayload)) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        updateAtlasFrameDropPreview(framePayload.frameName, framePayload.sourceSize,
+                                    event->position());
+        return;
+    }
+    const QString csdPath = csdResourcePathFromMime(event->mimeData());
+    if (!csdPath.isEmpty()) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        updateProjectNodeDropPreview(csdPath, event->position());
+        return;
+    }
     const QString ctype = widgetCtypeFromMime(event->mimeData());
-    if (!doc_ || ctype.isEmpty()) {
+    if (ctype.isEmpty()) {
         event->ignore();
         return;
     }
@@ -2290,8 +2374,27 @@ void SceneViewport::dragEnterEvent(QDragEnterEvent* event) {
 }
 
 void SceneViewport::dragMoveEvent(QDragMoveEvent* event) {
+    if (!doc_) {
+        event->ignore();
+        return;
+    }
+    AtlasFrameDragPayload framePayload;
+    if (decodeAtlasFrameDragPayload(event->mimeData(), &framePayload)) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        updateAtlasFrameDropPreview(framePayload.frameName, framePayload.sourceSize,
+                                    event->position());
+        return;
+    }
+    const QString csdPath = csdResourcePathFromMime(event->mimeData());
+    if (!csdPath.isEmpty()) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        updateProjectNodeDropPreview(csdPath, event->position());
+        return;
+    }
     const QString ctype = widgetCtypeFromMime(event->mimeData());
-    if (!doc_ || ctype.isEmpty()) {
+    if (ctype.isEmpty()) {
         event->ignore();
         return;
     }
@@ -2306,8 +2409,35 @@ void SceneViewport::dragLeaveEvent(QDragLeaveEvent* event) {
 }
 
 void SceneViewport::dropEvent(QDropEvent* event) {
+    if (!doc_) {
+        event->ignore();
+        return;
+    }
+    AtlasFrameDragPayload framePayload;
+    if (decodeAtlasFrameDragPayload(event->mimeData(), &framePayload)) {
+        const QPointF dropPt = event->position();
+        const std::vector<int> parentPath = dropParentPathFor(dropPt);
+        const QPointF localPos = parentLocalPoint(parentPath, dropPt);
+        clearDropPreview();
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        emit atlasFrameDropRequested(framePayload.plistPath, framePayload.frameName,
+                                     framePayload.sourceSize, parentPath, localPos);
+        return;
+    }
+    const QString csdPath = csdResourcePathFromMime(event->mimeData());
+    if (!csdPath.isEmpty()) {
+        const QPointF dropPt = event->position();
+        const std::vector<int> parentPath = dropParentPathFor(dropPt);
+        const QPointF localPos = parentLocalPoint(parentPath, dropPt);
+        clearDropPreview();
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        emit projectNodeDropRequested(csdPath, parentPath, localPos);
+        return;
+    }
     const QString ctype = widgetCtypeFromMime(event->mimeData());
-    if (!doc_ || ctype.isEmpty()) {
+    if (ctype.isEmpty()) {
         event->ignore();
         return;
     }

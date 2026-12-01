@@ -6,6 +6,9 @@
 #include <QSize>
 #include <QString>
 #include <QVector>
+#include <cstddef>
+#include <string>
+#include <unordered_map>
 
 namespace csdstudio::renderer {
 
@@ -21,17 +24,23 @@ struct PlistAtlas {
     QImage image;
     QString textureFileName;
     QVector<PlistFrame> frames;
+    // Frame name -> index, built once when the atlas is parsed. Large atlases
+    // are looked up by many sprites on every repaint, so a linear scan here
+    // turns into O(sprites * frames).
+    std::unordered_map<std::string, int> frameIndex;
 };
 
 // Normalizes a plist frame key for comparison: backslashes become slashes and
 // leading slashes are stripped. Frame names in PlistAtlas are stored normalized.
 QString normalizePlistFrameKey(const QString& key);
 
-// Loads a TexturePacker/Cocos `.plist` atlas and its texture image.
-// Returns false when the file cannot be read or is not valid XML.
+// Loads a TexturePacker/Cocos `.plist` atlas. Returns false when the file cannot
+// be read or is not valid XML. `loadTexture` can be false when only the frame
+// metadata is needed (resource-tree expansion), avoiding a full PNG decode.
 bool loadPlistAtlas(const QString& absolutePlistPath,
                     PlistAtlas* atlas,
-                    QString* errorOut = nullptr);
+                    QString* errorOut = nullptr,
+                    bool loadTexture = true);
 
 // True when the plist has a top-level "frames" section (i.e. is an atlas).
 // Used to filter non-atlas plists out of discovery UIs.

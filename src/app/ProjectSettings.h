@@ -10,12 +10,18 @@ class WorkspacePaths;
 
 namespace csdstudio::app {
 
-// Cocos Studio project-level settings (.cfg SolutionSize / PublishDirectory), with
-// per-workspace overrides persisted in QSettings.
+enum class ExportFormat {
+    Csb,
+    Json,
+};
+
+// Cocos Studio project-level settings (.cfg SolutionSize / PublishDirectory / Serializer),
+// with per-workspace overrides persisted in QSettings.
 struct ProjectSettings {
     QSize designResolution{1334, 750};
     QString publishDirectory; // as written in .cfg, usually relative ("res/")
     QString cfgPath;          // detected Cocos Studio .cfg, empty when none
+    ExportFormat exportFormat = ExportFormat::Csb;
 };
 
 ProjectSettings loadProjectSettings(const csdstudio::core::WorkspacePaths& paths);

@@ -4,10 +4,16 @@
 #include <string>
 #include <vector>
 
+#include "csd2csb/CsdJsonSerializer.h"
 #include "csd2csb/CsdLinter.h"
 #include "csd2csb/CsdSerializer.h"
 
 namespace csd2csb {
+
+enum class ExportFormat {
+    Csb,
+    Json,
+};
 
 struct BatchFileResult {
     std::string csdPath;
@@ -31,23 +37,26 @@ class BatchRunner {
 public:
     BatchRunner(const CsdSerializer& serializer, const CsdLinter& linter);
 
-    // Recursively compiles every `.csd` under `csdRoot` into `csbRoot`, preserving
+    // Recursively compiles every `.csd` under `csdRoot` into `outputRoot`, preserving
     // relative paths. When `runCheck` is true, each file is linted first; lint issues
     // do not block export, but malformed CSD files are reported as failures.
     BatchSummary exportDirectory(const std::string& csdRoot,
-                                 const std::string& csbRoot,
-                                 bool runCheck = true) const;
+                                 const std::string& outputRoot,
+                                 bool runCheck = true,
+                                 ExportFormat format = ExportFormat::Csb) const;
 
     // Recursively lints every `.csd` under `csdRoot` without writing any file.
     BatchSummary checkDirectory(const std::string& csdRoot) const;
 
 private:
     BatchSummary run(const std::string& csdRoot,
-                     const std::filesystem::path* csbRoot,
-                     bool runCheck) const;
+                     const std::filesystem::path* outputRoot,
+                     bool runCheck,
+                     ExportFormat format) const;
 
     const CsdSerializer& serializer_;
     const CsdLinter& linter_;
+    CsdJsonSerializer jsonSerializer_;
 };
 
 } // namespace csd2csb

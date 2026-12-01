@@ -7,6 +7,8 @@
 #include <QString>
 #include <vector>
 
+class QPainter;
+
 namespace csdstudio::renderer {
 
 // Subset of the Cocos2d-x / Cocos Studio particle .plist dictionary needed to
@@ -81,5 +83,12 @@ struct ParticleSnapshot {
 
 ParticleSnapshot renderParticleSnapshot(const ParticleSystemDesc& desc,
                                         const QImage& texture);
+
+// Renders a live animated frame at `timeSeconds` directly into `painter` in
+// particle-node local coordinates (Qt Y-down: Cocos +Y is drawn toward -Y).
+void renderParticleFrame(QPainter& painter,
+                         const ParticleSystemDesc& desc,
+                         const QImage& texture,
+                         double timeSeconds);
 
 } // namespace csdstudio::renderer

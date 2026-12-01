@@ -32,13 +32,20 @@ std::string readFile(const fs::path& path) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-std::string cfgText(const std::string& size, const std::string& publishDir) {
-    return "<SolutionConfig Version=\"3.10.0.0\">\n"
-           "  <PublishDirectory Value=\"" + publishDir + "\" />\n"
-           "  <PublishType Value=\"Reference\" />\n"
-           "  <SolutionSize Value=\"" + size + "\" />\n"
-           "  <ResolutionName Value=\"iPhone 6\" />\n"
-           "</SolutionConfig>\n";
+std::string cfgText(const std::string& size,
+                    const std::string& publishDir,
+                    const std::string& customSerializer = {}) {
+    std::string out = "<SolutionConfig Version=\"3.10.0.0\">\n"
+                      "  <PublishDirectory Value=\"" + publishDir + "\" />\n"
+                      "  <PublishType Value=\"Reference\" />\n"
+                      "  <SolutionSize Value=\"" + size + "\" />\n"
+                      "  <ResolutionName Value=\"iPhone 6\" />\n"
+                      "  <DefaultSerializer Value=\"Serializer_FlatBuffers\" />\n";
+    if (!customSerializer.empty()) {
+        out += "  <CustomSerializer Value=\"" + customSerializer + "\" />\n";
+    }
+    out += "</SolutionConfig>\n";
+    return out;
 }
 
 } // namespace
@@ -60,7 +67,7 @@ int main(int argc, char** argv) {
     const fs::path cfgA = rootCanon / "alpha.cfg";
     const fs::path cfgB = rootCanon / "beta.cfg";
     writeFile(cfgA, cfgText("1334 * 750", "res/"));
-    writeFile(cfgB, cfgText("960 * 640", "res1/"));
+    writeFile(cfgB, cfgText("960 * 640", "res1/", "Serializer_Json"));
     writeFile(projectDir / "alpha.ccs", "<Solution />");
     writeFile(projectDir / "beta.ccs", "<Solution />");
 
@@ -76,26 +83,34 @@ int main(int argc, char** argv) {
     assert(cfgs.size() == 2);
     assert(QFileInfo(cfgs.front()).fileName() == QStringLiteral("alpha.cfg"));
 
+    const ProjectSettings directA =
+        readProjectCfg(QString::fromStdString(cfgA.string()));
+    assert(directA.exportFormat == ExportFormat::Csb);
+
     const ProjectSettings direct =
         readProjectCfg(QString::fromStdString(cfgB.string()));
     assert(direct.designResolution == QSize(960, 640));
     assert(direct.publishDirectory == QStringLiteral("res1/"));
+    assert(direct.exportFormat == ExportFormat::Json);
 
     // Detection prefers the solution whose .ccs was modified most recently.
     const auto future = fs::file_time_type::clock::now() + std::chrono::hours(1);
     fs::last_write_time(projectDir / "beta.ccs", future);
     ProjectSettings loaded = loadProjectSettings(paths);
     assert(loaded.cfgPath == QString::fromStdString(cfgB.string()));
+    assert(loaded.exportFormat == ExportFormat::Json);
 
-    // Writing patches only the two attributes and preserves the rest of the file.
+    // Writing patches SolutionSize, PublishDirectory and CustomSerializer while preserving the rest.
     loaded.designResolution = QSize(1920, 1080);
     loaded.publishDirectory = QStringLiteral("build/res/");
+    loaded.exportFormat = ExportFormat::Csb;
     QString error;
     assert(saveProjectSettings(paths, loaded, true, &error));
     assert(error.isEmpty());
     const std::string patched = readFile(cfgB);
     assert(patched.find("<SolutionSize Value=\"1920 * 1080\" />") != std::string::npos);
     assert(patched.find("<PublishDirectory Value=\"build/res/\" />") != std::string::npos);
+    assert(patched.find("<CustomSerializer Value=\"\" />") != std::string::npos);
     assert(patched.find("<ResolutionName Value=\"iPhone 6\" />") != std::string::npos);
 
     // The chosen .cfg and values round-trip through QSettings.
@@ -103,8 +118,17 @@ int main(int argc, char** argv) {
     assert(reloaded.cfgPath == QString::fromStdString(cfgB.string()));
     assert(reloaded.designResolution == QSize(1920, 1080));
     assert(reloaded.publishDirectory == QStringLiteral("build/res/"));
+    assert(reloaded.exportFormat == ExportFormat::Csb);
     assert(resolvePublishDirectory(paths, reloaded) ==
            QString::fromStdString(fs::weakly_canonical(root / "build" / "res").string()));
+
+    // Switching back to JSON inserts/updates CustomSerializer in cfgA as well.
+    ProjectSettings jsonCfgA = readProjectCfg(QString::fromStdString(cfgA.string()));
+    jsonCfgA.exportFormat = ExportFormat::Json;
+    assert(saveProjectSettings(paths, jsonCfgA, true, &error));
+    assert(readFile(cfgA).find("<CustomSerializer Value=\"Serializer_Json\" />") !=
+           std::string::npos);
+    assert(loadProjectSettings(paths).exportFormat == ExportFormat::Json);
 
     // Configs without a matching .ccs still parse and list.
     assert(readProjectCfg(QString::fromStdString((projectDir / "missing.cfg").string()))

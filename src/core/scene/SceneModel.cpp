@@ -1120,6 +1120,8 @@ std::string CsdEditorSession::buildNewNodeXmlSnippet(const std::string& ctype,
         attrs += " ProgressInfo=\"100\"";
     } else if (ctype == "TextAtlasObjectData") {
         attrs += " CharWidth=\"24\" CharHeight=\"32\" LabelText=\"0\" StartChar=\"0\"";
+    } else if (ctype == "ProjectNodeObjectData") {
+        attrs += " InnerActionSpeed=\"1.0000\"";
     }
 
     attrs += " ctype=\"" + ctype + "\"";

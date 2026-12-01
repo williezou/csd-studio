@@ -1,0 +1,851 @@
+#include "csd2csb/CsdJsonSerializer.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <sstream>
+#include <string>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "csd2csb/XmlUtils.h"
+#include "tinyxml2.h"
+
+namespace csd2csb {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// Minimal insertion-order-preserving JSON DOM + pretty-printer (2-space indent).
+struct JsonValue {
+    enum class Kind { Null, Bool, Int, Double, String, Array, Object };
+
+    Kind kind = Kind::Null;
+    bool boolVal = false;
+    int64_t intVal = 0;
+    double doubleVal = 0.0;
+    std::string strVal;
+    std::vector<JsonValue> arrayVal;
+    std::vector<std::pair<std::string, JsonValue>> objectVal;
+
+    static JsonValue makeNull() { return JsonValue{}; }
+    static JsonValue makeBool(bool v) {
+        JsonValue j;
+        j.kind = Kind::Bool;
+        j.boolVal = v;
+        return j;
+    }
+    static JsonValue makeInt(int64_t v) {
+        JsonValue j;
+        j.kind = Kind::Int;
+        j.intVal = v;
+        return j;
+    }
+    static JsonValue makeDouble(double v) {
+        JsonValue j;
+        j.kind = Kind::Double;
+        j.doubleVal = v;
+        return j;
+    }
+    static JsonValue makeString(std::string v) {
+        JsonValue j;
+        j.kind = Kind::String;
+        j.strVal = std::move(v);
+        return j;
+    }
+    static JsonValue makeArray() {
+        JsonValue j;
+        j.kind = Kind::Array;
+        return j;
+    }
+    static JsonValue makeObject() {
+        JsonValue j;
+        j.kind = Kind::Object;
+        return j;
+    }
+
+    void set(const std::string& key, JsonValue val) {
+        for (auto& kv : objectVal) {
+            if (kv.first == key) {
+                kv.second = std::move(val);
+                return;
+            }
+        }
+        objectVal.emplace_back(key, std::move(val));
+    }
+
+    bool hasKey(const std::string& key) const {
+        for (const auto& kv : objectVal) {
+            if (kv.first == key) return true;
+        }
+        return false;
+    }
+};
+
+void appendEscapedString(std::string& out, const std::string& s) {
+    out.push_back('"');
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    out.push_back('"');
+}
+
+std::string formatFloat(double v) {
+    if (!std::isfinite(v)) return "0.0";
+    if (std::fabs(v) < 0.00005) v = 0.0;
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.4f", v);
+    std::string s(buf);
+    if (s == "-0.0000") s = "0.0000";
+    const size_t dot = s.find('.');
+    if (dot != std::string::npos) {
+        while (s.size() > dot + 2 && s.back() == '0') {
+            s.pop_back();
+        }
+    }
+    return s;
+}
+
+void writeJsonValue(const JsonValue& val, std::string& out, int indent) {
+    switch (val.kind) {
+        case JsonValue::Kind::Null:
+            out += "null";
+            return;
+        case JsonValue::Kind::Bool:
+            out += val.boolVal ? "true" : "false";
+            return;
+        case JsonValue::Kind::Int:
+            out += std::to_string(val.intVal);
+            return;
+        case JsonValue::Kind::Double:
+            out += formatFloat(val.doubleVal);
+            return;
+        case JsonValue::Kind::String:
+            appendEscapedString(out, val.strVal);
+            return;
+        case JsonValue::Kind::Array: {
+            if (val.arrayVal.empty()) {
+                out += "[]";
+                return;
+            }
+            out += "[\n";
+            const int childIndent = indent + 2;
+            for (size_t i = 0; i < val.arrayVal.size(); ++i) {
+                out.append(static_cast<size_t>(childIndent), ' ');
+                writeJsonValue(val.arrayVal[i], out, childIndent);
+                if (i + 1 < val.arrayVal.size()) out.push_back(',');
+                out.push_back('\n');
+            }
+            out.append(static_cast<size_t>(indent), ' ');
+            out.push_back(']');
+            return;
+        }
+        case JsonValue::Kind::Object: {
+            if (val.objectVal.empty()) {
+                out += "{}";
+                return;
+            }
+            out += "{\n";
+            const int childIndent = indent + 2;
+            for (size_t i = 0; i < val.objectVal.size(); ++i) {
+                out.append(static_cast<size_t>(childIndent), ' ');
+                appendEscapedString(out, val.objectVal[i].first);
+                out += ": ";
+                writeJsonValue(val.objectVal[i].second, out, childIndent);
+                if (i + 1 < val.objectVal.size()) out.push_back(',');
+                out.push_back('\n');
+            }
+            out.append(static_cast<size_t>(indent), ' ');
+            out.push_back('}');
+            return;
+        }
+    }
+}
+
+int64_t parseInt(const char* s, int64_t fallback = 0) {
+    if (!s || !*s) return fallback;
+    char* end = nullptr;
+    const long long v = std::strtoll(s, &end, 10);
+    if (end != s && (*end == '\0')) return static_cast<int64_t>(v);
+    return static_cast<int64_t>(std::strtod(s, nullptr));
+}
+
+double parseDouble(const char* s, double fallback = 0.0) {
+    if (!s || !*s) return fallback;
+    return std::strtod(s, nullptr);
+}
+
+bool parseBool(const char* s) {
+    if (!s) return false;
+    return XmlUtils::toBool(s, true);
+}
+
+bool endsWith(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() &&
+           s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::string normalizeSlashes(std::string s) {
+    std::replace(s.begin(), s.end(), '\\', '/');
+    while (!s.empty() && s.front() == '/') s.erase(s.begin());
+    return s;
+}
+
+// Computes POSIX relative path from `fromDir` (e.g. "ui/dialog") to `target` (e.g. "images/a.png").
+std::string relativePosixPath(const std::string& fromDir, const std::string& target) {
+    if (target.empty()) return {};
+    if (fromDir.empty()) return target;
+
+    auto splitPath = [](const std::string& p) {
+        std::vector<std::string> parts;
+        size_t start = 0;
+        while (start < p.size()) {
+            size_t slash = p.find('/', start);
+            if (slash == std::string::npos) slash = p.size();
+            std::string seg = p.substr(start, slash - start);
+            if (!seg.empty() && seg != ".") {
+                if (seg == ".." && !parts.empty() && parts.back() != "..") {
+                    parts.pop_back();
+                } else {
+                    parts.push_back(std::move(seg));
+                }
+            }
+            start = slash + 1;
+        }
+        return parts;
+    };
+
+    const std::vector<std::string> base = splitPath(fromDir);
+    const std::vector<std::string> dest = splitPath(target);
+    size_t common = 0;
+    while (common < base.size() && common < dest.size() && base[common] == dest[common]) {
+        ++common;
+    }
+
+    std::string out;
+    for (size_t i = common; i < base.size(); ++i) {
+        if (!out.empty()) out.push_back('/');
+        out += "..";
+    }
+    for (size_t i = common; i < dest.size(); ++i) {
+        if (!out.empty()) out.push_back('/');
+        out += dest[i];
+    }
+    return out;
+}
+
+std::string dirnamePosix(const std::string& p) {
+    const size_t slash = p.rfind('/');
+    return (slash == std::string::npos) ? std::string{} : p.substr(0, slash);
+}
+
+std::string replaceExtension(const std::string& p, const std::string& newExt) {
+    const size_t slash = p.rfind('/');
+    const size_t dot = p.rfind('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) {
+        return p + newExt;
+    }
+    return p.substr(0, dot) + newExt;
+}
+
+std::string readTextFileIfExists(const std::string& relPath,
+                                 const std::string& csdRoot,
+                                 const std::string& resRoot) {
+    std::error_code ec;
+    for (const std::string& root : {resRoot, csdRoot}) {
+        if (root.empty()) continue;
+        const fs::path candidate = fs::path(root) / relPath;
+        if (fs::is_regular_file(candidate, ec)) {
+            std::ifstream ifs(candidate, std::ios::binary);
+            if (ifs) {
+                return std::string((std::istreambuf_iterator<char>(ifs)),
+                                   std::istreambuf_iterator<char>());
+            }
+        }
+    }
+    return {};
+}
+
+// Extracts <key>textureFileName</key><string>...</string> from a particle .plist.
+std::string extractParticleTexture(const std::string& relPlistPath,
+                                   const std::string& csdRoot,
+                                   const std::string& resRoot) {
+    const std::string text = readTextFileIfExists(relPlistPath, csdRoot, resRoot);
+    if (text.empty()) return {};
+    const std::string keyTag = "<key>textureFileName</key>";
+    const size_t keyPos = text.find(keyTag);
+    if (keyPos == std::string::npos) return {};
+    const size_t strStart = text.find("<string>", keyPos + keyTag.size());
+    if (strStart == std::string::npos) return {};
+    const size_t contentStart = strStart + 8;
+    const size_t strEnd = text.find("</string>", contentStart);
+    if (strEnd == std::string::npos) return {};
+    std::string texName = text.substr(contentStart, strEnd - contentStart);
+    if (texName.empty()) return {};
+    const std::string dir = dirnamePosix(relPlistPath);
+    return dir.empty() ? texName : (dir + "/" + texName);
+}
+
+// Extracts `page id=... file="..."` from a BMFont .fnt file.
+std::vector<std::string> extractFntTextures(const std::string& relFntPath,
+                                            const std::string& csdRoot,
+                                            const std::string& resRoot) {
+    std::vector<std::string> results;
+    const std::string text = readTextFileIfExists(relFntPath, csdRoot, resRoot);
+    if (text.empty()) return results;
+    const std::string dir = dirnamePosix(relFntPath);
+    std::istringstream iss(text);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind("page ", 0) != 0) continue;
+        const size_t pos = line.find("file=\"");
+        if (pos == std::string::npos) continue;
+        const size_t start = pos + 6;
+        const size_t end = line.find('"', start);
+        if (end == std::string::npos) continue;
+        std::string tex = line.substr(start, end - start);
+        if (!tex.empty()) {
+            results.push_back(dir.empty() ? tex : (dir + "/" + tex));
+        }
+    }
+    return results;
+}
+
+const std::unordered_set<std::string>& droppedNodeAttrs() {
+    static const std::unordered_set<std::string> s = {
+        "CanEdit", "Visible", "ColorAngle",
+        "LeftEage", "RightEage", "TopEage", "BottomEage",
+    };
+    return s;
+}
+
+const std::unordered_set<std::string>& intNodeAttrs() {
+    static const std::unordered_set<std::string> s = {
+        "ActionTag", "Tag", "Alpha", "FontSize", "MaxLengthText",
+        "Scale9Width", "Scale9Height", "Scale9OriginX", "Scale9OriginY",
+        "BackColorAlpha", "ComboBoxIndex", "ScrollDirectionType",
+        "Percent", "ProgressInfo", "DirectionType", "HorizontalType", "VerticalType",
+        "OutlineSize", "BarWidth", "BarHeight",
+    };
+    return s;
+}
+
+const std::unordered_set<std::string>& boolNodeAttrs() {
+    static const std::unordered_set<std::string> s = {
+        "IconVisible", "VisibleForFrame", "TouchEnable", "FlipX", "FlipY",
+        "IsCustomSize", "ClipAble", "Scale9Enable", "ShadowEnabled",
+        "OutlineEnabled", "TouchScaleChangeAble", "StretchHeightEnable",
+        "StretchWidthEnable", "MaxLengthEnable", "PasswordEnable",
+        "CheckedState", "DisplayState", "IsBounceEnabled",
+        "PercentWidthEnable", "PercentHeightEnable",
+        "PercentWidthEnabled", "PercentHeightEnabled",
+        "PositionPercentXEnabled", "PositionPercentYEnabled",
+        "IsCustomSize", "Loop", "IsAutoSize",
+    };
+    return s;
+}
+
+const std::unordered_set<std::string>& floatNodeAttrs() {
+    static const std::unordered_set<std::string> s = {
+        "LeftMargin", "RightMargin", "TopMargin", "BottomMargin",
+        "RotationSkewX", "RotationSkewY",
+        "ShadowOffsetX", "ShadowOffsetY",
+        "InnerActionSpeed", "Volume",
+    };
+    return s;
+}
+
+const std::unordered_set<std::string>& colorChildTags() {
+    static const std::unordered_set<std::string> s = {
+        "CColor", "OutlineColor", "ShadowColor", "TextColor",
+        "SingleColor", "FirstColor", "EndColor", "Color",
+    };
+    return s;
+}
+
+const std::unordered_set<std::string>& xyChildTags() {
+    static const std::unordered_set<std::string> s = {
+        "Position", "PrePosition", "Size", "PreSize",
+    };
+    return s;
+}
+
+const std::unordered_set<std::string>& scaleChildTags() {
+    static const std::unordered_set<std::string> s = {
+        "AnchorPoint", "Scale", "ColorVector",
+    };
+    return s;
+}
+
+const std::unordered_set<std::string>& fileDataChildTags() {
+    static const std::unordered_set<std::string> s = {
+        "FileData", "FontResource", "LabelBMFontFile_CNB",
+        "DisabledFileData", "PressedFileData", "NormalFileData",
+        "NormalBackFileData", "PressedBackFileData", "DisableBackFileData",
+        "NodeNormalFileData", "NodeDisableFileData",
+        "BackGroundData", "ProgressBarData",
+        "BallNormalData", "BallPressedData", "BallDisabledData",
+        "ImageFileData", "LabelAtlasFileImage_CNB",
+    };
+    return s;
+}
+
+JsonValue convertColorElem(const tinyxml2::XMLElement* elem) {
+    JsonValue obj = JsonValue::makeObject();
+    for (const char* comp : {"R", "G", "B", "A"}) {
+        if (const char* raw = elem->Attribute(comp)) {
+            const int64_t val = parseInt(raw, 255);
+            if (val != 255) {
+                obj.set(comp, JsonValue::makeInt(val));
+            }
+        }
+    }
+    return obj;
+}
+
+JsonValue convertXyElem(const tinyxml2::XMLElement* elem) {
+    JsonValue obj = JsonValue::makeObject();
+    obj.set("X", JsonValue::makeDouble(parseDouble(elem->Attribute("X"), 0.0)));
+    obj.set("Y", JsonValue::makeDouble(parseDouble(elem->Attribute("Y"), 0.0)));
+    return obj;
+}
+
+JsonValue convertScaleElem(const tinyxml2::XMLElement* elem) {
+    JsonValue obj = JsonValue::makeObject();
+    if (const char* sx = elem->Attribute("ScaleX")) {
+        obj.set("ScaleX", JsonValue::makeDouble(parseDouble(sx, 0.0)));
+    }
+    if (const char* sy = elem->Attribute("ScaleY")) {
+        obj.set("ScaleY", JsonValue::makeDouble(parseDouble(sy, 0.0)));
+    }
+    return obj;
+}
+
+JsonValue convertBlendFuncElem(const tinyxml2::XMLElement* elem) {
+    JsonValue obj = JsonValue::makeObject();
+    if (const char* src = elem->Attribute("Src")) {
+        obj.set("Src", JsonValue::makeInt(parseInt(src, 1)));
+    }
+    if (const char* dst = elem->Attribute("Dst")) {
+        obj.set("Dst", JsonValue::makeInt(parseInt(dst, 771)));
+    }
+    return obj;
+}
+
+JsonValue convertFileDataElem(const tinyxml2::XMLElement* elem, bool rewriteCsdToJson) {
+    JsonValue obj = JsonValue::makeObject();
+    for (const char* key : {"Type", "Path", "Plist"}) {
+        if (const char* raw = elem->Attribute(key)) {
+            std::string val = raw;
+            if (rewriteCsdToJson && std::string(key) == "Path" && endsWith(val, ".csd")) {
+                val = replaceExtension(val, ".json");
+            }
+            obj.set(key, JsonValue::makeString(std::move(val)));
+        }
+    }
+    return obj;
+}
+
+JsonValue convertNode(const tinyxml2::XMLElement* elem, bool isRoot) {
+    std::string ctype = elem->Attribute("ctype") ? elem->Attribute("ctype") : "";
+    if (isRoot) {
+        if (ctype == "GameNodeObjectData") {
+            ctype = "SingleNodeObjectData";
+        } else if (ctype == "GameLayerObjectData") {
+            ctype = "LayerObjectData";
+        }
+    }
+
+    JsonValue obj = JsonValue::makeObject();
+
+    const auto& dropped = droppedNodeAttrs();
+    const auto& intAttrs = intNodeAttrs();
+    const auto& boolAttrs = boolNodeAttrs();
+    const auto& floatAttrs = floatNodeAttrs();
+
+    for (const tinyxml2::XMLAttribute* attr = elem->FirstAttribute(); attr; attr = attr->Next()) {
+        const std::string key = attr->Name();
+        if (key == "Name" || key == "ctype" || dropped.count(key)) continue;
+        const char* val = attr->Value();
+        if (intAttrs.count(key)) {
+            obj.set(key, JsonValue::makeInt(parseInt(val)));
+        } else if (boolAttrs.count(key)) {
+            obj.set(key, JsonValue::makeBool(parseBool(val)));
+        } else if (floatAttrs.count(key)) {
+            obj.set(key, JsonValue::makeDouble(parseDouble(val)));
+        } else {
+            obj.set(key, JsonValue::makeString(val ? val : ""));
+        }
+    }
+
+    if (ctype == "ButtonObjectData" && !obj.hasKey("ButtonText")) {
+        obj.set("ButtonText", JsonValue::makeString(""));
+    }
+
+    const auto& colors = colorChildTags();
+    const auto& xys = xyChildTags();
+    const auto& scales = scaleChildTags();
+    const auto& files = fileDataChildTags();
+
+    const tinyxml2::XMLElement* childrenElem = nullptr;
+    for (const tinyxml2::XMLElement* child = elem->FirstChildElement(); child;
+         child = child->NextSiblingElement()) {
+        const std::string tag = child->Name();
+        if (tag == "Children") {
+            childrenElem = child;
+            continue;
+        }
+        if (tag == "UserData") continue;
+
+        if (colors.count(tag)) {
+            obj.set(tag, convertColorElem(child));
+        } else if (xys.count(tag)) {
+            obj.set(tag, convertXyElem(child));
+        } else if (scales.count(tag)) {
+            obj.set(tag, convertScaleElem(child));
+        } else if (tag == "BlendFunc") {
+            obj.set(tag, convertBlendFuncElem(child));
+        } else if (files.count(tag)) {
+            if (ctype == "SingleNodeObjectData" && tag == "FileData") continue;
+            const bool isProjectNodeRef =
+                (ctype == "ProjectNodeObjectData" && tag == "FileData");
+            obj.set(tag, convertFileDataElem(child, isProjectNodeRef));
+        }
+    }
+
+    if (childrenElem && childrenElem->FirstChildElement()) {
+        JsonValue arr = JsonValue::makeArray();
+        for (const tinyxml2::XMLElement* c = childrenElem->FirstChildElement(); c;
+             c = c->NextSiblingElement()) {
+            arr.arrayVal.push_back(convertNode(c, false));
+        }
+        obj.set("Children", std::move(arr));
+    }
+
+    obj.set("Name", JsonValue::makeString(elem->Attribute("Name") ? elem->Attribute("Name") : ""));
+    obj.set("ctype", JsonValue::makeString(ctype));
+    return obj;
+}
+
+JsonValue convertEasingData(const tinyxml2::XMLElement* easingElem) {
+    JsonValue obj = JsonValue::makeObject();
+    if (const tinyxml2::XMLElement* ptsElem = easingElem->FirstChildElement("Points")) {
+        JsonValue pts = JsonValue::makeArray();
+        for (const tinyxml2::XMLElement* pt = ptsElem->FirstChildElement(); pt;
+             pt = pt->NextSiblingElement()) {
+            pts.arrayVal.push_back(convertXyElem(pt));
+        }
+        obj.set("Points", std::move(pts));
+    }
+    obj.set("Type", JsonValue::makeInt(parseInt(easingElem->Attribute("Type"), 0)));
+    return obj;
+}
+
+JsonValue convertFrame(const tinyxml2::XMLElement* frameElem) {
+    const std::string tag = frameElem->Name();
+    JsonValue obj = JsonValue::makeObject();
+    std::string ctype;
+
+    if (tag == "PointFrame") {
+        obj.set("X", JsonValue::makeDouble(parseDouble(frameElem->Attribute("X"), 0.0)));
+        obj.set("Y", JsonValue::makeDouble(parseDouble(frameElem->Attribute("Y"), 0.0)));
+        ctype = "PointFrameData";
+    } else if (tag == "ScaleFrame") {
+        obj.set("X", JsonValue::makeDouble(parseDouble(frameElem->Attribute("X"), 0.0)));
+        obj.set("Y", JsonValue::makeDouble(parseDouble(frameElem->Attribute("Y"), 0.0)));
+        ctype = "ScaleValueFrameData";
+    } else if (tag == "IntFrame") {
+        obj.set("Value", JsonValue::makeInt(parseInt(frameElem->Attribute("Value"), 0)));
+        ctype = "IntFrameData";
+    } else if (tag == "BoolFrame") {
+        obj.set("Value", JsonValue::makeBool(parseBool(frameElem->Attribute("Value"))));
+        ctype = "BoolFrameData";
+    } else if (tag == "EventFrame") {
+        const char* v = frameElem->Attribute("Value");
+        obj.set("Value", JsonValue::makeString(v ? v : ""));
+        ctype = "EventFrameData";
+    } else if (tag == "ColorFrame") {
+        obj.set("Alpha", JsonValue::makeInt(parseInt(frameElem->Attribute("Alpha"), 255)));
+        if (const tinyxml2::XMLElement* colorEl = frameElem->FirstChildElement("Color")) {
+            obj.set("Color", convertColorElem(colorEl));
+        } else {
+            obj.set("Color", JsonValue::makeObject());
+        }
+        ctype = "ColorFrameData";
+    } else if (tag == "BlendFuncFrame") {
+        obj.set("Src", JsonValue::makeInt(parseInt(frameElem->Attribute("Src"), 1)));
+        obj.set("Dst", JsonValue::makeInt(parseInt(frameElem->Attribute("Dst"), 771)));
+        ctype = "BlendFuncFrameData";
+    } else if (tag == "TextureFrame") {
+        if (const tinyxml2::XMLElement* texEl = frameElem->FirstChildElement("TextureFile")) {
+            obj.set("TextureFile", convertFileDataElem(texEl, false));
+        }
+        ctype = "TextureFrameData";
+    } else if (tag == "InnerActionFrame") {
+        const char* typeAttr = frameElem->Attribute("InnerActionType");
+        const char* animAttr = frameElem->Attribute("CurrentAniamtionName");
+        obj.set("InnerActionType", JsonValue::makeString(typeAttr ? typeAttr : "LoopAction"));
+        obj.set("CurrentAniamtionName", JsonValue::makeString(animAttr ? animAttr : ""));
+        obj.set("SingleFrameIndex",
+                JsonValue::makeInt(parseInt(frameElem->Attribute("SingleFrameIndex"), 0)));
+        ctype = "InnerActionFrameData";
+    } else {
+        ctype = tag + "Data";
+    }
+
+    obj.set("FrameIndex", JsonValue::makeInt(parseInt(frameElem->Attribute("FrameIndex"), 0)));
+
+    if (const tinyxml2::XMLElement* easingEl = frameElem->FirstChildElement("EasingData")) {
+        obj.set("EasingData", convertEasingData(easingEl));
+    } else if (const char* tweenAttr = frameElem->Attribute("Tween")) {
+        obj.set("Tween", JsonValue::makeBool(parseBool(tweenAttr)));
+    }
+
+    obj.set("ctype", JsonValue::makeString(ctype));
+    return obj;
+}
+
+JsonValue convertAnimation(const tinyxml2::XMLElement* animElem) {
+    JsonValue obj = JsonValue::makeObject();
+    obj.set("Duration", JsonValue::makeInt(parseInt(animElem->Attribute("Duration"), 0)));
+    obj.set("Speed", JsonValue::makeDouble(parseDouble(animElem->Attribute("Speed"), 1.0)));
+    if (const char* active = animElem->Attribute("ActivedAnimationName")) {
+        obj.set("ActivedAnimationName", JsonValue::makeString(active));
+    }
+
+    JsonValue timelines = JsonValue::makeArray();
+    for (const tinyxml2::XMLElement* tl = animElem->FirstChildElement("Timeline"); tl;
+         tl = tl->NextSiblingElement("Timeline")) {
+        JsonValue tlObj = JsonValue::makeObject();
+        tlObj.set("ActionTag", JsonValue::makeInt(parseInt(tl->Attribute("ActionTag"), 0)));
+        tlObj.set("Property",
+                  JsonValue::makeString(tl->Attribute("Property") ? tl->Attribute("Property") : ""));
+        JsonValue frames = JsonValue::makeArray();
+        for (const tinyxml2::XMLElement* f = tl->FirstChildElement(); f;
+             f = f->NextSiblingElement()) {
+            frames.arrayVal.push_back(convertFrame(f));
+        }
+        tlObj.set("Frames", std::move(frames));
+        tlObj.set("ctype", JsonValue::makeString("TimelineData"));
+        timelines.arrayVal.push_back(std::move(tlObj));
+    }
+    obj.set("Timelines", std::move(timelines));
+    obj.set("ctype", JsonValue::makeString("TimelineActionData"));
+    return obj;
+}
+
+void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
+                               const std::string& jsonDir,
+                               const std::string& csdRoot,
+                               const std::string& resRoot,
+                               std::set<std::string>& out) {
+    if (!elem) return;
+
+    auto addPath = [&](const std::string& rawTarget) {
+        const std::string target = normalizeSlashes(rawTarget);
+        if (target.empty()) return;
+        const std::string rel = relativePosixPath(jsonDir, target);
+        if (!rel.empty() && rel != "..") {
+            out.insert(rel);
+        }
+    };
+
+    const char* typeAttr = elem->Attribute("Type");
+    if (typeAttr) {
+        const std::string type = typeAttr;
+        const std::string path = elem->Attribute("Path") ? elem->Attribute("Path") : "";
+        const std::string plist = elem->Attribute("Plist") ? elem->Attribute("Plist") : "";
+
+        if (type == "PlistSubImage" && !plist.empty()) {
+            addPath(plist);
+            addPath(replaceExtension(plist, ".png"));
+        } else if (type == "Normal" && !path.empty()) {
+            if (endsWith(path, ".csd")) {
+                addPath(replaceExtension(path, ".json"));
+            } else {
+                addPath(path);
+                if (endsWith(path, ".plist")) {
+                    const std::string tex = extractParticleTexture(path, csdRoot, resRoot);
+                    if (!tex.empty()) addPath(tex);
+                } else if (endsWith(path, ".fnt")) {
+                    for (const std::string& tex : extractFntTextures(path, csdRoot, resRoot)) {
+                        addPath(tex);
+                    }
+                }
+            }
+        } else if ((type == "Default" || type == "Image") && !path.empty()) {
+            addPath(path);
+        }
+    }
+
+    for (const tinyxml2::XMLElement* child = elem->FirstChildElement(); child;
+         child = child->NextSiblingElement()) {
+        collectResourcesRecursive(child, jsonDir, csdRoot, resRoot, out);
+    }
+}
+
+} // namespace
+
+std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
+                                                  std::string* outJson,
+                                                  const std::string& relCsdPath,
+                                                  const std::string& csdRoot,
+                                                  const std::string& resRoot) const {
+    if (!outJson) return "Output JSON pointer is null";
+
+    tinyxml2::XMLDocument document;
+    if (document.Parse(xmlContent.c_str(), xmlContent.size()) != tinyxml2::XML_SUCCESS) {
+        return "Failed to parse XML";
+    }
+
+    const tinyxml2::XMLElement* rootElement = document.RootElement();
+    if (!rootElement) {
+        return "Missing root XML element";
+    }
+
+    const tinyxml2::XMLElement* propGroup = rootElement->FirstChildElement("PropertyGroup");
+    std::string docId = (propGroup && propGroup->Attribute("ID")) ? propGroup->Attribute("ID") : "";
+    std::string docVersion =
+        (propGroup && propGroup->Attribute("Version")) ? propGroup->Attribute("Version") : "3.10.0.0";
+    std::string docName =
+        (propGroup && propGroup->Attribute("Name")) ? propGroup->Attribute("Name") : "";
+    std::string docType =
+        (propGroup && propGroup->Attribute("Type")) ? propGroup->Attribute("Type") : "Node";
+
+    std::string parsedVersion;
+    const tinyxml2::XMLElement* contentElem =
+        XmlUtils::findSerializableContent(rootElement, &parsedVersion);
+    if (!contentElem) {
+        return "No serializable <Content> element found";
+    }
+
+    JsonValue innerContent = JsonValue::makeObject();
+
+    // Animation
+    if (const tinyxml2::XMLElement* animElem = contentElem->FirstChildElement("Animation")) {
+        innerContent.set("Animation", convertAnimation(animElem));
+    } else {
+        JsonValue emptyAnim = JsonValue::makeObject();
+        emptyAnim.set("Duration", JsonValue::makeInt(0));
+        emptyAnim.set("Speed", JsonValue::makeDouble(1.0));
+        emptyAnim.set("Timelines", JsonValue::makeArray());
+        emptyAnim.set("ctype", JsonValue::makeString("TimelineActionData"));
+        innerContent.set("Animation", std::move(emptyAnim));
+    }
+
+    // AnimationList
+    JsonValue animList = JsonValue::makeArray();
+    if (const tinyxml2::XMLElement* listElem = contentElem->FirstChildElement("AnimationList")) {
+        for (const tinyxml2::XMLElement* info = listElem->FirstChildElement("AnimationInfo"); info;
+             info = info->NextSiblingElement("AnimationInfo")) {
+            JsonValue infoObj = JsonValue::makeObject();
+            infoObj.set("StartIndex", JsonValue::makeInt(parseInt(info->Attribute("StartIndex"), 0)));
+            infoObj.set("EndIndex", JsonValue::makeInt(parseInt(info->Attribute("EndIndex"), 0)));
+            infoObj.set("Name", JsonValue::makeString(info->Attribute("Name") ? info->Attribute("Name") : ""));
+            infoObj.set("ctype", JsonValue::makeString("AnimationInfoData"));
+            animList.arrayVal.push_back(std::move(infoObj));
+        }
+    }
+    innerContent.set("AnimationList", std::move(animList));
+
+    // ObjectData
+    const tinyxml2::XMLElement* objectDataElem = contentElem->FirstChildElement("ObjectData");
+    if (!objectDataElem) {
+        return "Missing <ObjectData> element";
+    }
+    innerContent.set("ObjectData", convertNode(objectDataElem, true));
+
+    // UsedResources
+    const std::string jsonDir = dirnamePosix(normalizeSlashes(relCsdPath));
+    std::set<std::string> resSet;
+    collectResourcesRecursive(contentElem, jsonDir, csdRoot, resRoot, resSet);
+    JsonValue usedResources = JsonValue::makeArray();
+    for (const std::string& r : resSet) {
+        usedResources.arrayVal.push_back(JsonValue::makeString(r));
+    }
+    innerContent.set("UsedResources", std::move(usedResources));
+    innerContent.set("ctype", JsonValue::makeString("GameProjectData"));
+
+    JsonValue outerContent = JsonValue::makeObject();
+    outerContent.set("Content", std::move(innerContent));
+
+    JsonValue root = JsonValue::makeObject();
+    root.set("ID", JsonValue::makeString(docId));
+    root.set("Version", JsonValue::makeString(docVersion));
+    root.set("Name", JsonValue::makeString(docName));
+    root.set("Content", std::move(outerContent));
+    root.set("Type", JsonValue::makeString(docType));
+
+    std::string rendered;
+    rendered.reserve(xmlContent.size() * 2);
+    writeJsonValue(root, rendered, 0);
+    rendered.push_back('\n');
+    *outJson = std::move(rendered);
+    return {};
+}
+
+std::string CsdJsonSerializer::serializeFile(const std::string& xmlFileName,
+                                             const std::string& jsonFileName,
+                                             const std::string& csdRoot,
+                                             const std::string& resRoot) const {
+    std::ifstream ifs(xmlFileName, std::ios::binary);
+    if (!ifs) {
+        return ".csd file does not exist: " + xmlFileName;
+    }
+    std::string content((std::istreambuf_iterator<char>(ifs)),
+                        std::istreambuf_iterator<char>());
+
+    std::string relCsdPath;
+    if (!csdRoot.empty()) {
+        std::error_code ec;
+        const fs::path absCsd = fs::weakly_canonical(fs::path(xmlFileName), ec);
+        const fs::path absRoot = fs::weakly_canonical(fs::path(csdRoot), ec);
+        const fs::path rel = fs::relative(absCsd, absRoot, ec);
+        if (!ec && !rel.empty() && rel.native().rfind("..", 0) != 0) {
+            relCsdPath = rel.generic_string();
+        }
+    }
+
+    std::string jsonOut;
+    const std::string err = serializeXmlString(content, &jsonOut, relCsdPath, csdRoot, resRoot);
+    if (!err.empty()) {
+        return err + " in: " + xmlFileName;
+    }
+
+    std::ofstream ofs(jsonFileName, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+        return "Couldn't save file: " + jsonFileName;
+    }
+    ofs.write(jsonOut.data(), static_cast<std::streamsize>(jsonOut.size()));
+    if (!ofs) {
+        return "Failed writing file: " + jsonFileName;
+    }
+    return {};
+}
+
+} // namespace csd2csb

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "csd2csb/BatchRunner.h"
+#include "csd2csb/CsdJsonSerializer.h"
 #include "csd2csb/CsdLinter.h"
 #include "csd2csb/CsdSerializer.h"
 #include "core/scene/CsdTemplates.h"
@@ -756,6 +757,175 @@ void testAnimationParsingAndSampling() {
     assert(AnimationData{}.sample(0).empty());
 }
 
+void testProjectNodeDropCreation() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+    const std::string originalBytes = session.xmlDocument().source();
+
+    // Mirrors a .csd dragged from the resource tree onto the canvas: the node
+    // adopts the referenced CSD's root size and stores its FileData path.
+    CsdEditorSession::AddNodeOptions options;
+    options.name = "SubScene";
+    options.hasPosition = true;
+    options.position = {320.0f, 240.0f};
+    options.hasSize = true;
+    options.size = {640.0f, 1136.0f};
+
+    std::vector<int> path;
+    assert(session.addNode({}, "ProjectNodeObjectData", options, &path));
+    const SceneNode* node = session.nodeAt(path);
+    assert(node != nullptr);
+    assert(node->ctype == "ProjectNodeObjectData");
+    assert(node->name == "SubScene");
+    assert(node->size.x == 640.0f && node->size.y == 1136.0f);
+    assert(session.xmlDocument().source().find("InnerActionSpeed=\"1.0000\"") !=
+           std::string::npos);
+
+    ResourceSpec spec;
+    spec.type = "Normal";
+    spec.path = "ui/SubScene.csd";
+    assert(session.setNodeResource(path, "FileData", spec));
+    node = session.nodeAt(path);
+    assert(node != nullptr);
+    assert(node->fileData.type == "Normal");
+    assert(node->fileData.path == "ui/SubScene.csd");
+    assert(session.xmlDocument().source().find("Path=\"ui/SubScene.csd\"") !=
+           std::string::npos);
+
+    // Resource assignment and node creation are two undo steps.
+    assert(session.undo());
+    assert(session.nodeAt(path)->fileData.path.empty());
+    assert(session.undo());
+    assert(session.xmlDocument().source() == originalBytes);
+}
+
+void testCsdJsonSerializerAndBatchJson() {
+    const std::string csdXml = R"(<GameProjectFile>
+  <PropertyGroup Type="Layer" Name="DemoLayer" ID="11111111-2222-3333-4444-555555555555" Version="2.3.2.3" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <Animation Duration="30" Speed="0.5000" ActivedAnimationName="idle">
+        <Timeline ActionTag="101" Property="Position">
+          <PointFrame FrameIndex="0" X="10.0000" Y="20.5000">
+            <EasingData Type="-1">
+              <Points>
+                <PointF />
+                <PointF X="1.0000" Y="1.0000" />
+              </Points>
+            </EasingData>
+          </PointFrame>
+        </Timeline>
+        <Timeline ActionTag="101" Property="FileData">
+          <TextureFrame FrameIndex="5" Tween="False">
+            <TextureFile Type="PlistSubImage" Path="icon_a.png" Plist="images/Common/UI.plist" />
+          </TextureFrame>
+        </Timeline>
+      </Animation>
+      <AnimationList>
+        <AnimationInfo Name="idle" StartIndex="0" EndIndex="30">
+          <RenderColor A="255" R="255" G="0" B="0" />
+        </AnimationInfo>
+      </AnimationList>
+      <ObjectData Name="Layer" Tag="1" ctype="GameLayerObjectData">
+        <Size X="640.0000" Y="1136.0000" />
+        <Children>
+          <AbstractNodeData Name="Sp" ActionTag="101" Tag="2" IconVisible="False" CanEdit="False" Visible="False" ctype="SpriteObjectData">
+            <Size X="64.0000" Y="32.0000" />
+            <AnchorPoint />
+            <Position X="100.0000" />
+            <Scale ScaleX="1.0000" ScaleY="1.0000" />
+            <CColor A="255" R="255" G="128" B="255" />
+            <PrePosition />
+            <PreSize X="0.0000" Y="0.0000" />
+            <FileData Type="PlistSubImage" Path="icon_a.png" Plist="images/Common/UI.plist" />
+            <BlendFunc Src="1" Dst="771" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Btn" ActionTag="102" Tag="3" IconVisible="False" FontSize="24" Scale9Enable="True" LeftEage="10" RightEage="10" TopEage="8" BottomEage="8" Scale9OriginX="10" Scale9OriginY="8" Scale9Width="20" Scale9Height="16" ctype="ButtonObjectData">
+            <Size X="120.0000" Y="40.0000" />
+            <AnchorPoint ScaleX="0.5000" ScaleY="0.5000" />
+            <Position X="0.0000" Y="0.0000" />
+            <Scale ScaleX="1.0000" ScaleY="1.0000" />
+            <CColor A="255" R="255" G="255" B="255" />
+            <PrePosition />
+            <PreSize X="0.0000" Y="0.0000" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Sub" ActionTag="103" Tag="4" IconVisible="True" InnerActionSpeed="1.0000" ctype="ProjectNodeObjectData">
+            <Size X="0.0000" Y="0.0000" />
+            <AnchorPoint />
+            <Position />
+            <Scale ScaleX="1.0000" ScaleY="1.0000" />
+            <CColor A="255" R="255" G="255" B="255" />
+            <PrePosition />
+            <PreSize X="0.0000" Y="0.0000" />
+            <FileData Type="Normal" Path="ui/common/SubNode.csd" Plist="" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>
+)";
+
+    csd2csb::CsdJsonSerializer jsonSer;
+    std::string outJson;
+    const std::string err = jsonSer.serializeXmlString(csdXml, &outJson, "ui/dialog/DemoLayer.csd");
+    assert(err.empty());
+
+    // Top-level metadata and inner GameProjectData wrapper
+    assert(outJson.find("\"ID\": \"11111111-2222-3333-4444-555555555555\"") != std::string::npos);
+    assert(outJson.find("\"Type\": \"Layer\"") != std::string::npos);
+    assert(outJson.find("\"ctype\": \"GameProjectData\"") != std::string::npos);
+    // Root ctype mapped from GameLayerObjectData -> LayerObjectData
+    assert(outJson.find("\"ctype\": \"LayerObjectData\"") != std::string::npos);
+    assert(outJson.find("GameLayerObjectData") == std::string::npos);
+    // Dropped attrs are absent
+    assert(outJson.find("CanEdit") == std::string::npos);
+    assert(outJson.find("LeftEage") == std::string::npos);
+    assert(outJson.find("\"Visible\":") == std::string::npos);
+    // Empty AnchorPoint -> {}, CColor omits 255 channels, BlendFunc ints, ButtonText always emitted
+    assert(outJson.find("\"AnchorPoint\": {}") != std::string::npos);
+    assert(outJson.find("\"G\": 128") != std::string::npos);
+    assert(outJson.find("\"Src\": 1") != std::string::npos);
+    assert(outJson.find("\"Dst\": 771") != std::string::npos);
+    assert(outJson.find("\"ButtonText\": \"\"") != std::string::npos);
+    // ProjectNode .csd -> .json rewrite
+    assert(outJson.find("\"Path\": \"ui/common/SubNode.json\"") != std::string::npos);
+    // Animation / EasingData / TextureFrameData / AnimationInfoData
+    assert(outJson.find("\"ActivedAnimationName\": \"idle\"") != std::string::npos);
+    assert(outJson.find("\"ctype\": \"PointFrameData\"") != std::string::npos);
+    assert(outJson.find("\"ctype\": \"TextureFrameData\"") != std::string::npos);
+    assert(outJson.find("\"ctype\": \"AnimationInfoData\"") != std::string::npos);
+    // UsedResources relative to ui/dialog/
+    assert(outJson.find("\"../../images/Common/UI.plist\"") != std::string::npos);
+    assert(outJson.find("\"../../images/Common/UI.png\"") != std::string::npos);
+    assert(outJson.find("\"../common/SubNode.json\"") != std::string::npos);
+
+    // BatchRunner JSON export mode
+    const auto tempRoot = std::filesystem::temp_directory_path() / "csdstudio_json_batch_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot / "cocosstudio" / "ui" / "dialog");
+    std::filesystem::create_directories(tempRoot / "res");
+    {
+        std::ofstream ofs(tempRoot / "cocosstudio" / "ui" / "dialog" / "DemoLayer.csd",
+                          std::ios::binary);
+        ofs << csdXml;
+    }
+
+    csd2csb::CsdSerializer csbSer;
+    csd2csb::CsdLinter linter(csbSer);
+    csd2csb::BatchRunner runner(csbSer, linter);
+    const csd2csb::BatchSummary summary = runner.exportDirectory(
+        (tempRoot / "cocosstudio").string(), (tempRoot / "res").string(), true,
+        csd2csb::ExportFormat::Json);
+    assert(summary.total == 1);
+    assert(summary.exported == 1);
+    assert(summary.failed == 0);
+    const auto exportedJson = tempRoot / "res" / "ui" / "dialog" / "DemoLayer.json";
+    assert(std::filesystem::is_regular_file(exportedJson));
+    std::filesystem::remove_all(tempRoot, ec);
+}
+
 void testRealRepositoryCsdRoundtrip() {
     // Optional corpus sweep: when a Cocos Studio workspace is discoverable (set
     // COCOS_STUDIO_ROOT or keep a sibling `cocosstudio/` tree), parse every .csd read-only
@@ -801,6 +971,8 @@ int main() {
     testContainerScrollProperties();
     testMarginEditsMoveNode();
     testAnimationParsingAndSampling();
+    testProjectNodeDropCreation();
+    testCsdJsonSerializerAndBatchJson();
     testRealRepositoryCsdRoundtrip();
     std::cout << "[test_csdstudio_core] All tests passed!\n";
     return 0;

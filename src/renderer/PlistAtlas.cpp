@@ -31,7 +31,8 @@ QString normalizePlistFrameKey(const QString& key) {
 
 bool loadPlistAtlas(const QString& absolutePlistPath,
                     PlistAtlas* atlas,
-                    QString* errorOut) {
+                    QString* errorOut,
+                    bool loadTexture) {
     if (!atlas) return false;
     *atlas = PlistAtlas{};
     if (absolutePlistPath.isEmpty()) {
@@ -133,12 +134,18 @@ bool loadPlistAtlas(const QString& absolutePlistPath,
     }
 
     atlas->textureFileName = textureFileName;
+    atlas->frameIndex.reserve(static_cast<size_t>(atlas->frames.size()));
+    for (int i = 0; i < atlas->frames.size(); ++i) {
+        atlas->frameIndex.emplace(atlas->frames[i].name.toStdString(), i);
+    }
     const QFileInfo plistInfo(absolutePlistPath);
     const QString textureName = textureFileName.isEmpty()
                                     ? plistInfo.completeBaseName() + QStringLiteral(".png")
                                     : textureFileName;
     const QString texturePath = QDir(plistInfo.absolutePath()).filePath(textureName);
-    atlas->image = QImage(texturePath);
+    if (loadTexture) {
+        atlas->image = QImage(texturePath);
+    }
     return true;
 }
 
@@ -168,8 +175,9 @@ const PlistFrame* findPlistFrame(const PlistAtlas& atlas, const QString& frameKe
     const QString key = normalizePlistFrameKey(frameKey);
     if (key.isEmpty()) return nullptr;
 
-    for (const PlistFrame& frame : atlas.frames) {
-        if (frame.name == key) return &frame;
+    const auto exact = atlas.frameIndex.find(key.toStdString());
+    if (exact != atlas.frameIndex.end()) {
+        return &atlas.frames[exact->second];
     }
 
     // Also try the basename, mirroring the engine's fallback for keys that
@@ -177,8 +185,9 @@ const PlistFrame* findPlistFrame(const PlistAtlas& atlas, const QString& frameKe
     const int slash = key.lastIndexOf(QLatin1Char('/'));
     if (slash >= 0) {
         const QString base = key.mid(slash + 1);
-        for (const PlistFrame& frame : atlas.frames) {
-            if (frame.name == base) return &frame;
+        const auto fallback = atlas.frameIndex.find(base.toStdString());
+        if (fallback != atlas.frameIndex.end()) {
+            return &atlas.frames[fallback->second];
         }
     }
     return nullptr;

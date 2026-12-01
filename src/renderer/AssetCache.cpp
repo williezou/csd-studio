@@ -49,6 +49,7 @@ void AssetCache::clear() {
     particleCache_.clear();
     particleSnapshotCache_.clear();
     fontFamilyCache_.clear();
+    plistParseCount_ = 0;
 }
 
 QImage AssetCache::getSpriteImage(const csdstudio::core::ResourceSpec& res) {
@@ -141,23 +142,33 @@ const AssetCache::ParsedPlist* AssetCache::loadPlist(const std::string& plistRel
     const qint64 plistStamp = fileStamp(plistFile);
 
     auto existing = plistCache_.find(plistRelPath);
-    if (existing != plistCache_.end() && existing->second.stamp == plistStamp) {
-        return &existing->second;
+    if (existing != plistCache_.end() && existing->second.plistStamp == plistStamp) {
+        // The cached combined stamp is not comparable to the plist stamp alone;
+        // re-check the texture it was built from. This must stay cheap: a scene
+        // with hundreds of sprites re-enters loadPlist on every repaint.
+        const qint64 textureStamp = fileStamp(existing->second.texturePath);
+        if (existing->second.textureStamp == textureStamp) {
+            return &existing->second;
+        }
     }
 
+    ++plistParseCount_;
     ParsedPlist parsed;
-    parsed.stamp = plistStamp;
+    parsed.plistStamp = plistStamp;
     if (!plistFile.empty()) {
         const QString plistPath = QString::fromStdString(plistFile.string());
         loadPlistAtlas(plistPath, &parsed.atlas);
         // The atlas texture is what changes when a sprite sheet is regenerated;
-        // fold its stamp into the plist stamp so sub-frames refresh too.
+        // track it separately so the cache can be validated without re-reading
+        // the plist or decoding the PNG.
         const QFileInfo plistInfo(plistPath);
         const QString textureName = parsed.atlas.textureFileName.isEmpty()
                                         ? plistInfo.completeBaseName() + QStringLiteral(".png")
                                         : parsed.atlas.textureFileName;
-        parsed.stamp ^= fileStamp(QDir(plistInfo.absolutePath()).filePath(textureName));
+        parsed.texturePath = QDir(plistInfo.absolutePath()).filePath(textureName);
+        parsed.textureStamp = fileStamp(parsed.texturePath);
     }
+    parsed.stamp = plistStamp ^ parsed.textureStamp;
 
     auto [ins, _] = plistCache_.insert_or_assign(plistRelPath, std::move(parsed));
     return &ins->second;
@@ -314,6 +325,19 @@ const csdstudio::core::CsdEditorSession* AssetCache::getProjectNodeCsd(const std
     return ins->second.session.get();
 }
 
+QSize AssetCache::projectNodeRootSize(const QString& absoluteCsdPath) {
+    const QFileInfo info(absoluteCsdPath);
+    if (!info.isFile()) return {};
+    const std::string relative =
+        paths_.toRelativeAssetPath(info.absoluteFilePath().toStdString());
+    if (relative.empty() || relative.rfind("..", 0) == 0) return {};
+
+    const auto* session = getProjectNodeCsd(relative);
+    const auto* root = session ? session->sceneRoot() : nullptr;
+    if (!root) return {};
+    return QSize(qRound(root->size.x), qRound(root->size.y));
+}
+
 const ParticleSystemDesc* AssetCache::getParticleSystem(const std::string& plistRelPath) {
     if (plistRelPath.empty()) return nullptr;
     const auto resolved = paths_.resolveAsset(plistRelPath);
@@ -347,6 +371,26 @@ const ParticleSystemDesc* AssetCache::getParticleSystem(const std::string& plist
     entry.stamp = plistStamp ^ fileStamp(entry.texturePath);
     auto [ins, _] = particleCache_.insert_or_assign(plistRelPath, std::move(entry));
     return &ins->second.desc;
+}
+
+QImage AssetCache::getParticleTexture(const std::string& plistRelPath) {
+    if (plistRelPath.empty()) return {};
+    const ParticleSystemDesc* desc = getParticleSystem(plistRelPath);
+    if (!desc || !desc->loaded) return {};
+    auto pit = particleCache_.find(plistRelPath);
+    if (pit == particleCache_.end()) return {};
+    if (!pit->second.textureLoaded) {
+        pit->second.textureLoaded = true;
+        if (!pit->second.texturePath.isEmpty()) {
+            pit->second.texture = QImage(pit->second.texturePath)
+                                      .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        }
+        if (pit->second.texture.isNull() && !desc->textureImageData.isEmpty()) {
+            pit->second.texture = decodeParticleTextureData(desc->textureImageData)
+                                      .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        }
+    }
+    return pit->second.texture;
 }
 
 const ParticleSnapshot* AssetCache::getParticleSnapshot(const std::string& plistRelPath) {

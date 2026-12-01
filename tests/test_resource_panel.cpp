@@ -24,6 +24,7 @@
 #include <functional>
 
 #include "app/DragDrop.h"
+#include "app/ImageViewerDialog.h"
 #include "app/panels/ResourcePanel.h"
 
 namespace {
@@ -459,6 +460,212 @@ int main(int argc, char* argv[]) {
             const QImage dIcon = iconImage(iconFor(QStringLiteral("d.png")));
             check(!aIcon.isNull() && aIcon == dIcon,
                   "all image rows use one generic picture icon");
+        }
+    }
+
+    // TexturePacker .plist atlases must be expandable in QTreeView to show their loose
+    // frames, while non-atlas .plist files (e.g. particle configs) remain leaf rows.
+    QTemporaryDir plistDir;
+    check(plistDir.isValid(), "plist temp dir");
+    if (plistDir.isValid()) {
+        const QDir pRoot(plistDir.path());
+        check(pRoot.mkpath(QStringLiteral("images")), "create plist images dir");
+        const QByteArray atlasPlist = QByteArrayLiteral(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple Computer//DTD PLIST 1.0//EN\" "
+            "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\">\n"
+            "<dict>\n"
+            "  <key>frames</key>\n"
+            "  <dict>\n"
+            "    <key>icon_b.png</key>\n"
+            "    <dict>\n"
+            "      <key>frame</key><string>{{0,0},{16,16}}</string>\n"
+            "      <key>offset</key><string>{0,0}</string>\n"
+            "      <key>rotated</key><false/>\n"
+            "      <key>sourceSize</key><string>{16,16}</string>\n"
+            "    </dict>\n"
+            "    <key>icon_a.png</key>\n"
+            "    <dict>\n"
+            "      <key>frame</key><string>{{16,0},{32,24}}</string>\n"
+            "      <key>offset</key><string>{0,0}</string>\n"
+            "      <key>rotated</key><false/>\n"
+            "      <key>sourceSize</key><string>{32,24}</string>\n"
+            "    </dict>\n"
+            "  </dict>\n"
+            "  <key>metadata</key>\n"
+            "  <dict>\n"
+            "    <key>format</key><integer>2</integer>\n"
+            "    <key>realTextureFileName</key><string>ui.png</string>\n"
+            "  </dict>\n"
+            "</dict>\n"
+            "</plist>\n");
+        const QByteArray particlePlist = QByteArrayLiteral(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<plist version=\"1.0\"><dict>"
+            "<key>maxParticles</key><real>100</real>"
+            "</dict></plist>\n");
+        QImage atlasSheet(48, 24, QImage::Format_ARGB32_Premultiplied);
+        atlasSheet.fill(Qt::transparent);
+        {
+            QPainter sheetPainter(&atlasSheet);
+            sheetPainter.fillRect(QRect(0, 0, 16, 16), QColor(30, 90, 240));   // icon_b.png = blue
+            sheetPainter.fillRect(QRect(16, 0, 32, 24), QColor(235, 45, 45));  // icon_a.png = red
+        }
+        check(atlasSheet.save(pRoot.filePath(QStringLiteral("images/ui.png")), "PNG"),
+              "write atlas sheet png");
+        check(writeFile(pRoot.filePath(QStringLiteral("images/ui.plist")), atlasPlist),
+              "write atlas plist");
+        check(writeFile(pRoot.filePath(QStringLiteral("images/particle.plist")), particlePlist),
+              "write particle plist");
+
+        csdstudio::app::ResourcePanel plistPanel;
+        plistPanel.resize(320, 400);
+        plistPanel.show();
+        plistPanel.setRootPath(plistDir.path());
+        QTreeView* plistView = plistPanel.findChild<QTreeView*>();
+        check(plistView != nullptr, "plist tree view exists");
+        if (plistView) {
+            check(waitFor([&]() {
+                QAbstractItemModel* m = plistView->model();
+                return m && rowForName(m, plistView->rootIndex(),
+                                       QStringLiteral("images")) >= 0;
+            }), "images folder listed for plist test");
+            QAbstractItemModel* m = plistView->model();
+            auto currentImagesIdx = [&]() {
+                const int row = rowForName(m, plistView->rootIndex(), QStringLiteral("images"));
+                return row >= 0 ? m->index(row, 0, plistView->rootIndex()) : QModelIndex();
+            };
+            {
+                const QModelIndex imgIdx = currentImagesIdx();
+                plistView->expand(imgIdx);
+                if (m->canFetchMore(imgIdx)) m->fetchMore(imgIdx);
+            }
+            const bool plistsListed = waitFor([&]() {
+                const QModelIndex imgIdx = currentImagesIdx();
+                if (!imgIdx.isValid()) return false;
+                if (m->canFetchMore(imgIdx)) m->fetchMore(imgIdx);
+                return rowForName(m, imgIdx, QStringLiteral("ui.plist")) >= 0 &&
+                       rowForName(m, imgIdx, QStringLiteral("particle.plist")) >= 0;
+            });
+            check(plistsListed, "plist files listed under images folder");
+
+            const QModelIndex imgIdx = currentImagesIdx();
+            const int atlasRow =
+                imgIdx.isValid() ? rowForName(m, imgIdx, QStringLiteral("ui.plist")) : -1;
+            const int particleRow =
+                imgIdx.isValid() ? rowForName(m, imgIdx, QStringLiteral("particle.plist")) : -1;
+            const QModelIndex atlasIdx =
+                atlasRow >= 0 ? m->index(atlasRow, 0, imgIdx) : QModelIndex();
+            const QModelIndex particleIdx =
+                particleRow >= 0 ? m->index(particleRow, 0, imgIdx) : QModelIndex();
+
+            check(!(m->flags(atlasIdx) & Qt::ItemNeverHasChildren),
+                  "atlas plist clears Qt::ItemNeverHasChildren so QTreeView shows expand arrow");
+            check(m->hasChildren(atlasIdx), "atlas plist reports hasChildren");
+            check(m->flags(particleIdx) & Qt::ItemNeverHasChildren,
+                  "non-atlas particle plist keeps Qt::ItemNeverHasChildren");
+            check(!m->hasChildren(particleIdx), "non-atlas particle plist has no children");
+
+            plistView->expand(atlasIdx);
+            QCoreApplication::processEvents();
+            check(plistView->isExpanded(atlasIdx), "atlas plist expands in QTreeView");
+            check(m->rowCount(atlasIdx) == 2, "atlas plist exposes both frames");
+            if (m->rowCount(atlasIdx) == 2) {
+                const QModelIndex frame0 = m->index(0, 0, atlasIdx);
+                const QModelIndex frame1 = m->index(1, 0, atlasIdx);
+                check(m->data(frame0).toString() == QStringLiteral("icon_a.png") &&
+                          m->data(frame1).toString() == QStringLiteral("icon_b.png"),
+                      "atlas frames are sorted by name");
+                check(!plistView->visualRect(frame0).isEmpty(),
+                      "expanded atlas frame row is laid out in QTreeView");
+                check(m->parent(frame0) == atlasIdx, "atlas frame parent maps back to plist");
+
+                // Each expanded frame row must render its cropped thumbnail from ui.png.
+                const QImage thumb0 = m->data(frame0, Qt::DecorationRole)
+                                          .value<QIcon>()
+                                          .pixmap(QSize(16, 16), 2.0)
+                                          .toImage();
+                const QImage thumb1 = m->data(frame1, Qt::DecorationRole)
+                                          .value<QIcon>()
+                                          .pixmap(QSize(16, 16), 2.0)
+                                          .toImage();
+                const QColor c0 = thumb0.pixelColor(thumb0.width() / 2, thumb0.height() / 2);
+                const QColor c1 = thumb1.pixelColor(thumb1.width() / 2, thumb1.height() / 2);
+                check(c0.red() > 200 && c0.blue() < 80,
+                      "frame0 thumbnail renders cropped red frame from atlas texture");
+                check(c1.blue() > 200 && c1.red() < 80,
+                      "frame1 thumbnail renders cropped blue frame from atlas texture");
+
+                // Hovering an expanded frame row must show the enlarged frame preview.
+                const QRect frameRect = plistView->visualRect(frame0);
+                if (!frameRect.isEmpty()) {
+                    const QPoint fPos = frameRect.center();
+                    QHelpEvent help(QEvent::ToolTip, fPos,
+                                    plistView->viewport()->mapToGlobal(fPos));
+                    QApplication::sendEvent(plistView->viewport(), &help);
+                    auto* hoverFrame = plistPanel.findChild<QFrame*>(
+                        QStringLiteral("resourceHoverPreview"));
+                    auto* hoverImage = plistPanel.findChild<QLabel*>(
+                        QStringLiteral("resourceHoverImage"));
+                    auto* hoverCaption = plistPanel.findChild<QLabel*>(
+                        QStringLiteral("resourceHoverCaption"));
+                    check(hoverFrame && hoverFrame->isVisible(),
+                          "hovering an atlas frame shows enlarged preview");
+                    check(hoverImage && !hoverImage->pixmap().isNull(),
+                          "atlas frame hover preview displays cropped frame image");
+                    check(hoverCaption &&
+                              hoverCaption->text().contains(QStringLiteral("icon_a.png")) &&
+                              hoverCaption->text().contains(QStringLiteral("images/ui.plist")),
+                          "atlas frame hover caption includes frame name and plist");
+                    QEvent leave(QEvent::Leave);
+                    QApplication::sendEvent(plistView->viewport(), &leave);
+
+                    // Double-clicking an expanded frame opens the non-modal ImageViewerDialog.
+                    emit plistView->doubleClicked(frame0);
+                    QCoreApplication::processEvents();
+                    int openViewers = 0;
+                    csdstudio::app::ImageViewerDialog* frameViewer = nullptr;
+                    for (QWidget* w : QApplication::topLevelWidgets()) {
+                        if (auto* v = qobject_cast<csdstudio::app::ImageViewerDialog*>(w)) {
+                            if (v->isVisible()) {
+                                ++openViewers;
+                                frameViewer = v;
+                            }
+                        }
+                    }
+                    check(openViewers == 1 && frameViewer && frameViewer->hasImage(),
+                          "double-clicking an atlas frame opens ImageViewerDialog with image");
+                    // Double-clicking the same frame reuses the existing viewer window.
+                    emit plistView->doubleClicked(frame0);
+                    QCoreApplication::processEvents();
+                    int openAfterSecond = 0;
+                    for (QWidget* w : QApplication::topLevelWidgets()) {
+                        if (auto* v = qobject_cast<csdstudio::app::ImageViewerDialog*>(w)) {
+                            if (v->isVisible()) ++openAfterSecond;
+                        }
+                    }
+                    check(openAfterSecond == 1,
+                          "double-clicking the same atlas frame reuses existing viewer");
+                    if (frameViewer) frameViewer->close();
+                }
+
+                QMimeData* mime = m->mimeData({frame0});
+                check(mime != nullptr, "atlas frame produces drag mime data");
+                if (mime) {
+                    csdstudio::app::AtlasFrameDragPayload payload;
+                    const bool decoded =
+                        csdstudio::app::decodeAtlasFrameDragPayload(mime, &payload);
+                    check(decoded, "atlas frame drag payload decodes");
+                    check(payload.plistPath == QStringLiteral("images/ui.plist"),
+                          "atlas frame payload carries relative plist path");
+                    check(payload.frameName == QStringLiteral("icon_a.png"),
+                          "atlas frame payload carries frame name");
+                    check(payload.sourceSize == QSize(32, 24),
+                          "atlas frame payload carries sourceSize");
+                    delete mime;
+                }
+            }
         }
     }
 

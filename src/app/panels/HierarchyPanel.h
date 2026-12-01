@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QLineEdit>
+#include <QSize>
 #include <QTreeWidget>
 #include <QWidget>
 #include <string>
@@ -29,6 +30,17 @@ signals:
     void visibilityToggled();
     void lockToggled();
     void createNodeRequested(const std::vector<int>& parentScenePath, const QString& ctype);
+    // A .csd was dragged from the resource tree onto the hierarchy; create a
+    // ProjectNode referencing it at `insertIndex` (-1 = append).
+    void projectNodeDropRequested(const QString& csdFilePath,
+                                  const std::vector<int>& parentScenePath,
+                                  int insertIndex);
+    // A frame dragged from an expanded .plist; create a Sprite referencing it.
+    void atlasFrameDropRequested(const QString& plistPath,
+                                 const QString& frameName,
+                                 QSize sourceSize,
+                                 const std::vector<int>& parentScenePath,
+                                 int insertIndex);
     void deleteNodeRequested(const std::vector<int>& scenePath);
     void duplicateNodeRequested(const std::vector<int>& scenePath);
     void renameNodeRequested(const std::vector<int>& scenePath, const QString& newName);

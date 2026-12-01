@@ -1,7 +1,10 @@
 #include "app/panels/HierarchyPanel.h"
 
 #include <QAction>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFileInfo>
 #include <QHeaderView>
 #include <QEvent>
 #include <QKeyEvent>
@@ -13,11 +16,46 @@
 #include <QVBoxLayout>
 #include <functional>
 
+#include "app/DragDrop.h"
+#include "app/WidgetTypes.h"
+
 namespace csdstudio::app {
 
 namespace {
 
 constexpr int kRoleScenePath = Qt::UserRole + 1;
+
+QString csdPathFromMime(const QMimeData* mime) {
+    const QString path = localResourcePathFromMime(mime);
+    if (path.isEmpty() || !path.endsWith(QLatin1String(".csd"), Qt::CaseInsensitive)) {
+        return {};
+    }
+    return QFileInfo(path).isFile() ? path : QString();
+}
+
+// One external resource drag: either a .csd (ProjectNode) or an atlas frame
+// (Sprite). `frameName` is empty for the .csd case.
+struct ResourceDropPayload {
+    QString path;
+    QString frameName;
+    QSize sourceSize;
+};
+
+bool resourceDropFromMime(const QMimeData* mime, ResourceDropPayload* payload) {
+    AtlasFrameDragPayload frame;
+    if (decodeAtlasFrameDragPayload(mime, &frame)) {
+        payload->path = frame.plistPath;
+        payload->frameName = frame.frameName;
+        payload->sourceSize = frame.sourceSize;
+        return true;
+    }
+    const QString csdPath = csdPathFromMime(mime);
+    if (csdPath.isEmpty()) return false;
+    payload->path = csdPath;
+    payload->frameName.clear();
+    payload->sourceSize = QSize();
+    return true;
+}
 
 // QTreeWidget subclass that routes native drops back into the document model
 // (instead of letting QTreeWidget move QTreeWidgetItems around out-of-band).
@@ -28,9 +66,61 @@ public:
     explicit HierarchyTree(QWidget* parent = nullptr) : QTreeWidget(parent) {}
 
     std::function<void(QTreeWidgetItem*, DropPos)> dropHandler;
+    // Resource-panel .csd / atlas-frame drops are not part of the internal move flow.
+    std::function<void(const ResourceDropPayload&, QTreeWidgetItem*, DropPos)>
+        resourceDropHandler;
 
 protected:
+    static DropPos dropPosForPoint(QTreeWidget* tree, QPoint pos, QTreeWidgetItem** targetOut) {
+        QTreeWidgetItem* target = tree->itemAt(pos);
+        if (targetOut) *targetOut = target;
+        if (!target) return DropPos::OnViewport;
+
+        // Mirror the tree's own above/on/below decision without relying on the
+        // base dragMoveEvent, which rejects our custom resource MIME type.
+        const QRect rect = tree->visualItemRect(target);
+        if (rect.isValid() && rect.height() > 0) {
+            const int offset = pos.y() - rect.top();
+            if (offset < rect.height() / 4) return DropPos::AboveItem;
+            if (offset > rect.height() * 3 / 4) return DropPos::BelowItem;
+        }
+        return DropPos::OnItem;
+    }
+
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        ResourceDropPayload payload;
+        if (resourceDropFromMime(event->mimeData(), &payload)) {
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+            return;
+        }
+        QTreeWidget::dragEnterEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        ResourceDropPayload payload;
+        const bool resourceDrop = resourceDropFromMime(event->mimeData(), &payload);
+        // Let the base class update the drop indicator when it can, then force
+        // acceptance for a CSD / atlas-frame resource drag.
+        QTreeWidget::dragMoveEvent(event);
+        if (resourceDrop) {
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+        }
+    }
+
     void dropEvent(QDropEvent* event) override {
+        ResourceDropPayload payload;
+        if (resourceDropFromMime(event->mimeData(), &payload)) {
+            QTreeWidgetItem* target = nullptr;
+            const DropPos position =
+                dropPosForPoint(this, event->position().toPoint(), &target);
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+            if (resourceDropHandler) resourceDropHandler(payload, target, position);
+            return;
+        }
+
         QTreeWidgetItem* target = itemAt(event->position().toPoint());
         DropPos position = DropPos::OnViewport;
         switch (dropIndicatorPosition()) {
@@ -175,6 +265,37 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
         }
         emit moveNodeRequested(sourcePath, newParent, insertIndex);
         refreshTree();
+    };
+
+    tree->resourceDropHandler = [this](const ResourceDropPayload& payload,
+                                       QTreeWidgetItem* target,
+                                       HierarchyTree::DropPos position) {
+        if (!doc_) return;
+        std::vector<int> parentPath;
+        int insertIndex = -1;
+        if (target && position != HierarchyTree::DropPos::OnViewport) {
+            const auto targetPath = decodePath(target->data(0, kRoleScenePath));
+            if (position == HierarchyTree::DropPos::OnItem) {
+                const auto* targetNode = doc_->session().nodeAt(targetPath);
+                if (targetNode && ctypeAcceptsChildren(targetNode->ctype)) {
+                    parentPath = targetPath;
+                } else if (!targetPath.empty()) {
+                    // Dropping on a leaf creates the node as the next sibling.
+                    parentPath.assign(targetPath.begin(), targetPath.end() - 1);
+                    insertIndex = targetPath.back() + 1;
+                }
+            } else if (!targetPath.empty()) {
+                parentPath.assign(targetPath.begin(), targetPath.end() - 1);
+                insertIndex = targetPath.back() +
+                              (position == HierarchyTree::DropPos::BelowItem ? 1 : 0);
+            }
+        }
+        if (payload.frameName.isEmpty()) {
+            emit projectNodeDropRequested(payload.path, parentPath, insertIndex);
+        } else {
+            emit atlasFrameDropRequested(payload.path, payload.frameName,
+                                         payload.sourceSize, parentPath, insertIndex);
+        }
     };
 
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, &HierarchyPanel::showContextMenu);

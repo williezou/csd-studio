@@ -2072,6 +2072,36 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             pjForm->addRow(btnOpenSub);
         }
         mainLayout->addWidget(pjBox);
+    } else if (ct == "ParticleObjectData") {
+        QFormLayout* ptForm = nullptr;
+        auto* ptBox = makeSectionBox(QStringLiteral("粒子特性 (Particle)"), ptForm, container);
+        addResourcePickerRow(ptForm, QStringLiteral("数据来源 (.plist)"), "FileData",
+                             node.fileData, QStringLiteral("粒子文件 (*.plist)"), ptBox);
+        if (!node.fileData.path.empty() && assetCache_) {
+            const auto* desc = assetCache_->getParticleSystem(node.fileData.path);
+            auto* infoLabel = new QLabel(ptBox);
+            infoLabel->setWordWrap(true);
+            infoLabel->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
+            if (desc) {
+                const QString durText =
+                    desc->duration < 0.0
+                        ? QStringLiteral("循环 (-1)")
+                        : QStringLiteral("%1 s").arg(QString::number(desc->duration, 'f', 2));
+                const QString texText =
+                    !desc->textureFileName.isEmpty()
+                        ? desc->textureFileName
+                        : (!desc->textureImageData.isEmpty() ? QStringLiteral("内嵌纹理")
+                                                             : QStringLiteral("无"));
+                infoLabel->setText(QStringLiteral("最大粒子数：%1 · 持续时间：%2 · 纹理：%3")
+                                       .arg(desc->maxParticles)
+                                       .arg(durText, texText));
+            } else {
+                infoLabel->setStyleSheet(QStringLiteral("color: #e06c75; font-size: 11px;"));
+                infoLabel->setText(QStringLiteral("无法解析该粒子 plist，请检查文件路径或格式"));
+            }
+            ptForm->addRow(QStringLiteral("粒子信息"), infoLabel);
+        }
+        mainLayout->addWidget(ptBox);
     } else if (ct == "TextAtlasObjectData") {
         QFormLayout* taForm = nullptr;
         auto* taBox = makeSectionBox(QStringLiteral("数字图集特性 (TextAtlas)"), taForm, container);

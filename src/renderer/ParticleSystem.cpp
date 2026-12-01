@@ -472,4 +472,145 @@ ParticleSnapshot renderParticleSnapshot(const ParticleSystemDesc& desc, const QI
     return out;
 }
 
+void renderParticleFrame(QPainter& painter,
+                         const ParticleSystemDesc& desc,
+                         const QImage& texture,
+                         double timeSeconds) {
+    if (texture.isNull() || !desc.loaded) return;
+
+    const int count = std::clamp(desc.maxParticles > 0 ? desc.maxParticles : 100, 1, 260);
+    const double baseLife = std::max(0.05, desc.life);
+    const double baseSpeed = desc.speed.x() != 0.0 ? desc.speed.x() : desc.speed.y();
+    const double texAspect = double(texture.height()) / std::max(1, texture.width());
+    const bool hasRadialOrTangential =
+        std::abs(desc.radialAccel) > 1e-3 || std::abs(desc.radialAccelVar) > 1e-3 ||
+        std::abs(desc.tangentialAccel) > 1e-3 || std::abs(desc.tangentialAccelVar) > 1e-3;
+
+    // Quantised RGB tint cache shared across particles in this draw pass.
+    std::unordered_map<uint32_t, QImage> tintCache;
+    const auto tintedTexture = [&](const QColor& color) -> const QImage& {
+        const uint32_t key = (uint32_t(color.red() >> 3) << 10) |
+                             (uint32_t(color.green() >> 3) << 5) | uint32_t(color.blue() >> 3);
+        auto it = tintCache.find(key);
+        if (it != tintCache.end()) return it->second;
+        QImage tinted = texture.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QPainter tintPainter(&tinted);
+        tintPainter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        tintPainter.fillRect(tinted.rect(), QColor(color.red(), color.green(), color.blue()));
+        tintPainter.end();
+        return tintCache.emplace(key, std::move(tinted)).first->second;
+    };
+
+    const auto hashSeed = [](uint32_t a, uint32_t b) {
+        uint32_t h = a * 0x9e3779b1u ^ (b * 0x85ebca6bu + 0x27d4eb2du);
+        h ^= h >> 15;
+        h *= 0x2c1b3c6du;
+        h ^= h >> 12;
+        return h;
+    };
+
+    const double tNow = std::max(0.0, timeSeconds);
+    for (int i = 0; i < count; ++i) {
+        // Stable per-slot phase so particles emit continuously rather than in a single pulse.
+        uint32_t slotSeed = hashSeed(static_cast<uint32_t>(i + 1), 0x517cc1b7u);
+        const auto slotRnd = [&slotSeed]() {
+            slotSeed = slotSeed * 1664525u + 1013904223u;
+            return double((slotSeed >> 8) & 0xffffffu) / double(0xffffffu);
+        };
+        const double phase = (static_cast<double>(i) + slotRnd() * 0.85) / static_cast<double>(count);
+        const double slotPeriod = std::max(0.05, baseLife * (0.85 + slotRnd() * 0.30));
+        const double shifted = tNow + phase * slotPeriod;
+        const uint32_t cycle = static_cast<uint32_t>(std::floor(shifted / slotPeriod));
+        const double age = shifted - static_cast<double>(cycle) * slotPeriod;
+
+        uint32_t seed = hashSeed(static_cast<uint32_t>(i + 1), cycle + 1u);
+        const auto rnd = [&seed]() {
+            seed = seed * 1664525u + 1013904223u;
+            return double((seed >> 8) & 0xffffffu) / double(0xffffffu);
+        };
+        const auto sym = [&rnd]() { return rnd() * 2.0 - 1.0; };
+
+        const double life = std::max(0.05, baseLife + sym() * desc.lifeVar);
+        if (age >= life) continue;
+        const double t = std::clamp(age / life, 0.0, 1.0);
+
+        const double angle = degToRad(desc.angle + sym() * desc.angleVar);
+        double px = desc.sourcePosition.x() + sym() * desc.sourcePositionVar.x();
+        double py = desc.sourcePosition.y() + sym() * desc.sourcePositionVar.y();
+
+        if (desc.emitterMode == 1) {
+            const double startRadius = std::max(0.0, desc.startRadius + sym() * desc.startRadiusVar);
+            const double endRadius = desc.endRadius >= 0.0
+                                         ? std::max(0.0, desc.endRadius + sym() * desc.endRadiusVar)
+                                         : startRadius;
+            const double radius = lerp(startRadius, endRadius, t);
+            const double orbit =
+                angle + degToRad(desc.rotatePerSecond + sym() * desc.rotatePerSecondVar) * age;
+            px += std::cos(orbit) * radius;
+            py += std::sin(orbit) * radius;
+        } else {
+            const double speed = std::max(0.0, baseSpeed + sym() * desc.speedVar);
+            double vx = std::cos(angle) * speed;
+            double vy = std::sin(angle) * speed;
+            if (!hasRadialOrTangential) {
+                px += vx * age + 0.5 * desc.gravity.x() * age * age;
+                py += vy * age + 0.5 * desc.gravity.y() * age * age;
+            } else {
+                const double radAcc = desc.radialAccel + sym() * desc.radialAccelVar;
+                const double tanAcc = desc.tangentialAccel + sym() * desc.tangentialAccelVar;
+                constexpr int kSteps = 8;
+                const double dt = age / kSteps;
+                for (int s = 0; s < kSteps; ++s) {
+                    double rx = 0.0;
+                    double ry = 0.0;
+                    const double dist = std::hypot(px, py);
+                    if (dist > 1e-4) {
+                        rx = px / dist;
+                        ry = py / dist;
+                    }
+                    const double tx = -ry;
+                    const double ty = rx;
+                    const double ax = desc.gravity.x() + rx * radAcc + tx * tanAcc;
+                    const double ay = desc.gravity.y() + ry * radAcc + ty * tanAcc;
+                    vx += ax * dt;
+                    vy += ay * dt;
+                    px += vx * dt;
+                    py += vy * dt;
+                }
+            }
+        }
+
+        const double startSz = desc.startSize + sym() * desc.startSizeVar;
+        const double endSz = desc.endSize >= 0.0 ? desc.endSize + sym() * desc.endSizeVar : startSz;
+        const double w = std::max(0.5, lerp(startSz, endSz, t));
+        const double h = w * texAspect;
+
+        const auto channel = [&](int from, int fromVar, int to, int toVar) {
+            const double a = from + sym() * fromVar;
+            const double b = to + sym() * toVar;
+            return int(std::clamp(std::lround(lerp(a, b, t)), 0L, 255L));
+        };
+        const QColor color(channel(desc.startColor.red(), desc.startColorVar.red(),
+                                   desc.endColor.red(), desc.endColorVar.red()),
+                           channel(desc.startColor.green(), desc.startColorVar.green(),
+                                   desc.endColor.green(), desc.endColorVar.green()),
+                           channel(desc.startColor.blue(), desc.startColorVar.blue(),
+                                   desc.endColor.blue(), desc.endColorVar.blue()),
+                           channel(desc.startColor.alpha(), desc.startColorVar.alpha(),
+                                   desc.endColor.alpha(), desc.endColorVar.alpha()));
+        const double alpha = std::clamp(color.alpha() / 255.0, 0.0, 1.0);
+        if (alpha <= 0.005) continue;
+
+        const double rotation = lerp(desc.startSpin + sym() * desc.startSpinVar,
+                                     desc.endSpin + sym() * desc.endSpinVar, t);
+
+        painter.save();
+        painter.setOpacity(painter.opacity() * alpha);
+        painter.translate(px, -py);
+        painter.rotate(-rotation);
+        painter.drawImage(QRectF(-w * 0.5, -h * 0.5, w, h), tintedTexture(color));
+        painter.restore();
+    }
+}
+
 } // namespace csdstudio::renderer

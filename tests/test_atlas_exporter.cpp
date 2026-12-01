@@ -169,6 +169,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Regression: loadPlist used to compare the cached combined
+    // plist+texture stamp against the plist-only stamp, so every sprite
+    // repaint re-parsed the plist and decoded the PNG. A second lookup for
+    // the same atlas must be a cache hit.
+    csdstudio::renderer::AssetCache repeatCache(paths);
+    const QImage repeatedFirst = repeatCache.getSpriteImage(spec);
+    const QImage repeatedSecond = repeatCache.getSpriteImage(spec);
+    if (!expect(!repeatedFirst.isNull() && !repeatedSecond.isNull(),
+                "repeated plist lookup succeeds")) {
+        return 1;
+    }
+    if (!expect(repeatCache.plistParseCountForTest() == 1,
+                "plist atlas is parsed once for repeated lookups")) {
+        return 1;
+    }
+
     // Rotation round-trip: 100x100 + 100x20 in a 128 square forces the thin
     // sprite to use the rotated right-hand free rect.
     const QString rotationDir = csdRoot + QStringLiteral("/ui2");

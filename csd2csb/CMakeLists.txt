@@ -48,6 +48,7 @@ add_library(csd2csb_lib STATIC
     src/SerializeContext.cpp
     src/TimelineSerializer.cpp
     src/CsdSerializer.cpp
+    src/CsdJsonSerializer.cpp
     src/CsdLinter.cpp
     src/BatchRunner.cpp
     src/readers/BaseReaders.cpp

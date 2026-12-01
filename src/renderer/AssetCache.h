@@ -2,7 +2,9 @@
 
 #include <QFont>
 #include <QImage>
+#include <QSize>
 #include <QString>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -63,10 +65,20 @@ public:
     // Loads and caches a referenced ProjectNode .csd session (read-only).
     const csdstudio::core::CsdEditorSession* getProjectNodeCsd(const std::string& relativeCsdPath);
 
+    // Root <Size> of a CSD referenced from the resource tree. Used by the canvas
+    // drop preview so a dragged .csd shows its real footprint before dropping.
+    QSize projectNodeRootSize(const QString& absoluteCsdPath);
+
     // Parses a Cocos particle .plist (Emitter Node's FileData) and renders a
     // deterministic static snapshot used by the editor canvas.
     const ParticleSystemDesc* getParticleSystem(const std::string& plistRelPath);
+    QImage getParticleTexture(const std::string& plistRelPath);
     const ParticleSnapshot* getParticleSnapshot(const std::string& plistRelPath);
+
+    // Test/diagnostic counter: how many times a plist atlas was actually
+    // parsed and its texture decoded. A stable scene must only pay this once
+    // per atlas, not once per sprite or per repaint.
+    std::size_t plistParseCountForTest() const { return plistParseCount_; }
 
 private:
     struct CachedImage {
@@ -75,7 +87,10 @@ private:
     };
     struct ParsedPlist {
         PlistAtlas atlas;
-        qint64 stamp = -1; // plist + its texture file stamp
+        qint64 stamp = -1;       // combined plist + texture stamp (image cache key)
+        qint64 plistStamp = -1;  // plist file stamp
+        qint64 textureStamp = -1; // texture file stamp
+        QString texturePath;
     };
     struct CachedBmFont {
         std::unique_ptr<BmFontAtlas> atlas;
@@ -95,6 +110,8 @@ private:
         ParticleSystemDesc desc;
         qint64 stamp = -1; // plist + texture stamp
         QString texturePath;
+        bool textureLoaded = false;
+        QImage texture;
     };
     struct CachedParticleSnapshot {
         ParticleSnapshot snapshot;
@@ -108,6 +125,7 @@ private:
     std::unordered_map<std::string, CachedImage> imageCache_;
     std::unordered_map<std::string, QImage> tintedCache_;
     std::unordered_map<std::string, ParsedPlist> plistCache_;
+    std::size_t plistParseCount_ = 0;
     std::unordered_map<std::string, CachedFont> fontFamilyCache_;
     std::unordered_map<std::string, CachedBmFont> bmFontCache_;
     std::unordered_map<std::string, CachedSubCsd> subCsdCache_;

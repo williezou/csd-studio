@@ -41,14 +41,17 @@ std::vector<fs::path> collectCsdFiles(const fs::path& root, std::string* errorOu
     return files;
 }
 
-fs::path outputPathFor(const fs::path& csdPath, const fs::path& csdRoot, const fs::path& csbRoot) {
+fs::path outputPathFor(const fs::path& csdPath,
+                       const fs::path& csdRoot,
+                       const fs::path& outRoot,
+                       ExportFormat format) {
     std::error_code ec;
     fs::path relative = fs::relative(csdPath, csdRoot, ec);
     if (ec || relative.empty() || relative.native().rfind("..", 0) == 0) {
         relative = csdPath.filename();
     }
-    fs::path out = csbRoot / relative;
-    out.replace_extension(".csb");
+    fs::path out = outRoot / relative;
+    out.replace_extension(format == ExportFormat::Json ? ".json" : ".csb");
     return out;
 }
 
@@ -58,19 +61,21 @@ BatchRunner::BatchRunner(const CsdSerializer& serializer, const CsdLinter& linte
     : serializer_(serializer), linter_(linter) {}
 
 BatchSummary BatchRunner::exportDirectory(const std::string& csdRoot,
-                                          const std::string& csbRoot,
-                                          bool runCheck) const {
-    const fs::path outputRoot(csbRoot);
-    return run(csdRoot, &outputRoot, runCheck);
+                                          const std::string& outputRoot,
+                                          bool runCheck,
+                                          ExportFormat format) const {
+    const fs::path outPath(outputRoot);
+    return run(csdRoot, &outPath, runCheck, format);
 }
 
 BatchSummary BatchRunner::checkDirectory(const std::string& csdRoot) const {
-    return run(csdRoot, nullptr, true);
+    return run(csdRoot, nullptr, true, ExportFormat::Csb);
 }
 
 BatchSummary BatchRunner::run(const std::string& csdRoot,
-                              const fs::path* csbRoot,
-                              bool runCheck) const {
+                              const fs::path* outputRoot,
+                              bool runCheck,
+                              ExportFormat format) const {
     BatchSummary summary;
     const fs::path root(csdRoot);
     const std::vector<fs::path> files = collectCsdFiles(root, &summary.scanError);
@@ -91,14 +96,17 @@ BatchSummary BatchRunner::run(const std::string& csdRoot,
             summary.issueCount += static_cast<int>(result.issues.size());
         }
 
-        if (csbRoot) {
-            const fs::path csbPath = outputPathFor(csdPath, root, *csbRoot);
-            result.csbPath = csbPath.string();
+        if (outputRoot) {
+            const fs::path outPath = outputPathFor(csdPath, root, *outputRoot, format);
+            result.csbPath = outPath.string();
 
             std::error_code ec;
-            fs::create_directories(csbPath.parent_path(), ec);
+            fs::create_directories(outPath.parent_path(), ec);
             if (ec) {
                 result.error = "Failed to create output directory: " + ec.message();
+            } else if (format == ExportFormat::Json) {
+                result.error = jsonSerializer_.serializeFile(
+                    result.csdPath, result.csbPath, csdRoot, outputRoot->string());
             } else {
                 result.error = serializer_.serializeFile(result.csdPath, result.csbPath);
             }

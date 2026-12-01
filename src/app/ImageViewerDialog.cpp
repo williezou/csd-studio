@@ -39,6 +39,14 @@ public:
         load(filePath);
     }
 
+    explicit Canvas(const QImage& image, QWidget* parent = nullptr) : QWidget(parent) {
+        setMouseTracking(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setMinimumSize(200, 200);
+        image_ = image;
+        if (!image_.isNull()) baseSize_ = image_.size();
+    }
+
     void resetView() {
         if (baseSize_.isEmpty()) return;
         scale_ = fitZoom_;
@@ -204,20 +212,33 @@ private:
 
 ImageViewerDialog::ImageViewerDialog(const QString& filePath, QWidget* parent)
     : QDialog(parent), filePath_(filePath) {
+    canvas_ = new Canvas(filePath, this);
+    initUi(QFileInfo(filePath).fileName(), QFileInfo(filePath).absoluteFilePath());
+}
+
+ImageViewerDialog::ImageViewerDialog(const QImage& image,
+                                     const QString& title,
+                                     const QString& subtitle,
+                                     const QString& cacheKey,
+                                     QWidget* parent)
+    : QDialog(parent), filePath_(cacheKey) {
+    canvas_ = new Canvas(image, this);
+    initUi(title, subtitle);
+}
+
+void ImageViewerDialog::initUi(const QString& title, const QString& subtitle) {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowModality(Qt::NonModal);
-    setWindowTitle(QFileInfo(filePath).fileName() + QStringLiteral(" — 图片预览"));
+    setWindowTitle(title + QStringLiteral(" — 图片预览"));
     resize(860, 640);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(6);
 
-    canvas_ = new Canvas(filePath, this);
-
     auto* infoRow = new QHBoxLayout();
     infoRow->setContentsMargins(10, 8, 10, 6);
-    auto* pathLabel = new QLabel(QFileInfo(filePath).absoluteFilePath(), this);
+    auto* pathLabel = new QLabel(subtitle, this);
     pathLabel->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
     pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto* metaLabel = new QLabel(this);
@@ -277,6 +298,27 @@ void showImagePreview(const QString& filePath, QWidget* parent) {
         }
     }
     auto* dialog = new ImageViewerDialog(canonical, parent);
+    dialog->show();
+}
+
+void showImagePreview(const QImage& image,
+                      const QString& title,
+                      const QString& subtitle,
+                      const QString& cacheKey,
+                      QWidget* parent) {
+    if (image.isNull()) return;
+    if (!cacheKey.isEmpty()) {
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            auto* viewer = qobject_cast<ImageViewerDialog*>(widget);
+            if (viewer && viewer->filePath() == cacheKey) {
+                viewer->show();
+                viewer->raise();
+                viewer->activateWindow();
+                return;
+            }
+        }
+    }
+    auto* dialog = new ImageViewerDialog(image, title, subtitle, cacheKey, parent);
     dialog->show();
 }
 

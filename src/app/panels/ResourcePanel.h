@@ -6,6 +6,7 @@
 #include <QPoint>
 #include <QLineEdit>
 #include <QPixmap>
+#include <QSize>
 #include <QSortFilterProxyModel>
 #include <QTreeView>
 #include <QWidget>
@@ -14,6 +15,8 @@ class QFrame;
 class QTimer;
 
 namespace csdstudio::app {
+
+class ResourceTreeModel;
 
 class ResourcePanel : public QWidget {
     Q_OBJECT
@@ -57,14 +60,21 @@ private:
     QStringList expandedFilePaths() const;
 
     void updatePreviewForPath(const QString& filePath);
+    // Preview bar for a frame row: shows the frame name, source size and atlas.
+    void updatePreviewForFrame(const QString& plistPath, const QString& frameName,
+                               const QSize& sourceSize);
     void showContextMenu(const QPoint& pos);
     void createFolder(const QString& targetDir);
     void importResources(const QString& targetDir);
     void revealInFinder(const QString& path);
 
     QString imagePathAt(const QPoint& viewportPos) const;
+    bool hoverTargetAt(const QPoint& viewportPos, QString* pathOut,
+                       QString* frameNameOut) const;
     bool isAtlasSourcePath(const QString& path) const;
     QPixmap hoverPixmap(const QString& path, QSize* sourceSize);
+    QPixmap hoverFramePixmap(const QString& plistPath, const QString& frameName,
+                             QSize* sourceSize);
     void showHoverPreview();
     void hideHoverPreview();
     void positionHoverPreview(const QPoint& globalPos);
@@ -79,6 +89,9 @@ private:
     QLineEdit* filterEdit_ = nullptr;
     QFileSystemModel* fsModel_ = nullptr;
     QSortFilterProxyModel* proxyModel_ = nullptr;
+    // Adds synthetic, draggable frame rows under real `.plist` atlas files while
+    // delegating every file row to proxyModel_.
+    ResourceTreeModel* treeModel_ = nullptr;
     QTreeView* treeView_ = nullptr;
     QLabel* previewThumb_ = nullptr;
     QLabel* previewMeta_ = nullptr;
@@ -87,6 +100,7 @@ private:
     QLabel* hoverPreviewCaption_ = nullptr;
     QTimer* hoverTimer_ = nullptr;
     QString hoverPath_;
+    QString hoverFrameName_;
     QHash<QString, HoverPreviewEntry> hoverPreviewCache_;
 };
 

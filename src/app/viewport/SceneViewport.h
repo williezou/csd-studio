@@ -1,10 +1,12 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QPointF>
 #include <QPixmap>
 #include <QSize>
 #include <QSizeF>
 #include <QString>
+#include <QTimer>
 #include <QTransform>
 #include <QWidget>
 #include <memory>
@@ -105,6 +107,18 @@ signals:
     void widgetDropRequested(const QString& ctype,
                              const std::vector<int>& parentScenePath,
                              QPointF parentLocalPos);
+    // A .csd was dragged from the resource tree onto the canvas; create a
+    // ProjectNode referencing it at the drop point.
+    void projectNodeDropRequested(const QString& csdFilePath,
+                                  const std::vector<int>& parentScenePath,
+                                  QPointF parentLocalPos);
+    // A frame was dragged from an expanded .plist in the resource tree; create a
+    // Sprite referencing it at the drop point.
+    void atlasFrameDropRequested(const QString& plistPath,
+                                 const QString& frameName,
+                                 QSize sourceSize,
+                                 const std::vector<int>& parentScenePath,
+                                 QPointF parentLocalPos);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -215,6 +229,9 @@ private:
     std::vector<int> dropParentPathFor(QPointF screenPt) const;
     QPointF parentLocalPoint(const std::vector<int>& parentScenePath, QPointF screenPt) const;
     void updateDropPreview(const QString& ctype, QPointF screenPt);
+    void updateProjectNodeDropPreview(const QString& csdFilePath, QPointF screenPt);
+    void updateAtlasFrameDropPreview(const QString& frameName, QSize sourceSize,
+                                     QPointF screenPt);
     void clearDropPreview();
     void drawDropPreview(QPainter& p);
 
@@ -265,6 +282,11 @@ private:
     std::vector<int> dropPreviewParent_;
     QPointF dropPreviewLocalPos_;
     QSizeF dropPreviewSize_;
+
+    // Live particle preview timer (only active while a visible ParticleObjectData is on canvas)
+    QTimer* particleTimer_ = nullptr;
+    QElapsedTimer particleClock_;
+    bool sawParticleThisFrame_ = false;
 };
 
 } // namespace csdstudio::app

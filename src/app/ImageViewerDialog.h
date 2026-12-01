@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QImage>
 #include <QString>
 
 class QLabel;
@@ -13,6 +14,11 @@ class ImageViewerDialog : public QDialog {
 
 public:
     explicit ImageViewerDialog(const QString& filePath, QWidget* parent = nullptr);
+    ImageViewerDialog(const QImage& image,
+                      const QString& title,
+                      const QString& subtitle,
+                      const QString& cacheKey,
+                      QWidget* parent = nullptr);
 
     QString filePath() const { return filePath_; }
     bool hasImage() const;
@@ -22,6 +28,7 @@ public:
 
 private:
     class Canvas;
+    void initUi(const QString& title, const QString& subtitle);
     Canvas* canvas_ = nullptr;
     QLabel* zoomLabel_ = nullptr;
     QString filePath_;
@@ -29,5 +36,10 @@ private:
 
 // Opens a non-modal preview window (caller keeps no ownership).
 void showImagePreview(const QString& filePath, QWidget* parent = nullptr);
+void showImagePreview(const QImage& image,
+                      const QString& title,
+                      const QString& subtitle,
+                      const QString& cacheKey,
+                      QWidget* parent = nullptr);
 
 } // namespace csdstudio::app

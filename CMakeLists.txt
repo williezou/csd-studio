@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CSDStudio VERSION 1.4.1 LANGUAGES CXX)
+project(CSDStudio VERSION 1.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -207,6 +207,7 @@ add_executable(test_resource_panel
     src/app/CsdFileType.cpp
     src/app/ResourceAudit.cpp
     src/app/ImageViewerDialog.cpp
+    src/renderer/PlistAtlas.cpp
 )
 target_include_directories(test_resource_panel PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
