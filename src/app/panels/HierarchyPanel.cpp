@@ -295,6 +295,41 @@ void HierarchyPanel::showContextMenu(const QPoint& viewportPos) {
                 this, [this, path]() { emit duplicateNodeRequested(path); });
         connect(menu->addAction(QStringLiteral("删除节点 (Delete)")), &QAction::triggered,
                 this, [this, path]() { emit deleteNodeRequested(path); });
+
+        // ---- 层级排序：上移 / 下移 / 置顶 / 置底 ----
+        // 这些操作复用拖拽移动 (moveNodeRequested)，同一父容器内移动一个索引位：
+        // moveNode 会在 pre-move 语义下自动平移插入索引，因此这里直接给出目标位置。
+        const auto* parent = node ? doc_->session().parentOf(path) : nullptr;
+        const size_t siblingCount = parent && node ? parent->children.size() : 0;
+        if (siblingCount > 1) {
+            const int cur = path.empty() ? 0 : path.back();
+            auto reorder = [this, parent](const std::vector<int>& p, int targetIndex) {
+                emit moveNodeRequested(p, parent ? parent->scenePath : std::vector<int>{},
+                                       targetIndex);
+            };
+            QMenu* orderMenu = menu->addMenu(QStringLiteral("层级排序"));
+            QAction* actTop = orderMenu->addAction(QStringLiteral("移至最前 (置顶)"));
+            actTop->setEnabled(cur > 0);
+            connect(actTop, &QAction::triggered, this, [reorder, path]() {
+                reorder(path, 0);
+            });
+            QAction* actUp = orderMenu->addAction(QStringLiteral("上移一格"));
+            actUp->setEnabled(cur > 0);
+            connect(actUp, &QAction::triggered, this, [reorder, path, cur]() {
+                reorder(path, cur - 1);
+            });
+            QAction* actDown = orderMenu->addAction(QStringLiteral("下移一格"));
+            actDown->setEnabled(cur < static_cast<int>(siblingCount) - 1);
+            // moveNode 的 insertIndex 是"参考节点下方"的位置：下移一格 = 放到下方兄弟之下。
+            connect(actDown, &QAction::triggered, this, [reorder, path, cur]() {
+                reorder(path, cur + 2);
+            });
+            QAction* actBottom = orderMenu->addAction(QStringLiteral("移至最后 (置底)"));
+            actBottom->setEnabled(cur < static_cast<int>(siblingCount) - 1);
+            connect(actBottom, &QAction::triggered, this, [reorder, path, siblingCount]() {
+                reorder(path, static_cast<int>(siblingCount));
+            });
+        }
     }
 
     menu->popup(tree_->viewport()->mapToGlobal(viewportPos));

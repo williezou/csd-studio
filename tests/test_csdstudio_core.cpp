@@ -604,6 +604,66 @@ void testContainerScrollProperties() {
     assert(session.nodeAt({0})->scrollDirectionType == "Horizontal");
 }
 
+void testMarginEditsMoveNode() {
+    CsdEditorSession session;
+    assert(session.loadFromString(kFixtureCsd));
+    const std::string originalBytes = session.xmlDocument().source();
+
+    std::vector<int> panelPath;
+    CsdEditorSession::AddNodeOptions panelOpts;
+    panelOpts.name = "MarginHost";
+    assert(session.addNode({}, "PanelObjectData", panelOpts, &panelPath));
+
+    std::vector<int> buttonPath;
+    CsdEditorSession::AddNodeOptions buttonOpts;
+    assert(session.addNode(panelPath, "ButtonObjectData", buttonOpts, &buttonPath));
+
+    const SceneNode* button = session.nodeAt(buttonPath);
+    const float w = button->size.x;
+    const float h = button->size.y;
+    const float ax = button->anchorPoint.x;
+    const float ay = button->anchorPoint.y;
+    const float pw = session.nodeAt(panelPath)->size.x; // 300
+    const float ph = session.nodeAt(panelPath)->size.y; // 200
+
+    // Changing a margin must move the node so that edge lands on the requested value.
+    assert(session.setNodeMargin(buttonPath, "LeftMargin", 80.0f, "insp-ml"));
+    button = session.nodeAt(buttonPath);
+    assert(button->position.x == 80.0f + ax * w);
+    assert(button->leftMargin == 80.0f);
+    assert(button->rightMargin == pw - (80.0f + w));
+
+    assert(session.setNodeMargin(buttonPath, "RightMargin", 10.0f));
+    button = session.nodeAt(buttonPath);
+    assert(button->position.x == (pw - 10.0f) - (1.0f - ax) * w);
+    assert(button->rightMargin == 10.0f);
+
+    assert(session.setNodeMargin(buttonPath, "TopMargin", 20.0f));
+    button = session.nodeAt(buttonPath);
+    assert(button->position.y == (ph - 20.0f) - (1.0f - ay) * h);
+    assert(button->topMargin == 20.0f);
+
+    assert(session.setNodeMargin(buttonPath, "BottomMargin", 30.0f));
+    button = session.nodeAt(buttonPath);
+    assert(button->position.y == 30.0f + ay * h);
+    assert(button->bottomMargin == 30.0f);
+
+    // Unknown edge is rejected without touching the document.
+    assert(!session.setNodeMargin(buttonPath, "BogusMargin", 0.0f));
+
+    // Every margin edit is a single undo step back to the previous state
+    // (the TopMargin edit moved y, which drags BottomMargin along with it).
+    assert(session.undo());
+    assert(session.nodeAt(buttonPath)->bottomMargin == 130.0f);
+    assert(session.nodeAt(buttonPath)->topMargin == 20.0f);
+
+    // Undo the remaining margin edits + node creation, back to exact original bytes.
+    assert(session.undo() && session.undo() && session.undo());
+    assert(session.undo());
+    assert(session.undo());
+    assert(session.xmlDocument().source() == originalBytes);
+}
+
 void testRealRepositoryCsdRoundtrip() {
     // Optional corpus sweep: when a Cocos Studio workspace is discoverable (set
     // COCOS_STUDIO_ROOT or keep a sibling `cocosstudio/` tree), parse every .csd read-only
@@ -647,6 +707,7 @@ int main() {
     testTextAtlasAndCustomClassParsing();
     testClipboardPasteAcrossDocuments();
     testContainerScrollProperties();
+    testMarginEditsMoveNode();
     testRealRepositoryCsdRoundtrip();
     std::cout << "[test_csdstudio_core] All tests passed!\n";
     return 0;

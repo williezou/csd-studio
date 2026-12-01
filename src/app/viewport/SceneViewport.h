@@ -56,6 +56,11 @@ public:
     void setShowRulers(bool show);
     bool showRulers() const { return showRulers_; }
 
+    // Magnetic snap when dragging: besides the parent origin/center, also snaps to
+    // parent edges and sibling node edges/centers (with pink alignment guides).
+    void setSnapToEdges(bool enable);
+    bool snapToEdges() const { return snapToEdges_; }
+
     double zoom() const { return doc_ ? doc_->zoom() : 1.0; }
     void setZoomLevel(double z);
     void zoomToFit();
@@ -176,6 +181,7 @@ private:
     QSize designRes_{1334, 750};
     bool showGrid_ = true;
     bool showRulers_ = true;
+    bool snapToEdges_ = true;
     bool spacePressed_ = false;
 
     std::vector<RenderedItem> pickItems_;

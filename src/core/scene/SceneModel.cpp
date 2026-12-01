@@ -8,6 +8,7 @@
 #include <functional>
 #include <iterator>
 
+#include "core/scene/BlendFactors.h"
 #include "core/xml/AttributeCodec.h"
 
 namespace csdstudio::core {
@@ -250,8 +251,8 @@ std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
         } else if (cn == "InnerNodeSize") {
             node->innerNodeSize = readSizeWH(*child, node->innerNodeSize);
         } else if (cn == "BlendFunc") {
-            node->blendSrc = parseInt(child->getDecodedAttr("Src"), 1);
-            node->blendDst = parseInt(child->getDecodedAttr("Dst"), 771);
+            node->blendSrc = parseInt(child->getDecodedAttr("Src"), kBlendSrcDefault);
+            node->blendDst = parseInt(child->getDecodedAttr("Dst"), kBlendDstDefault);
         } else if (cn == "FileData") {
             node->fileData = readResource(*child);
         } else if (cn == "ImageFileData") {
@@ -740,7 +741,8 @@ bool CsdEditorSession::setNodeChildAttr(const std::vector<int>& scenePath,
 bool CsdEditorSession::setNodePosition(const std::vector<int>& scenePath,
                                        float x,
                                        float y,
-                                       const std::string& mergeKey) {
+                                       const std::string& mergeKey,
+                                       const std::string& label) {
     const SceneNode* node = nodeAt(scenePath);
     if (!node) return false;
 
@@ -774,7 +776,42 @@ bool CsdEditorSession::setNodePosition(const std::vector<int>& scenePath,
         }
     }
 
-    return applyNodeOps(scenePath, ops, "Move Node", mergeKey);
+    return applyNodeOps(scenePath, ops, label.empty() ? "Move Node" : label, mergeKey);
+}
+
+bool CsdEditorSession::setNodeMargin(const std::vector<int>& scenePath,
+                                     const std::string& edge,
+                                     float value,
+                                     const std::string& mergeKey) {
+    const SceneNode* node = nodeAt(scenePath);
+    if (!node || node->isSceneRoot) return false;
+    const SceneNode* parent = parentOf(scenePath);
+    if (!parent) return false;
+
+    // Inverse of the margin math in setNodePosition (margins are measured from
+    // the parent's edges to the node's edges, in parent-local coordinates).
+    const float w = node->size.x;
+    const float h = node->size.y;
+    const float ax = node->anchorPoint.x;
+    const float ay = node->anchorPoint.y;
+    const float pw = parent->size.x;
+    const float ph = parent->size.y;
+
+    float x = node->position.x;
+    float y = node->position.y;
+    if (edge == "LeftMargin") {
+        x = value + ax * w;
+    } else if (edge == "RightMargin") {
+        x = (pw - value) - (1.0f - ax) * w;
+    } else if (edge == "BottomMargin") {
+        y = value + ay * h;
+    } else if (edge == "TopMargin") {
+        y = (ph - value) - (1.0f - ay) * h;
+    } else {
+        return false;
+    }
+
+    return setNodePosition(scenePath, x, y, mergeKey, "Adjust Margin");
 }
 
 bool CsdEditorSession::setNodeSize(const std::vector<int>& scenePath,

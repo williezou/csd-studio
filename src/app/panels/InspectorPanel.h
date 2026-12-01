@@ -31,8 +31,14 @@ signals:
     void propertyEdited();
     void openSubCsdRequested(const QString& absCsdPath);
 
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override;
+
 private:
     void rebuildForm(const csdstudio::core::SceneNode& node);
+    // Installs this panel as an event filter on every property editor under `container`
+    // so Tab-jump selects all text and Enter commits + advances like Tab (统一输入行为).
+    void installInputEventFilter(QWidget* container);
 
     csdstudio::core::WorkspacePaths paths_;
     EditorDocument* doc_ = nullptr;

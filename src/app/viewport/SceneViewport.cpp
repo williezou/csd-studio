@@ -18,6 +18,7 @@
 #include <functional>
 
 #include "app/WidgetTypes.h"
+#include "core/scene/BlendFactors.h"
 
 namespace csdstudio::app {
 
@@ -46,6 +47,41 @@ QPointF handleNormCoord(int idx) {
         case 7: return {0.0, 0.5};
         default: return {0.5, 0.5};
     }
+}
+
+// Map a CSD <BlendFunc Src=".." Dst=".." /> pair to the closest QPainter
+// composition mode so the editor canvas reflects the engine blend at once.
+// QPainter exposes the Porter-Duff operators plus a few special modes; pairs
+// with no exact equivalent fall back to SourceOver (the engine default).
+QPainter::CompositionMode blendCompositionMode(int src, int dst) {
+    using namespace csdstudio::core;
+    using CM = QPainter::CompositionMode;
+
+    // src*(a) + dst*(1-a): straight or premultiplied "over".
+    if ((src == kGL_SRC_ALPHA || src == kGL_ONE) && dst == kGL_ONE_MINUS_SRC_ALPHA) {
+        return CM::CompositionMode_SourceOver;
+    }
+    if ((src == kGL_SRC_ALPHA || src == kGL_ONE) && dst == kGL_ONE) {
+        return CM::CompositionMode_Plus; // additive
+    }
+    if (src == kGL_ONE && dst == kGL_ONE_MINUS_SRC_COLOR) return CM::CompositionMode_Screen;
+    if ((src == kGL_DST_COLOR) && (dst == kGL_ONE_MINUS_SRC_ALPHA || dst == kGL_ZERO)) {
+        return CM::CompositionMode_Multiply;
+    }
+    // Porter-Duff operators expressed with GL factors.
+    if (src == kGL_ONE && dst == kGL_ZERO) return CM::CompositionMode_Source;
+    if (src == kGL_ZERO && dst == kGL_ONE) return CM::CompositionMode_Destination;
+    if (src == kGL_ZERO && dst == kGL_ZERO) return CM::CompositionMode_Clear;
+    if (src == kGL_ZERO && dst == kGL_SRC_ALPHA) return CM::CompositionMode_DestinationIn;
+    if (src == kGL_ZERO && dst == kGL_ONE_MINUS_SRC_ALPHA) return CM::CompositionMode_DestinationOut;
+    if (src == kGL_ONE_MINUS_DST_ALPHA && dst == kGL_ONE) return CM::CompositionMode_DestinationOver;
+    if (src == kGL_DST_ALPHA && dst == kGL_ZERO) return CM::CompositionMode_SourceIn;
+    if (src == kGL_ONE_MINUS_DST_ALPHA && dst == kGL_ZERO) return CM::CompositionMode_SourceOut;
+    if (src == kGL_DST_ALPHA && dst == kGL_ONE_MINUS_SRC_ALPHA) return CM::CompositionMode_SourceAtop;
+    if (src == kGL_ONE_MINUS_DST_ALPHA && dst == kGL_SRC_ALPHA) return CM::CompositionMode_DestinationAtop;
+    if (src == kGL_ONE_MINUS_DST_ALPHA && dst == kGL_ONE_MINUS_SRC_ALPHA) return CM::CompositionMode_Xor;
+
+    return CM::CompositionMode_SourceOver;
 }
 
 } // namespace
@@ -85,6 +121,10 @@ void SceneViewport::setShowGrid(bool show) {
 void SceneViewport::setShowRulers(bool show) {
     showRulers_ = show;
     update();
+}
+
+void SceneViewport::setSnapToEdges(bool enable) {
+    snapToEdges_ = enable;
 }
 
 void SceneViewport::ensureCameraInitialized() {
@@ -542,7 +582,15 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     else if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {
         QImage img = assetCache_->getTintedImage(node.fileData, tintColor);
         if (!img.isNull()) {
-            drawSpriteOrNinePatch(p, img, sz, node, ct == "ImageViewObjectData");
+            if (ct == "SpriteObjectData") {
+                // Apply the sprite's BlendFunc so the canvas previews the blend.
+                p.save();
+                p.setCompositionMode(blendCompositionMode(node.blendSrc, node.blendDst));
+                drawSpriteOrNinePatch(p, img, sz, node, false);
+                p.restore();
+            } else {
+                drawSpriteOrNinePatch(p, img, sz, node, true);
+            }
         } else if (sz.width() > 0 && sz.height() > 0) {
             p.fillRect(QRectF(0, 0, sz.width(), sz.height()), QColor(180, 70, 70, 80));
             p.setPen(QPen(QColor(220, 90, 90), 1.0, Qt::DashLine));
@@ -1326,38 +1374,122 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
             double nx = entry.startPosition.x + (local1.x() - local0.x());
             double ny = entry.startPosition.y + (local1.y() - local0.y());
 
+            bool lockX = false;
+            bool lockY = false;
             if (event->modifiers() & Qt::ShiftModifier) {
+                // Shift 锁定一个轴：被锁的轴不参与磁吸，否则吸附会把锁定的坐标改掉。
                 if (std::fabs(local1.x() - local0.x()) >= std::fabs(local1.y() - local0.y())) {
                     ny = entry.startPosition.y;
+                    lockY = true;
                 } else {
                     nx = entry.startPosition.x;
+                    lockX = true;
                 }
             }
 
-            // Smart snap to parent origin (0,0) and parent center
+            // Magnetic snap: the dragged node's own edges/center align to the parent's
+            // edges+center and to every sibling node's edges+center (each candidate is
+            // expressed as an anchor-position delta, nearest wins within the tolerance).
             const double snapTol = 5.0 / std::max(0.2, doc_->zoom());
-            std::vector<double> snapXs = {0.0};
-            std::vector<double> snapYs = {0.0};
-            if (const auto* parent = doc_->session().parentOf(entry.scenePath)) {
-                if (parent->size.x > 1.0f) snapXs.push_back(parent->size.x * 0.5);
-                if (parent->size.y > 1.0f) snapYs.push_back(parent->size.y * 0.5);
-            }
             QTransform parentWorld = entry.parentWorldInv.inverted();
             if (!(event->modifiers() & Qt::AltModifier)) {
-                for (double sx : snapXs) {
-                    if (std::fabs(nx - sx) <= snapTol) {
-                        nx = sx;
-                        hasSnapGuideX_ = true;
-                        snapWorldX_ = parentWorld.map(QPointF(sx, 0)).x();
-                        break;
+                const auto* dragNode = doc_->session().nodeAt(entry.scenePath);
+                QSizeF dragSize = dragNode ? computeEffectiveNodeSize(*dragNode) : QSizeF(0, 0);
+                if (dragNode) {
+                    dragSize = QSizeF(dragSize.width() * std::fabs(dragNode->scale.x),
+                                      dragSize.height() * std::fabs(dragNode->scale.y));
+                }
+                const double ax = dragNode ? dragNode->anchorPoint.x : 0.0;
+                const double ay = dragNode ? dragNode->anchorPoint.y : 0.0;
+                // Offsets from the node's anchor position (nx,ny) to its own edges.
+                // Position = anchor; local left = nx - ax*W, right = nx + (1-ax)*W,
+                // center = nx - ax*W + W/2. Aligning offset `off` to a line L means
+                // nx = L - off.
+                const double offLeftX = -ax * dragSize.width();
+                const double offCenterX = (0.5 - ax) * dragSize.width();
+                const double offRightX = (1.0 - ax) * dragSize.width();
+                const double offBottomY = -ay * dragSize.height();
+                const double offCenterY = (0.5 - ay) * dragSize.height();
+                const double offTopY = (1.0 - ay) * dragSize.height();
+
+                // Candidate alignment lines in parent-local space.
+                std::vector<double> targetXs; // vertical guide lines (x)
+                std::vector<double> targetYs; // horizontal guide lines (y)
+                if (const auto* parent = doc_->session().parentOf(entry.scenePath)) {
+                    if (parent->size.x > 1.0f) {
+                        targetXs.push_back(0.0);
+                        targetXs.push_back(parent->size.x * 0.5);
+                        targetXs.push_back(parent->size.x);
+                    } else {
+                        targetXs.push_back(0.0);
+                    }
+                    if (parent->size.y > 1.0f) {
+                        targetYs.push_back(0.0);
+                        targetYs.push_back(parent->size.y * 0.5);
+                        targetYs.push_back(parent->size.y);
+                    } else {
+                        targetYs.push_back(0.0);
+                    }
+                    if (snapToEdges_) {
+                        const int draggedIdx = entry.scenePath.empty() ? -1 : entry.scenePath.back();
+                        for (int ci = 0; ci < static_cast<int>(parent->children.size()); ++ci) {
+                            if (ci == draggedIdx) continue;
+                            const auto& sibPtr = parent->children[static_cast<size_t>(ci)];
+                            if (!sibPtr || !sibPtr->visibleForFrame) continue;
+                            const auto& sib = *sibPtr;
+                            const QSizeF raw = computeEffectiveNodeSize(sib);
+                            const double sszW = raw.width() * std::fabs(sib.scale.x);
+                            const double sszH = raw.height() * std::fabs(sib.scale.y);
+                            if (sszW <= 0.5 && sszH <= 0.5) continue;
+                            const double sx0 = sib.position.x - sib.anchorPoint.x * sszW;
+                            const double sx1 = sib.position.x + (1.0 - sib.anchorPoint.x) * sszW;
+                            const double sy0 = sib.position.y - sib.anchorPoint.y * sszH;
+                            const double sy1 = sib.position.y + (1.0 - sib.anchorPoint.y) * sszH;
+                            targetXs.push_back(sx0);
+                            targetXs.push_back((sx0 + sx1) * 0.5);
+                            targetXs.push_back(sx1);
+                            targetYs.push_back(sy0);
+                            targetYs.push_back((sy0 + sy1) * 0.5);
+                            targetYs.push_back(sy1);
+                        }
                     }
                 }
-                for (double sy : snapYs) {
-                    if (std::fabs(ny - sy) <= snapTol) {
-                        ny = sy;
+
+                // Snap along X: try aligning the node's left/center/right to each target line.
+                if (!lockX) {
+                    double bestDx = snapTol + 1.0;
+                    double bestX = nx;
+                    double bestLineX = 0.0;
+                    for (double line : targetXs) {
+                        const double cand[3] = {line - offLeftX, line - offCenterX, line - offRightX};
+                        for (double c : cand) {
+                            const double d = std::fabs(c - nx);
+                            if (d < bestDx) { bestDx = d; bestX = c; bestLineX = line; }
+                        }
+                    }
+                    if (bestDx <= snapTol) {
+                        nx = bestX;
+                        hasSnapGuideX_ = true;
+                        snapWorldX_ = parentWorld.map(QPointF(bestLineX, 0)).x();
+                    }
+                }
+
+                // Snap along Y.
+                if (!lockY) {
+                    double bestDy = snapTol + 1.0;
+                    double bestY = ny;
+                    double bestLineY = 0.0;
+                    for (double line : targetYs) {
+                        const double cand[3] = {line - offBottomY, line - offCenterY, line - offTopY};
+                        for (double c : cand) {
+                            const double d = std::fabs(c - ny);
+                            if (d < bestDy) { bestDy = d; bestY = c; bestLineY = line; }
+                        }
+                    }
+                    if (bestDy <= snapTol) {
+                        ny = bestY;
                         hasSnapGuideY_ = true;
-                        snapWorldY_ = parentWorld.map(QPointF(0, sy)).y();
-                        break;
+                        snapWorldY_ = parentWorld.map(QPointF(0, bestLineY)).y();
                     }
                 }
             }

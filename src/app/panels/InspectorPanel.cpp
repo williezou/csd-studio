@@ -1,18 +1,23 @@
 #include "app/panels/InspectorPanel.h"
 
+#include <QAbstractSpinBox>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFocusEvent>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -29,6 +34,7 @@
 
 #include "app/DragDrop.h"
 #include "app/atlas/PlistFramePickerDialog.h"
+#include "core/scene/BlendFactors.h"
 
 namespace csdstudio::app {
 
@@ -478,6 +484,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
         mainLayout->addWidget(batchBox);
         mainLayout->addStretch(1);
+        installInputEventFilter(container);
         scrollArea_->setWidget(container);
         formContainer_ = container;
         return;
@@ -837,6 +844,64 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         ancLayout->addWidget(btnCenterAnc);
         xfForm->addRow(QStringLiteral("锚点 (Anchor)"), ancRow);
 
+        // 锚点九宫格预设：三行三列对应「上中下 × 左中右」。
+        // CSD 坐标系 Y 轴向上，因此 y=1 为节点顶部（视觉上方），y=0 为底部。
+        auto* ancGridRow = new QWidget(xfBox);
+        auto* ancGridLayout = new QVBoxLayout(ancGridRow);
+        ancGridLayout->setContentsMargins(0, 0, 0, 0);
+        ancGridLayout->setSpacing(2);
+        auto* ancGrid = new QGridLayout;
+        ancGrid->setContentsMargins(0, 0, 0, 0);
+        ancGrid->setSpacing(2);
+        const double kPresets[3][3][2] = {{{0.0, 1.0}, {0.5, 1.0}, {1.0, 1.0}},
+                                           {{0.0, 0.5}, {0.5, 0.5}, {1.0, 0.5}},
+                                           {{0.0, 0.0}, {0.5, 0.0}, {1.0, 0.0}}};
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                const double ax = kPresets[row][col][0];
+                const double ay = kPresets[row][col][1];
+                const QString tip = QString::fromUtf8(
+                    row == 0 ? "上" : (row == 1 ? "中" : "下"));
+                const QString side = QString::fromUtf8(
+                    col == 0 ? "左" : (col == 1 ? "中" : "右"));
+                auto* btn = new QPushButton(QStringLiteral("·"), ancGridRow);
+                btn->setFixedSize(22, 20);
+                btn->setToolTip(QStringLiteral("锚点 %1%2").arg(side, tip));
+                btn->setProperty("anchorRow", row);
+                btn->setProperty("anchorCol", col);
+                const bool isCenter = (row == 1 && col == 1);
+                const bool isCurrent =
+                    std::fabs(node.anchorPoint.x - ax) < 1e-4 &&
+                    std::fabs(node.anchorPoint.y - ay) < 1e-4;
+                if (isCurrent) {
+                    btn->setStyleSheet(QStringLiteral(
+                        "QPushButton { background-color: #3d6cb9; color: #fff; "
+                        "border: 1px solid #5f8dd4; border-radius: 3px; font-weight: bold; }"));
+                } else if (isCenter) {
+                    btn->setStyleSheet(QStringLiteral(
+                        "QPushButton { background-color: #2f323b; color: #8b919d; "
+                        "border: 1px solid #4a4d57; border-radius: 3px; }"));
+                } else {
+                    btn->setStyleSheet(QStringLiteral(
+                        "QPushButton { background-color: #26282e; color: #6b7078; "
+                        "border: 1px solid #45484f; border-radius: 3px; }"));
+                }
+                connect(btn, &QPushButton::clicked, this,
+                        [spAx, spAy, applyAnc, ax, ay]() {
+                            {
+                                const QSignalBlocker b1(spAx), b2(spAy);
+                                spAx->setValue(ax);
+                                spAy->setValue(ay);
+                            }
+                            applyAnc();
+                        });
+                ancGrid->addWidget(btn, row, col);
+            }
+        }
+        ancGridLayout->addLayout(ancGrid);
+        // 九宫各角（点到固定坐标位置）也允许输入任意值：仅作预设，不限制 X/Y 两根 Spin。
+        xfForm->addRow(QStringLiteral("锚点预设"), ancGridRow);
+
         // Scale X / Y
         auto* scRow = new QWidget(xfBox);
         auto* scLayout = new QHBoxLayout(scRow);
@@ -969,41 +1034,50 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         xfForm->addRow(QStringLiteral("翻转 (Flip)"), flipRow);
         xfForm->addRow(skewLabel, skewRow);
 
-        // Margins (L / R / T / B)
+        // Margins (L / R / T / B) — 3×3 边缘示意图：上=Top、下=Bottom、左=Left、右=Right，
+        // 中心格子显示节点轮廓，直观对应四条边缘的吸附边距。
         auto* mgRow = new QWidget(xfBox);
-        auto* mgLayout = new QHBoxLayout(mgRow);
-        mgLayout->setContentsMargins(0, 0, 0, 0);
-        mgLayout->setSpacing(3);
+        auto* mgGrid = new QGridLayout(mgRow);
+        mgGrid->setContentsMargins(0, 0, 0, 0);
+        mgGrid->setHorizontalSpacing(3);
+        mgGrid->setVerticalSpacing(3);
         auto* spML = makeFloatSpin(-99999, 99999, 1.0, 1, node.leftMargin, mgRow);
         spML->setObjectName(QStringLiteral("spin_margin_l"));
-        spML->setToolTip(QStringLiteral("LeftMargin"));
+        spML->setToolTip(QStringLiteral("LeftMargin (左边缘)"));
         auto* spMR = makeFloatSpin(-99999, 99999, 1.0, 1, node.rightMargin, mgRow);
         spMR->setObjectName(QStringLiteral("spin_margin_r"));
-        spMR->setToolTip(QStringLiteral("RightMargin"));
+        spMR->setToolTip(QStringLiteral("RightMargin (右边缘)"));
         auto* spMT = makeFloatSpin(-99999, 99999, 1.0, 1, node.topMargin, mgRow);
         spMT->setObjectName(QStringLiteral("spin_margin_t"));
-        spMT->setToolTip(QStringLiteral("TopMargin"));
+        spMT->setToolTip(QStringLiteral("TopMargin (上边缘)"));
         auto* spMB = makeFloatSpin(-99999, 99999, 1.0, 1, node.bottomMargin, mgRow);
         spMB->setObjectName(QStringLiteral("spin_margin_b"));
-        spMB->setToolTip(QStringLiteral("BottomMargin"));
+        spMB->setToolTip(QStringLiteral("BottomMargin (下边缘)"));
 
+        // 边距是布局约束：改边距即移动节点（Position / 其余边距 / PrePosition 同步写回）。
         connect(spML, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "LeftMargin", csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)), "", "insp-ml")) emit propertyEdited();
+            if (doc_ && doc_->session().setNodeMargin(path, "LeftMargin", static_cast<float>(v), "insp-ml")) emit propertyEdited();
         });
         connect(spMR, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "RightMargin", csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)), "", "insp-mr")) emit propertyEdited();
+            if (doc_ && doc_->session().setNodeMargin(path, "RightMargin", static_cast<float>(v), "insp-mr")) emit propertyEdited();
         });
         connect(spMT, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "TopMargin", csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)), "", "insp-mt")) emit propertyEdited();
+            if (doc_ && doc_->session().setNodeMargin(path, "TopMargin", static_cast<float>(v), "insp-mt")) emit propertyEdited();
         });
         connect(spMB, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "BottomMargin", csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)), "", "insp-mb")) emit propertyEdited();
+            if (doc_ && doc_->session().setNodeMargin(path, "BottomMargin", static_cast<float>(v), "insp-mb")) emit propertyEdited();
         });
-        mgLayout->addWidget(spML, 1);
-        mgLayout->addWidget(spMR, 1);
-        mgLayout->addWidget(spMT, 1);
-        mgLayout->addWidget(spMB, 1);
-        xfForm->addRow(QStringLiteral("边距 L/R/T/B"), mgRow);
+        auto* mgCenter = new QLabel(QStringLiteral("边缘吸附"), mgRow);
+        mgCenter->setAlignment(Qt::AlignCenter);
+        mgCenter->setStyleSheet(QStringLiteral(
+            "QLabel { color: #6f7682; font-size: 10px; border: 1px dashed #4a4d57; "
+            "border-radius: 4px; padding: 8px 4px; }"));
+        mgGrid->addWidget(spMT, 0, 1);
+        mgGrid->addWidget(spML, 1, 0);
+        mgGrid->addWidget(mgCenter, 1, 1);
+        mgGrid->addWidget(spMR, 1, 2);
+        mgGrid->addWidget(spMB, 2, 1);
+        xfForm->addRow(QStringLiteral("边距 (L/R/T/B)"), mgRow);
     }
     mainLayout->addWidget(xfBox);
 
@@ -1193,13 +1267,71 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     const QString fontFilter = QStringLiteral("Fonts (*.ttf *.otf)");
 
     if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {
+        const bool isSprite = (ct == "SpriteObjectData");
         QFormLayout* spForm = nullptr;
-        auto* spBox = makeSectionBox(QStringLiteral("图像特性 (Sprite / ImageView)"), spForm, container);
+        // 只展示当前控件自己的属性；Sprite / ImageView 各自成组，不再合并成
+        // 一个 "(Sprite / ImageView)" 分组把另一类型的设置混进来。
+        auto* spBox = makeSectionBox(isSprite ? QStringLiteral("图像特性 (Sprite)")
+                                              : QStringLiteral("图像特性 (ImageView)"),
+                                     spForm, container);
         addResourcePickerRow(spForm, QStringLiteral("图片文件"), "FileData", node.fileData, imgFilter, spBox, true);
         if (!node.fileData.plist.empty()) {
             auto* plistLbl = new QLabel(QString::fromStdString(node.fileData.plist), spBox);
             plistLbl->setStyleSheet(QStringLiteral("color: #8b919d; font-size: 11px;"));
             spForm->addRow(QStringLiteral("所属图集"), plistLbl);
+        }
+        // 混合模式是 Sprite 专属（ImageView 没有 BlendFunc）：Src / Dst 是两个独立的
+        // GL 枚举（与引擎同一套参数）。写入 CSD 后视口会立即按所选因子做近似合成，
+        // 导出 CSB 后由 cocos2d-x 精确执行。
+        if (isSprite) {
+            auto makeBlendCombo = [spBox](int current) {
+                auto* combo = new QComboBox(spBox);
+                int selIndex = -1;
+                for (const auto& factor : csdstudio::core::kBlendFactors) {
+                    combo->addItem(QStringLiteral("%1 (%2)")
+                                       .arg(QString::fromLatin1(factor.name))
+                                       .arg(factor.value),
+                                   factor.value);
+                    if (factor.value == current) selIndex = combo->count() - 1;
+                }
+                if (selIndex < 0) {
+                    // 非枚举值：追加并选中，避免下拉框回退到第一项。
+                    combo->addItem(QStringLiteral("自定义 (%1)").arg(current), current);
+                    selIndex = combo->count() - 1;
+                }
+                combo->setCurrentIndex(selIndex);
+                combo->setToolTip(QStringLiteral(
+                    "对应 CSD <BlendFunc>，Src 与 Dst 共用引擎的 GL_* 因子枚举；"
+                    "画布按所选组合立即预览（非标准组合为近似效果）"));
+                return combo;
+            };
+
+            auto* blendSrcCombo = makeBlendCombo(node.blendSrc);
+            auto* blendDstCombo = makeBlendCombo(node.blendDst);
+
+            connect(blendSrcCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                    [this, path, blendSrcCombo](int) {
+                        if (!doc_) return;
+                        const int value = blendSrcCombo->currentData().toInt();
+                        if (doc_->session().setNodeChildAttr(
+                                path, "BlendFunc", "Src", std::to_string(value),
+                                "Change BlendFunc Src", "blend-src")) {
+                            emit propertyEdited();
+                        }
+                    });
+            connect(blendDstCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                    [this, path, blendDstCombo](int) {
+                        if (!doc_) return;
+                        const int value = blendDstCombo->currentData().toInt();
+                        if (doc_->session().setNodeChildAttr(
+                                path, "BlendFunc", "Dst", std::to_string(value),
+                                "Change BlendFunc Dst", "blend-dst")) {
+                            emit propertyEdited();
+                        }
+                    });
+
+            spForm->addRow(QStringLiteral("Blend Src"), blendSrcCombo);
+            spForm->addRow(QStringLiteral("Blend Dst"), blendDstCombo);
         }
         mainLayout->addWidget(spBox);
     } else if (ct == "ButtonObjectData") {
@@ -1738,8 +1870,53 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     }
 
     mainLayout->addStretch(1);
+    installInputEventFilter(container);
     scrollArea_->setWidget(container);
     formContainer_ = container;
+}
+
+// 统一属性输入框的键盘行为：
+//   * 通过 Tab / Shift+Tab 跳入时全选当前值（可直接输入覆盖）；
+//   * 回车 = 确认当前值并跳到下一项（与 Tab 一致）；Tab 本身保持 Qt 默认的前进行为。
+void InspectorPanel::installInputEventFilter(QWidget* container) {
+    const auto lineEdits = container->findChildren<QLineEdit*>();
+    for (QLineEdit* le : lineEdits) le->installEventFilter(this);
+    const auto spins = container->findChildren<QAbstractSpinBox*>();
+    for (QAbstractSpinBox* sb : spins) sb->installEventFilter(this);
+    // 下拉框：未聚焦时滚轮交给属性面板滚动，避免悬停滚动时误改枚举值。
+    const auto combos = container->findChildren<QComboBox*>();
+    for (QComboBox* cb : combos) cb->installEventFilter(this);
+}
+
+bool InspectorPanel::eventFilter(QObject* obj, QEvent* event) {
+    if (event->type() == QEvent::Wheel) {
+        if (auto* combo = qobject_cast<QComboBox*>(obj)) {
+            if (!combo->hasFocus()) {
+                if (scrollArea_) QCoreApplication::sendEvent(scrollArea_->viewport(), event);
+                return true;
+            }
+        }
+    } else if (event->type() == QEvent::FocusIn) {
+        const auto* fe = static_cast<QFocusEvent*>(event);
+        const bool viaKeyboard = fe->reason() == Qt::TabFocusReason ||
+                                 fe->reason() == Qt::BacktabFocusReason ||
+                                 fe->reason() == Qt::ShortcutFocusReason;
+        if (viaKeyboard) {
+            if (auto* le = qobject_cast<QLineEdit*>(obj)) {
+                le->selectAll();
+            } else if (auto* sb = qobject_cast<QAbstractSpinBox*>(obj)) {
+                if (auto* le = sb->findChild<QLineEdit*>()) le->selectAll();
+            }
+        }
+    } else if (event->type() == QEvent::KeyPress) {
+        const auto* ke = static_cast<QKeyEvent*>(event);
+        if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) &&
+            (qobject_cast<QLineEdit*>(obj) || qobject_cast<QAbstractSpinBox*>(obj))) {
+            // 让控件自身先同步提交（editingFinished 在此同步触发），随后按 Tab 语义前进。
+            QTimer::singleShot(0, this, [this]() { focusNextPrevChild(true); });
+        }
+    }
+    return QWidget::eventFilter(obj, event);
 }
 
 } // namespace csdstudio::app

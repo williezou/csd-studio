@@ -267,6 +267,11 @@ void MainWindow::setupDockPanels() {
         hierarchyPanel_->refreshTree();
         viewport_->update();
         updateWindowAndTabTitles();
+        // 边距等复合修改会联动改写 Position / 其他边距：单选时延迟原地回填面板
+        // （不重建、不打断聚焦中的输入框；多选批量编辑不触发，避免重建抢焦点）。
+        if (auto* doc = activeDocument(); doc && doc->selectionPaths().size() <= 1) {
+            QTimer::singleShot(0, inspectorPanel_, [this]() { inspectorPanel_->refreshInspector(false); });
+        }
     });
     connect(inspectorPanel_, &InspectorPanel::openSubCsdRequested, this, &MainWindow::openCsdFile);
 
@@ -575,6 +580,12 @@ void MainWindow::setupMenusAndToolbar() {
     actRulers->setCheckable(true);
     actRulers->setChecked(true);
     connect(actRulers, &QAction::toggled, viewport_, &SceneViewport::setShowRulers);
+
+    QAction* actSnap = tb->addAction(QStringLiteral("对齐磁吸"));
+    actSnap->setCheckable(true);
+    actSnap->setChecked(true);
+    actSnap->setToolTip(QStringLiteral("拖动节点时吸附到同级节点/父容器的边缘与中心 (按住 Alt 临时关闭)"));
+    connect(actSnap, &QAction::toggled, viewport_, &SceneViewport::setSnapToEdges);
 
     tb->addAction(QStringLiteral("适配"), viewport_, &SceneViewport::zoomToFit);
     tb->addAction(QStringLiteral("100%"), viewport_, &SceneViewport::zoomReset100);

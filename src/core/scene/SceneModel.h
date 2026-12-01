@@ -238,7 +238,16 @@ public:
     bool setNodePosition(const std::vector<int>& scenePath,
                          float x,
                          float y,
-                         const std::string& mergeKey = "");
+                         const std::string& mergeKey = "",
+                         const std::string& label = "");
+
+    // Move the node so the given layout margin edge matches `value`
+    // ("LeftMargin" / "RightMargin" / "TopMargin" / "BottomMargin").
+    // Position, the other margins and PrePosition are kept in sync.
+    bool setNodeMargin(const std::vector<int>& scenePath,
+                       const std::string& edge,
+                       float value,
+                       const std::string& mergeKey = "");
 
     bool setNodeSize(const std::vector<int>& scenePath,
                      float w,
