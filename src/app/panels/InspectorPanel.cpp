@@ -1078,6 +1078,82 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         mgGrid->addWidget(spMR, 1, 2);
         mgGrid->addWidget(spMB, 2, 1);
         xfForm->addRow(QStringLiteral("边距 (L/R/T/B)"), mgRow);
+
+        // 适配 (Stretch / Edge)：设计分辨率变化时节点如何拉伸 / 贴边。
+        auto* adaptRow = new QWidget(xfBox);
+        auto* adaptLayout = new QGridLayout(adaptRow);
+        adaptLayout->setContentsMargins(0, 0, 0, 0);
+        adaptLayout->setHorizontalSpacing(4);
+        adaptLayout->setVerticalSpacing(3);
+
+        auto* chkStretchW = new QCheckBox(QStringLiteral("拉伸宽"), adaptRow);
+        chkStretchW->setChecked(node.stretchWidthEnabled);
+        chkStretchW->setToolTip(QStringLiteral("StretchWidthEnable：宽度随父容器等比例拉伸"));
+        auto* chkStretchH = new QCheckBox(QStringLiteral("拉伸高"), adaptRow);
+        chkStretchH->setChecked(node.stretchHeightEnabled);
+        chkStretchH->setToolTip(QStringLiteral("StretchHeightEnable：高度随父容器等比例拉伸"));
+
+        auto* edgeH = new QComboBox(adaptRow);
+        edgeH->addItems({QStringLiteral("不贴边"), QStringLiteral("LeftEdge"),
+                         QStringLiteral("RightEdge"), QStringLiteral("BothEdge")});
+        edgeH->setToolTip(QStringLiteral("HorizontalEdge：横向贴边方式"));
+        const auto selectEdge = [](QComboBox* combo, const std::string& value) {
+            const QString text = QString::fromStdString(value);
+            const int idx = text.isEmpty() ? 0 : combo->findText(text);
+            combo->setCurrentIndex(idx >= 0 ? idx : 0);
+        };
+        selectEdge(edgeH, node.horizontalEdge);
+
+        auto* edgeV = new QComboBox(adaptRow);
+        edgeV->addItems({QStringLiteral("不贴边"), QStringLiteral("BottomEdge"),
+                         QStringLiteral("TopEdge"), QStringLiteral("BothEdge")});
+        edgeV->setToolTip(QStringLiteral("VerticalEdge：纵向贴边方式"));
+        selectEdge(edgeV, node.verticalEdge);
+
+        connect(chkStretchW, &QCheckBox::toggled, this, [this, path](bool on) {
+            if (!doc_) return;
+            const bool changed = on
+                ? doc_->session().setNodeAttr(path, "StretchWidthEnable",
+                      csdstudio::core::CsdEditorSession::formatBool(true), "", "insp-stretch-w")
+                : doc_->session().removeNodeAttr(path, "StretchWidthEnable");
+            if (changed) emit propertyEdited();
+        });
+        connect(chkStretchH, &QCheckBox::toggled, this, [this, path](bool on) {
+            if (!doc_) return;
+            const bool changed = on
+                ? doc_->session().setNodeAttr(path, "StretchHeightEnable",
+                      csdstudio::core::CsdEditorSession::formatBool(true), "", "insp-stretch-h")
+                : doc_->session().removeNodeAttr(path, "StretchHeightEnable");
+            if (changed) emit propertyEdited();
+        });
+        connect(edgeH, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, path, edgeH](int) {
+                    const QString text = edgeH->currentIndex() == 0 ? QString() : edgeH->currentText();
+                    if (!doc_) return;
+                    const bool changed = text.isEmpty()
+                        ? doc_->session().removeNodeAttr(path, "HorizontalEdge")
+                        : doc_->session().setNodeAttr(path, "HorizontalEdge",
+                              text.toStdString(), "", "insp-edge-h");
+                    if (changed) emit propertyEdited();
+                });
+        connect(edgeV, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, path, edgeV](int) {
+                    const QString text = edgeV->currentIndex() == 0 ? QString() : edgeV->currentText();
+                    if (!doc_) return;
+                    const bool changed = text.isEmpty()
+                        ? doc_->session().removeNodeAttr(path, "VerticalEdge")
+                        : doc_->session().setNodeAttr(path, "VerticalEdge",
+                              text.toStdString(), "", "insp-edge-v");
+                    if (changed) emit propertyEdited();
+                });
+
+        adaptLayout->addWidget(chkStretchW, 0, 0);
+        adaptLayout->addWidget(chkStretchH, 0, 1);
+        adaptLayout->addWidget(new QLabel(QStringLiteral("横"), adaptRow), 1, 0);
+        adaptLayout->addWidget(edgeH, 1, 1);
+        adaptLayout->addWidget(new QLabel(QStringLiteral("纵"), adaptRow), 2, 0);
+        adaptLayout->addWidget(edgeV, 2, 1);
+        xfForm->addRow(QStringLiteral("适配 (拉伸/贴边)"), adaptRow);
     }
     mainLayout->addWidget(xfBox);
 
@@ -1150,9 +1226,12 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             next.path = paths_.toRelativeAssetPath(chosen.toStdString());
             next.type = "Normal";
             next.plist.clear();
-            if (doc_->session().setNodeResource(path, xmlTag, next)) {
-                edit->setText(QString::fromStdString(next.path));
-                emit propertyEdited();
+            const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+            edit->setText(QString::fromStdString(next.path));
+            // Always notify: re-dropping the same path after the underlying file
+            // was regenerated must still repaint the canvas with the new pixels.
+            emit propertyEdited();
+            if (changed) {
                 scheduleInspectorRebuild();
             }
         };
@@ -1195,9 +1274,12 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                                                    : "MarkedSubImage";
                         next.path = frame.toStdString();
                         next.plist = plist.toStdString();
-                        if (doc_->session().setNodeResource(path, xmlTag, next)) {
-                            edit->setText(frame);
-                            emit propertyEdited();
+                        const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+                        edit->setText(frame);
+                        // Repaint even when the selection is unchanged so a regenerated
+                        // atlas shows its new pixels immediately.
+                        emit propertyEdited();
+                        if (changed) {
                             scheduleInspectorRebuild();
                         }
                     });

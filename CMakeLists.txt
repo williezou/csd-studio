@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CSDStudio VERSION 1.1.0 LANGUAGES CXX)
+project(CSDStudio VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -42,6 +42,7 @@ target_compile_options(csdstudio_core PRIVATE
 
 # 3. Qt 6 Native Desktop Workbench (CSDStudio)
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(ZLIB REQUIRED) # particle .plist textureImageData is gzip-compressed
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -72,6 +73,8 @@ add_executable(CSDStudio
     src/app/panels/InspectorPanel.cpp
     src/app/panels/OutputPanel.h
     src/app/panels/OutputPanel.cpp
+    src/app/panels/TimelinePanel.h
+    src/app/panels/TimelinePanel.cpp
     src/app/ImageViewerDialog.h
     src/app/ImageViewerDialog.cpp
     src/app/atlas/SpriteSheetDocument.h
@@ -94,6 +97,8 @@ add_executable(CSDStudio
     src/renderer/PlistAtlas.cpp
     src/renderer/AssetCache.h
     src/renderer/AssetCache.cpp
+    src/renderer/ParticleSystem.h
+    src/renderer/ParticleSystem.cpp
 )
 
 target_include_directories(CSDStudio PRIVATE
@@ -106,6 +111,7 @@ target_link_libraries(CSDStudio PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    ZLIB::ZLIB
 )
 
 target_compile_options(CSDStudio PRIVATE
@@ -153,11 +159,12 @@ add_executable(test_atlas_exporter
     src/app/atlas/SpriteSheetDocument.cpp
     src/renderer/PlistAtlas.cpp
     src/renderer/AssetCache.cpp
+    src/renderer/ParticleSystem.cpp
 )
 target_include_directories(test_atlas_exporter PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
-target_link_libraries(test_atlas_exporter PRIVATE csdstudio_core Qt6::Core Qt6::Gui)
+target_link_libraries(test_atlas_exporter PRIVATE csdstudio_core Qt6::Core Qt6::Gui ZLIB::ZLIB)
 add_test(NAME test_atlas_exporter COMMAND test_atlas_exporter)
 
 add_executable(test_plist_atlas

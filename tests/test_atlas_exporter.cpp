@@ -12,6 +12,8 @@
 #include <QPainter>
 #include <QTemporaryDir>
 
+#include <cmath>
+
 using csdstudio::app::AtlasExportResult;
 using csdstudio::app::SpriteSheetDocument;
 using csdstudio::app::exportAtlas;
@@ -214,6 +216,223 @@ int main(int argc, char** argv) {
     }
     if (!expect(rotatedThin.pixelColor(50, 10).alpha() > 0,
                 "rotated plist reconstruction content")) {
+        return 1;
+    }
+
+    // Particle emitter preview: parse a Cocos particle .plist and bake a static
+    // snapshot. The texture is referenced by a bare file name next to the plist.
+    const QString particleDir = csdRoot + QStringLiteral("/particle");
+    if (!expect(QDir().mkpath(particleDir), "create particle dir")) return 1;
+    QImage particleTexture(8, 8, QImage::Format_ARGB32_Premultiplied);
+    particleTexture.fill(Qt::transparent);
+    {
+        QPainter painter(&particleTexture);
+        painter.setBrush(Qt::white);
+        painter.setPen(Qt::NoPen);
+        painter.drawEllipse(QRectF(0, 0, 8, 8));
+    }
+    if (!expect(particleTexture.save(particleDir + QStringLiteral("/star.png"), "PNG"),
+                "write particle texture")) {
+        return 1;
+    }
+    const QString particlePlist = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<plist version=\"1.0\"><dict>\n"
+        "  <key>angle</key><real>90</real>\n"
+        "  <key>angleVar</key><real>45</real>\n"
+        "  <key>duration</key><integer>-1</integer>\n"
+        "  <key>emitterMode</key><integer>0</integer>\n"
+        "  <key>gravity</key><array><real>0</real><real>-10</real></array>\n"
+        "  <key>speed</key><real>80</real>\n"
+        "  <key>speedVar</key><real>20</real>\n"
+        "  <key>life</key><real>1.5</real>\n"
+        "  <key>maxParticles</key><integer>40</integer>\n"
+        "  <key>positionVar</key><array><real>6</real><real>6</real></array>\n"
+        "  <key>startSize</key><real>16</real>\n"
+        "  <key>endSize</key><real>2</real>\n"
+        "  <key>startColor</key><array><real>1</real><real>1</real><real>0.4</real><real>1</real></array>\n"
+        "  <key>endColor</key><array><real>255</real><real>40</real><real>0</real><real>255</real></array>\n"
+        "  <key>textureFileName</key><string>star.png</string>\n"
+        "  <key>blendFuncSource</key><integer>770</integer>\n"
+        "  <key>blendFuncDestination</key><integer>1</integer>\n"
+        "  <key>unknownNested</key><dict><key>x</key><real>1</real></dict>\n"
+        "</dict></plist>\n");
+    if (!expect(writeFile(particleDir + QStringLiteral("/fire.plist"), particlePlist),
+                "write particle plist")) {
+        return 1;
+    }
+
+    csdstudio::renderer::AssetCache particleCache(paths);
+    const auto* particleDesc = particleCache.getParticleSystem("particle/fire.plist");
+    if (!expect(particleDesc && particleDesc->loaded, "particle plist parsed")) return 1;
+    if (!expect(particleDesc->maxParticles == 40, "particle maxParticles")) return 1;
+    if (!expect(std::abs(particleDesc->angle - 90.0) < 1e-6, "particle angle")) return 1;
+    if (!expect(particleDesc->textureFileName == QStringLiteral("star.png"),
+                "particle texture name")) {
+        return 1;
+    }
+    if (!expect(particleDesc->startColor.red() == 255 &&
+                    std::abs(particleDesc->startColor.greenF() - 1.0) < 0.01,
+                "0..1 particle colour normalised")) {
+        return 1;
+    }
+    const auto* particleSnapshot = particleCache.getParticleSnapshot("particle/fire.plist");
+    if (!expect(particleSnapshot && !particleSnapshot->image.isNull(),
+                "particle snapshot rendered")) {
+        return 1;
+    }
+    if (!expect(particleSnapshot->worldSize.width() > 30.0,
+                "particle snapshot covers its emission reach")) {
+        return 1;
+    }
+    bool hasContent = false;
+    for (int y = 0; y < particleSnapshot->image.height() && !hasContent; ++y) {
+        for (int x = 0; x < particleSnapshot->image.width(); ++x) {
+            if (particleSnapshot->image.pixelColor(x, y).alpha() > 0) {
+                hasContent = true;
+                break;
+            }
+        }
+    }
+    if (!expect(hasContent, "particle snapshot is not blank")) return 1;
+
+    // Legacy Particle Designer key names (separate colour channel keys, *Variance
+    // suffixes, sourcePositionx/y, etc.) resolve to the same description.
+    const QString legacyPlist = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<plist version=\"1.0\"><dict>\n"
+        "  <key>angle</key><real>86</real>\n"
+        "  <key>angleVariance</key><real>55</real>\n"
+        "  <key>emitterType</key><real>0</real>\n"
+        "  <key>gravityx</key><real>0</real>\n"
+        "  <key>gravityy</key><real>60</real>\n"
+        "  <key>particleLifespan</key><real>2</real>\n"
+        "  <key>particleLifespanVariance</key><real>1.5</real>\n"
+        "  <key>speed</key><real>120</real>\n"
+        "  <key>speedVariance</key><real>30</real>\n"
+        "  <key>maxParticles</key><real>15</real>\n"
+        "  <key>startParticleSize</key><real>8</real>\n"
+        "  <key>finishParticleSize</key><real>5</real>\n"
+        "  <key>sourcePositionx</key><real>3</real>\n"
+        "  <key>sourcePositiony</key><real>4</real>\n"
+        "  <key>startColorRed</key><real>1</real>\n"
+        "  <key>startColorGreen</key><real>1</real>\n"
+        "  <key>startColorBlue</key><real>1</real>\n"
+        "  <key>startColorAlpha</key><real>1</real>\n"
+        "  <key>finishColorRed</key><real>0</real>\n"
+        "  <key>finishColorGreen</key><real>0</real>\n"
+        "  <key>finishColorBlue</key><real>0</real>\n"
+        "  <key>finishColorAlpha</key><real>0.88</real>\n"
+        "  <key>textureFileName</key><string>star.png</string>\n"
+        "</dict></plist>\n");
+    if (!expect(writeFile(particleDir + QStringLiteral("/legacy.plist"), legacyPlist),
+                "write legacy particle plist")) {
+        return 1;
+    }
+    const auto* legacyDesc = particleCache.getParticleSystem("particle/legacy.plist");
+    if (!expect(legacyDesc && legacyDesc->loaded, "legacy particle plist parsed")) return 1;
+    if (!expect(std::abs(legacyDesc->angle - 86.0) < 1e-6 &&
+                    std::abs(legacyDesc->angleVar - 55.0) < 1e-6,
+                "legacy angle/variance")) {
+        return 1;
+    }
+    if (!expect(std::abs(legacyDesc->life - 2.0) < 1e-6 &&
+                    std::abs(legacyDesc->lifeVar - 1.5) < 1e-6,
+                "legacy lifespan")) {
+        return 1;
+    }
+    if (!expect(std::abs(legacyDesc->startSize - 8.0) < 1e-6 &&
+                    std::abs(legacyDesc->endSize - 5.0) < 1e-6,
+                "legacy particle sizes")) {
+        return 1;
+    }
+    if (!expect(legacyDesc->startColor.red() == 255 &&
+                    legacyDesc->endColor.alpha() >= 220 && legacyDesc->endColor.alpha() <= 228,
+                "legacy 0..1 colour channels")) {
+        return 1;
+    }
+    if (!expect(std::abs(legacyDesc->gravity.y() - 60.0) < 1e-6 &&
+                    std::abs(legacyDesc->sourcePosition.x() - 3.0) < 1e-6 &&
+                    std::abs(legacyDesc->sourcePosition.y() - 4.0) < 1e-6,
+                "legacy gravity/source position")) {
+        return 1;
+    }
+    const auto* legacySnapshot = particleCache.getParticleSnapshot("particle/legacy.plist");
+    if (!expect(legacySnapshot && !legacySnapshot->image.isNull(),
+                "legacy particle snapshot rendered")) {
+        return 1;
+    }
+
+    // Resource cache invalidation: regenerated files are picked up without clear().
+    const QString invalidatePath = csdRoot + QStringLiteral("/ui/invalidate.png");
+    QImage redImage(32, 16, QImage::Format_ARGB32_Premultiplied);
+    redImage.fill(Qt::red);
+    if (!expect(redImage.save(invalidatePath, "PNG"), "write invalidate png")) return 1;
+
+    csdstudio::renderer::AssetCache invalidateCache(paths);
+    csdstudio::core::ResourceSpec invalidateSpec;
+    invalidateSpec.type = "Normal";
+    invalidateSpec.path = "ui/invalidate.png";
+    const QImage firstVersion = invalidateCache.getSpriteImage(invalidateSpec);
+    if (!expect(firstVersion.width() == 32 && qRed(firstVersion.pixel(1, 1)) > 200,
+                "initial cached image")) {
+        return 1;
+    }
+
+    QImage greenImage(16, 8, QImage::Format_ARGB32_Premultiplied);
+    greenImage.fill(Qt::green);
+    if (!expect(greenImage.save(invalidatePath, "PNG"), "rewrite invalidate png")) return 1;
+    const QImage secondVersion = invalidateCache.getSpriteImage(invalidateSpec);
+    if (!expect(secondVersion.width() == 16 && qGreen(secondVersion.pixel(1, 1)) > 200,
+                "cache follows regenerated image")) {
+        return 1;
+    }
+    const QImage tintedVersion =
+        invalidateCache.getTintedImage(invalidateSpec, {255, 0, 0, 255});
+    if (!expect(tintedVersion.width() == 16, "tinted cache follows regenerated image")) {
+        return 1;
+    }
+
+    // Same for a plist atlas whose texture is regenerated in place.
+    const QString atlasPlistPath = csdRoot + QStringLiteral("/ui/invalidate_atlas.plist");
+    const QString atlasTexturePath = csdRoot + QStringLiteral("/ui/invalidate_atlas.png");
+    QImage atlasRed(8, 8, QImage::Format_ARGB32_Premultiplied);
+    atlasRed.fill(Qt::red);
+    if (!expect(atlasRed.save(atlasTexturePath, "PNG"), "write atlas png")) return 1;
+    const QString atlasPlistXml = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<plist version=\"1.0\"><dict>\n"
+        "  <key>frames</key><dict>\n"
+        "    <key>frame.png</key><dict>\n"
+        "      <key>frame</key><string>{{0,0},{8,8}}</string>\n"
+        "      <key>offset</key><string>{0,0}</string>\n"
+        "      <key>rotated</key><false/>\n"
+        "      <key>sourceColorRect</key><string>{{0,0},{8,8}}</string>\n"
+        "      <key>sourceSize</key><string>{8,8}</string>\n"
+        "    </dict>\n"
+        "  </dict>\n"
+        "  <key>metadata</key><dict>\n"
+        "    <key>textureFileName</key><string>invalidate_atlas.png</string>\n"
+        "  </dict>\n"
+        "</dict></plist>\n");
+    if (!expect(writeFile(atlasPlistPath, atlasPlistXml), "write atlas plist")) return 1;
+
+    csdstudio::core::ResourceSpec atlasSpec;
+    atlasSpec.type = "PlistSubImage";
+    atlasSpec.path = "frame.png";
+    atlasSpec.plist = "ui/invalidate_atlas.plist";
+    const QImage atlasFirst = invalidateCache.getSpriteImage(atlasSpec);
+    if (!expect(!atlasFirst.isNull() && qRed(atlasFirst.pixel(1, 1)) > 200,
+                "initial plist atlas frame")) {
+        return 1;
+    }
+
+    QImage atlasGreen(16, 16, QImage::Format_ARGB32_Premultiplied);
+    atlasGreen.fill(Qt::green);
+    if (!expect(atlasGreen.save(atlasTexturePath, "PNG"), "rewrite atlas png")) return 1;
+    const QImage atlasSecond = invalidateCache.getSpriteImage(atlasSpec);
+    if (!expect(!atlasSecond.isNull() && qGreen(atlasSecond.pixel(1, 1)) > 200,
+                "plist atlas follows regenerated texture")) {
         return 1;
     }
 

@@ -103,6 +103,66 @@ const XmlElement* findContentWithObjectData(const XmlElement* root, CsdHeaderInf
     return nullptr;
 }
 
+// Parses the <Animation> / <AnimationList> block that sits beside <ObjectData>.
+// Only properties with a visual effect in the static canvas are kept; the rest
+// (FileData, FrameEvent, ...) remain untouched for the exporter.
+void parseAnimationData(const XmlElement& content, AnimationData* out) {
+    *out = AnimationData{};
+    const XmlElement* animEl = content.findFirstChild("Animation");
+    if (!animEl) return;
+
+    out->present = true;
+    out->duration = parseInt(animEl->getDecodedAttr("Duration"), 0);
+    out->speed = parseFloat(animEl->getDecodedAttr("Speed"), 1.0f);
+    out->activeName = animEl->getDecodedAttr("ActivedAnimationName");
+
+    for (const auto& tl : animEl->children) {
+        if (!tl || tl->name != "Timeline") continue;
+        AnimTrack track;
+        track.actionTag = std::atol(tl->getDecodedAttr("ActionTag").c_str());
+        track.property = tl->getDecodedAttr("Property");
+        if (track.property.empty()) continue;
+
+        for (const auto& fr : tl->children) {
+            if (!fr) continue;
+            AnimKeyFrame kf;
+            kf.frameIndex = parseInt(fr->getDecodedAttr("FrameIndex"), 0);
+            kf.tween = fr->getDecodedAttr("Tween", "True") != "False";
+            if (track.property == "Position" || track.property == "Scale" ||
+                track.property == "RotationSkew" || track.property == "AnchorPoint") {
+                kf.value2 = readPointXY(*fr, kf.value2);
+            } else if (track.property == "Alpha" || track.property == "ZOrder") {
+                kf.value = parseInt(fr->getDecodedAttr("Value"), 0);
+            } else if (track.property == "VisibleForFrame") {
+                kf.boolValue = fr->getDecodedAttr("Value", "True") != "False";
+            } else if (track.property == "CColor") {
+                const XmlElement* colorEl = fr->findFirstChild("Color");
+                kf.color = readColor(colorEl ? *colorEl : *fr, kf.color);
+            } else {
+                continue; // Not previewed (FileData / FrameEvent / ActionValue / BlendFunc)
+            }
+            track.frames.push_back(kf);
+        }
+        if (track.frames.empty()) continue;
+        std::sort(track.frames.begin(), track.frames.end(),
+                  [](const AnimKeyFrame& a, const AnimKeyFrame& b) {
+                      return a.frameIndex < b.frameIndex;
+                  });
+        out->tracks.push_back(std::move(track));
+    }
+
+    if (const XmlElement* list = content.findFirstChild("AnimationList")) {
+        for (const auto& info : list->children) {
+            if (!info || info->name != "AnimationInfo") continue;
+            AnimClipRange clip;
+            clip.name = info->getDecodedAttr("Name");
+            clip.startIndex = parseInt(info->getDecodedAttr("StartIndex"), 0);
+            clip.endIndex = parseInt(info->getDecodedAttr("EndIndex"), out->duration);
+            out->clips.push_back(std::move(clip));
+        }
+    }
+}
+
 std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
                                                    const std::vector<int>& scenePath,
                                                    bool isRoot,
@@ -590,8 +650,10 @@ void CsdEditorSession::rebuildSceneTree() {
     header_ = CsdHeaderInfo{};
     sceneRoot_.reset();
     sceneNodeCount_ = 0;
+    animation_ = AnimationData{};
     const XmlElement* content = findContentWithObjectData(xmlDoc_.root(), header_);
     if (!content) return;
+    parseAnimationData(*content, &animation_);
     const XmlElement* objData = content->findFirstChild("ObjectData");
     if (!objData) return;
     sceneRoot_ = buildSceneNodeRecursive(*objData, {}, true, sceneNodeCount_);
@@ -1582,6 +1644,87 @@ bool CsdEditorSession::pasteNodesXml(const std::vector<int>& parentScenePath,
         }
     }
     return true;
+}
+
+std::unordered_map<long, NodeAnimSample> AnimationData::sample(int frame) const {
+    std::unordered_map<long, NodeAnimSample> out;
+    if (!present || tracks.empty()) return out;
+
+    auto lerp = [](float a, float b, double t) {
+        return a + (b - a) * static_cast<float>(t);
+    };
+
+    for (const auto& track : tracks) {
+        if (track.frames.empty()) continue;
+
+        // Locate the pair of key frames bracketing `frame`.
+        const AnimKeyFrame* a = &track.frames.front();
+        const AnimKeyFrame* b = nullptr;
+        if (frame >= track.frames.back().frameIndex) {
+            a = &track.frames.back();
+        } else {
+            for (size_t i = 0; i + 1 < track.frames.size(); ++i) {
+                if (frame < track.frames[i + 1].frameIndex) {
+                    a = &track.frames[i];
+                    b = &track.frames[i + 1];
+                    break;
+                }
+            }
+        }
+
+        double t = 0.0;
+        if (b && a->tween) {
+            const double span = static_cast<double>(b->frameIndex - a->frameIndex);
+            if (span > 0.0) {
+                t = static_cast<double>(frame - a->frameIndex) / span;
+                t = std::clamp(t, 0.0, 1.0);
+            }
+        }
+
+        NodeAnimSample& s = out[track.actionTag];
+        const float ax = a->value2.x;
+        const float ay = a->value2.y;
+        const float bx = b ? b->value2.x : a->value2.x;
+        const float by = b ? b->value2.y : a->value2.y;
+
+        if (track.property == "Position") {
+            s.hasPosition = true;
+            s.position = {lerp(ax, bx, t), lerp(ay, by, t)};
+        } else if (track.property == "Scale") {
+            s.hasScale = true;
+            s.scale = {lerp(ax, bx, t), lerp(ay, by, t)};
+        } else if (track.property == "RotationSkew") {
+            s.hasRotationSkew = true;
+            s.rotationSkew = {lerp(ax, bx, t), lerp(ay, by, t)};
+        } else if (track.property == "Alpha") {
+            s.hasAlpha = true;
+            const int from = a->value;
+            const int to = b ? b->value : a->value;
+            s.alpha = std::clamp(static_cast<int>(from + (to - from) * t), 0, 255);
+        } else if (track.property == "CColor") {
+            s.hasColor = true;
+            const ColorRGBA& ca = a->color;
+            const ColorRGBA cb = b ? b->color : a->color;
+            s.color.r = static_cast<uint8_t>(lerp(ca.r, cb.r, t));
+            s.color.g = static_cast<uint8_t>(lerp(ca.g, cb.g, t));
+            s.color.b = static_cast<uint8_t>(lerp(ca.b, cb.b, t));
+            s.color.a = 255;
+        } else if (track.property == "VisibleForFrame") {
+            s.hasVisible = true;
+            s.visible = a->boolValue; // bool frames never interpolate
+        }
+    }
+    return out;
+}
+
+std::vector<int> AnimationData::keyFrames() const {
+    std::vector<int> keys;
+    for (const auto& track : tracks) {
+        for (const auto& frame : track.frames) keys.push_back(frame.frameIndex);
+    }
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    return keys;
 }
 
 } // namespace csdstudio::core

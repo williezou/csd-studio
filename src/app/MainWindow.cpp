@@ -76,6 +76,14 @@ MainWindow::MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths, QW
     if (!restoreSavedLayout()) {
         applyRecommendedLayout();
     }
+    // Layouts saved before the 时间轴 panel existed do not contain it; dock it
+    // beside 输出与静态检查 so the feature is discoverable after an upgrade.
+    if (dockWidgetArea(timelineDock_) == Qt::NoDockWidgetArea) {
+        addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
+        tabifyDockWidget(outputDock_, timelineDock_);
+        timelineDock_->show();
+        outputDock_->raise();
+    }
 
     // Status bar widgets
     cursorCoordLabel_ = new QLabel(QStringLiteral("X: 0  Y: 0"), this);
@@ -182,6 +190,23 @@ void MainWindow::setupDockPanels() {
     outputPanel_ = new OutputPanel(outputDock_);
     outputDock_->setWidget(outputPanel_);
 
+    // 5. Bottom (tabbed with 输出): 时间轴 (read-only animation preview)
+    timelineDock_ = new QDockWidget(QStringLiteral("时间轴"), this);
+    timelineDock_->setObjectName(QStringLiteral("Dock_Timeline"));
+    timelinePanel_ = new TimelinePanel(timelineDock_);
+    timelineDock_->setWidget(timelinePanel_);
+
+    connect(timelinePanel_, &TimelinePanel::previewFrameRequested, this, [this](int frame) {
+        if (auto* doc = activeDocument()) {
+            viewport_->setAnimationPreview(doc->session().animation().sample(frame));
+            viewport_->update();
+        }
+    });
+    connect(timelinePanel_, &TimelinePanel::previewCleared, this, [this]() {
+        viewport_->clearAnimationPreview();
+        viewport_->update();
+    });
+
     // Wire panel signals
     connect(resourcePanel_, &ResourcePanel::csdFileActivated, this, &MainWindow::openCsdFile);
     connect(resourcePanel_, &ResourcePanel::csiFileActivated, this, &MainWindow::openCsiFile);
@@ -267,6 +292,7 @@ void MainWindow::setupDockPanels() {
         hierarchyPanel_->refreshTree();
         viewport_->update();
         updateWindowAndTabTitles();
+        timelinePanel_->refresh();
         // 边距等复合修改会联动改写 Position / 其他边距：单选时延迟原地回填面板
         // （不重建、不打断聚焦中的输入框；多选批量编辑不触发，避免重建抢焦点）。
         if (auto* doc = activeDocument(); doc && doc->selectionPaths().size() <= 1) {
@@ -288,7 +314,8 @@ void MainWindow::setupDockPanels() {
 }
 
 void MainWindow::detachAllDocks() {
-    for (QDockWidget* dock : {hierarchyDock_, widgetBoxDock_, resourceDock_, inspectorDock_, outputDock_}) {
+    for (QDockWidget* dock : {hierarchyDock_, widgetBoxDock_, resourceDock_, inspectorDock_, outputDock_,
+                              timelineDock_}) {
         if (!dock) continue;
         dock->setFloating(false);
         removeDockWidget(dock); // hides + unparents from the layout; re-added below
@@ -313,6 +340,7 @@ void MainWindow::applyRecommendedLayout() {
 
     addDockWidget(Qt::BottomDockWidgetArea, hierarchyDock_);
     splitDockWidget(hierarchyDock_, outputDock_, Qt::Horizontal);
+    tabifyDockWidget(outputDock_, timelineDock_);
 
     addDockWidget(Qt::RightDockWidgetArea, inspectorDock_);
 
@@ -321,6 +349,8 @@ void MainWindow::applyRecommendedLayout() {
     resourceDock_->show();
     inspectorDock_->show();
     outputDock_->show();
+    timelineDock_->show();
+    outputDock_->raise(); // 时间轴 stays as a tab behind 输出与静态检查
 
     auto applySizes = [this]() {
         resizeDocks({widgetBoxDock_, inspectorDock_}, {275, 385}, Qt::Horizontal);
@@ -354,12 +384,15 @@ void MainWindow::applyDefaultCocosStudioLayout() {
 
     addDockWidget(Qt::RightDockWidgetArea, inspectorDock_);
     addDockWidget(Qt::BottomDockWidgetArea, outputDock_);
+    tabifyDockWidget(outputDock_, timelineDock_);
 
     hierarchyDock_->show();
     widgetBoxDock_->show();
     resourceDock_->show();
     inspectorDock_->show();
     outputDock_->show();
+    timelineDock_->show();
+    outputDock_->raise(); // keep 输出与静态检查 in front of the 时间轴 tab
 
     resizeDocks({hierarchyDock_, inspectorDock_}, {275, 385}, Qt::Horizontal);
     resizeDocks({hierarchyDock_, resourceDock_}, {430, 390}, Qt::Vertical);
@@ -480,11 +513,13 @@ void MainWindow::setupMenusAndToolbar() {
     viewMenu->addAction(resourceDock_->toggleViewAction());
     viewMenu->addAction(inspectorDock_->toggleViewAction());
     viewMenu->addAction(outputDock_->toggleViewAction());
+    viewMenu->addAction(timelineDock_->toggleViewAction());
     viewMenu->addSeparator();
     viewMenu->addAction(QStringLiteral("适配画布窗口"), QKeySequence(QStringLiteral("Ctrl+0")),
                         viewport_, &SceneViewport::zoomToFit);
     viewMenu->addAction(QStringLiteral("实际像素 100%"), QKeySequence(QStringLiteral("Ctrl+1")),
                         viewport_, &SceneViewport::zoomReset100);
+    viewMenu->addAction(QStringLiteral("清除参考线"), this, [this]() { viewport_->clearGuides(); });
     viewMenu->addSeparator();
     QMenu* layoutMenu = viewMenu->addMenu(QStringLiteral("窗口布局"));
     layoutMenu->addAction(QStringLiteral("推荐布局（控件/资源常显）"), this, [this]() {
@@ -570,6 +605,22 @@ void MainWindow::setupMenusAndToolbar() {
         viewport_->setDesignResolution(resCombo->currentData().toSize());
     });
     tb->addWidget(resCombo);
+
+    // 多分辨率适配预览：按百分比/拉伸/贴边重新排布，不改写文档。
+    auto* previewCombo = new QComboBox(tb);
+    previewCombo->setObjectName(QStringLiteral("comboPreviewResolution"));
+    previewCombo->setToolTip(QStringLiteral("多分辨率预览：只改变画布排布，不写入 CSD"));
+    previewCombo->addItem(QStringLiteral("适配预览：关闭"), QSize());
+    previewCombo->addItem(QStringLiteral("1136 × 640"), QSize(1136, 640));
+    previewCombo->addItem(QStringLiteral("1334 × 750"), QSize(1334, 750));
+    previewCombo->addItem(QStringLiteral("750 × 1334"), QSize(750, 1334));
+    previewCombo->addItem(QStringLiteral("1600 × 900"), QSize(1600, 900));
+    previewCombo->addItem(QStringLiteral("2048 × 1536"), QSize(2048, 1536));
+    previewCombo->addItem(QStringLiteral("2208 × 1242"), QSize(2208, 1242));
+    connect(previewCombo, &QComboBox::currentIndexChanged, this, [this, previewCombo](int) {
+        viewport_->setPreviewResolution(previewCombo->currentData().toSize());
+    });
+    tb->addWidget(previewCombo);
 
     QAction* actGrid = tb->addAction(QStringLiteral("网格"));
     actGrid->setCheckable(true);
@@ -750,6 +801,7 @@ bool MainWindow::openCsiFile(const QString& filePath) {
             [this](const QString& plistPath) {
                 // Drop cached plist/atlas images so any open CSD previews use the new texture.
                 assetCache_->clear();
+                viewport_->update();
                 outputPanel_->appendLog(QStringLiteral("图集缓存已刷新：%1")
                                             .arg(QDir::toNativeSeparators(plistPath)));
             });
@@ -800,6 +852,9 @@ void MainWindow::syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebui
     if (forceRebuildInspector) {
         inspectorPanel_->refreshInspector(true);
     }
+    // 时间轴 re-reads the active document's <Animation> block (switching tabs also
+    // clears any preview overlay that belonged to the previous document).
+    timelinePanel_->setDocument(doc);
     // Keep 输出与静态检查 showing the active document's issues when switching/closing tabs.
     if (doc) {
         outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(), doc->lintIssues(), false);
@@ -2019,6 +2074,7 @@ void MainWindow::onGenerateAllAtlases() {
     const AtlasBatchResult batch = generateAllAtlases(paths_, options);
     if (progress.maximum() > 0) progress.setValue(progress.maximum());
     assetCache_->clear();
+    viewport_->update();
 
     if (batch.entries.isEmpty() && !batch.canceled) {
         QMessageBox::information(this, QStringLiteral("批量生成图集"),
@@ -2203,6 +2259,7 @@ void MainWindow::onUndo() {
         }
         hierarchyPanel_->refreshTree();
         inspectorPanel_->refreshInspector(true);
+        timelinePanel_->refresh();
         viewport_->update();
         updateWindowAndTabTitles();
     }
@@ -2217,6 +2274,7 @@ void MainWindow::onRedo() {
         }
         hierarchyPanel_->refreshTree();
         inspectorPanel_->refreshInspector(true);
+        timelinePanel_->refresh();
         viewport_->update();
         updateWindowAndTabTitles();
     }

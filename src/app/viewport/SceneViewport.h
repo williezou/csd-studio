@@ -7,6 +7,7 @@
 #include <QWidget>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "app/EditorDocument.h"
@@ -50,6 +51,12 @@ public:
     void setDesignResolution(QSize res);
     QSize designResolution() const { return designRes_; }
 
+    // Multi-resolution preview: when valid, nodes with percent layout / stretch /
+    // edge flags are re-laid out as if the parent were `res`, and the target frame
+    // is drawn on top of the design frame. An invalid QSize turns the preview off.
+    void setPreviewResolution(QSize res);
+    QSize previewResolution() const { return previewRes_; }
+
     void setShowGrid(bool show);
     bool showGrid() const { return showGrid_; }
 
@@ -60,6 +67,12 @@ public:
     // parent edges and sibling node edges/centers (with pink alignment guides).
     void setSnapToEdges(bool enable);
     bool snapToEdges() const { return snapToEdges_; }
+
+    // Read-only timeline preview: per-action-tag values sampled at one frame.
+    // Clearing restores the static values from the document.
+    void setAnimationPreview(std::unordered_map<long, csdstudio::core::NodeAnimSample> samples);
+    void clearAnimationPreview();
+    bool animationPreviewActive() const { return animPreviewActive_; }
 
     double zoom() const { return doc_ ? doc_->zoom() : 1.0; }
     void setZoomLevel(double z);
@@ -73,6 +86,9 @@ public:
     // Batch transforms for the current multi-node selection.
     bool alignSelection(AlignMode mode);
     bool distributeSelection(DistributeMode mode);
+
+    // Removes every editor guide line of the current document.
+    void clearGuides();
 
 signals:
     void nodePicked(const std::vector<int>& scenePath);
@@ -113,6 +129,8 @@ private:
         PanCanvas,
         MoveNode,
         ResizeHandle,
+        RotateNode,
+        MoveGuide,
     };
 
     void ensureCameraInitialized();
@@ -121,7 +139,18 @@ private:
     QPointF worldToScreen(QPointF worldPt) const;
 
     QSizeF computeEffectiveNodeSize(const csdstudio::core::SceneNode& node);
+    // Applies percent size/position, stretch and edge layout for the given parent
+    // size (multi-resolution preview). Leaves unconfigured axes untouched.
+    void computeAdaptedNodeLayout(const csdstudio::core::SceneNode& node,
+                                  QSizeF parentSize,
+                                  QPointF* positionInOut,
+                                  QSizeF* sizeInOut) const;
     QTransform computeNodeToParent(const csdstudio::core::SceneNode& node, QSizeF nodeSize) const;
+    QTransform computeNodeToParent(const csdstudio::core::SceneNode& node,
+                                   QSizeF nodeSize,
+                                   const csdstudio::core::NodeAnimSample* anim,
+                                   const QPointF* layoutPosition = nullptr) const;
+    const csdstudio::core::NodeAnimSample* animSampleFor(long actionTag) const;
 
     void drawStageBackdrop(QPainter& p);
     void drawNodeRecursive(QPainter& p,
@@ -130,7 +159,8 @@ private:
                            csdstudio::core::ColorRGBA parentColor,
                            float parentOpacity,
                            bool collectPickList,
-                           int projectNodeDepth);
+                           int projectNodeDepth,
+                           QSizeF parentLayoutSize = QSizeF());
     void drawNodeVisual(QPainter& p,
                         const csdstudio::core::SceneNode& node,
                         QSizeF sz,
@@ -145,8 +175,11 @@ private:
                                bool allowScale9);
     void drawSelectionGizmo(QPainter& p);
     void drawRulers(QPainter& p);
+    void drawGuides(QPainter& p) const;
 
     int hitTestResizeHandle(QPointF screenPt, const RenderedItem& selItem) const;
+    QPointF rotationHandleScreenPos(const RenderedItem& selItem) const;
+    bool hitTestRotationHandle(QPointF screenPt, const RenderedItem& selItem) const;
     std::optional<std::vector<int>> pickTopmostNode(QPointF screenPt) const;
     const RenderedItem* renderedItemFor(const std::vector<int>& scenePath) const;
     QTransform parentWorldFor(const std::vector<int>& scenePath) const;
@@ -179,10 +212,15 @@ private:
     EditorDocument* doc_ = nullptr;
     ViewportTool activeTool_ = ViewportTool::SelectMove;
     QSize designRes_{1334, 750};
+    QSize previewRes_; // invalid => multi-resolution preview off
     bool showGrid_ = true;
     bool showRulers_ = true;
     bool snapToEdges_ = true;
     bool spacePressed_ = false;
+
+    // Timeline preview state (sampled values keyed by node ActionTag).
+    std::unordered_map<long, csdstudio::core::NodeAnimSample> animSamples_;
+    bool animPreviewActive_ = false;
 
     std::vector<RenderedItem> pickItems_;
     QPointF lastCursorScreen_{0.0, 0.0};
@@ -200,6 +238,15 @@ private:
     bool hasSnapGuideY_ = false;
     double snapWorldX_ = 0.0;
     double snapWorldY_ = 0.0;
+
+    // Rotation handle drag state (pure rotation = RotationSkewX == RotationSkewY).
+    csdstudio::core::Vec2f dragStartRotationSkew_;
+    QPointF rotatePivotScreen_;
+    double rotateStartAngleDeg_ = 0.0;
+
+    // Editor guide line drag state (index into the active guide vector).
+    int activeGuideIndex_ = -1;
+    bool activeGuideVertical_ = true;
 
     // Widget drag-and-drop preview (dashed placeholder at the drop point)
     bool dropPreviewActive_ = false;

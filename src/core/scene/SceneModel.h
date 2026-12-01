@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -179,6 +180,64 @@ struct CsdHeaderInfo {
     std::string version = "3.10.0.0";
 };
 
+// ---------------------------------------------------------------------------
+// Timeline animation (read-only preview; CSB export uses the same source XML).
+// A CSD stores one <Animation Duration Speed> block plus an optional
+// <AnimationList> naming frame ranges; each <Timeline ActionTag Property>
+// holds key frames.
+// ---------------------------------------------------------------------------
+struct AnimKeyFrame {
+    int frameIndex = 0;
+    bool tween = true;
+    Vec2f value2{0.0f, 0.0f}; // Position X/Y, Scale X/Y, RotationSkew X/Y, AnchorPoint X/Y
+    int value = 0;            // Alpha / ZOrder (IntFrame)
+    bool boolValue = true;    // VisibleForFrame (BoolFrame)
+    ColorRGBA color;          // CColor (ColorFrame child <Color .../>)
+};
+
+struct AnimTrack {
+    long actionTag = 0;
+    std::string property; // "Position", "Scale", "RotationSkew", "Alpha", "CColor", "VisibleForFrame", ...
+    std::vector<AnimKeyFrame> frames; // sorted by frameIndex
+};
+
+struct AnimClipRange {
+    std::string name;
+    int startIndex = 0;
+    int endIndex = 0;
+};
+
+// Per-node sampled animation values at one frame; unset fields keep the static node value.
+struct NodeAnimSample {
+    bool hasPosition = false;
+    Vec2f position;
+    bool hasScale = false;
+    Vec2f scale;
+    bool hasRotationSkew = false;
+    Vec2f rotationSkew;
+    bool hasAlpha = false;
+    int alpha = 255;
+    bool hasColor = false;
+    ColorRGBA color;
+    bool hasVisible = false;
+    bool visible = true;
+};
+
+struct AnimationData {
+    bool present = false;
+    int duration = 0;
+    float speed = 1.0f;
+    std::string activeName;
+    std::vector<AnimTrack> tracks;
+    std::vector<AnimClipRange> clips;
+
+    // Linear interpolation for key frames with Tween="True", otherwise step.
+    std::unordered_map<long, NodeAnimSample> sample(int frame) const;
+
+    // Union of key-frame indices across all tracks (used for keyframe navigation).
+    std::vector<int> keyFrames() const;
+};
+
 // High-level editing session for one open .csd document:
 // owns XmlDocument + UndoStack + extracted SceneNode hierarchy.
 class CsdEditorSession {
@@ -196,6 +255,7 @@ public:
     const CsdHeaderInfo& header() const { return header_; }
     const SceneNode* sceneRoot() const { return sceneRoot_.get(); }
     size_t sceneNodeCount() const { return sceneNodeCount_; }
+    const AnimationData& animation() const { return animation_; }
 
     const SceneNode* nodeAt(const std::vector<int>& scenePath) const;
     const SceneNode* parentOf(const std::vector<int>& scenePath) const;
@@ -389,6 +449,7 @@ private:
     CsdHeaderInfo header_;
     std::unique_ptr<SceneNode> sceneRoot_;
     size_t sceneNodeCount_ = 0;
+    AnimationData animation_;
 };
 
 } // namespace csdstudio::core

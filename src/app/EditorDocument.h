@@ -55,6 +55,16 @@ public:
     bool cameraInitialized() const { return cameraInitialized_; }
     void setCameraInitialized(bool v) { cameraInitialized_ = v; }
 
+    // Editor-only guide lines in world coordinates (never written into the .csd).
+    std::vector<double>& verticalGuides() { return verticalGuides_; }
+    const std::vector<double>& verticalGuides() const { return verticalGuides_; }
+    std::vector<double>& horizontalGuides() { return horizontalGuides_; }
+    const std::vector<double>& horizontalGuides() const { return horizontalGuides_; }
+    void clearGuides() {
+        verticalGuides_.clear();
+        horizontalGuides_.clear();
+    }
+
     // In-memory CsdLinter issues
     void runLint(const csd2csb::CsdLinter& linter);
     const std::vector<csd2csb::LintIssue>& lintIssues() const { return lintIssues_; }
@@ -72,6 +82,9 @@ private:
     double zoom_ = 1.0;
     QPointF panOffset_{0.0, 0.0};
     bool cameraInitialized_ = false;
+
+    std::vector<double> verticalGuides_;
+    std::vector<double> horizontalGuides_;
 
     std::vector<csd2csb::LintIssue> lintIssues_;
 };

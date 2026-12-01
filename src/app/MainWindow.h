@@ -15,6 +15,7 @@
 #include "app/panels/InspectorPanel.h"
 #include "app/panels/OutputPanel.h"
 #include "app/panels/ResourcePanel.h"
+#include "app/panels/TimelinePanel.h"
 #include "app/panels/WidgetBoxPanel.h"
 #include "app/viewport/SceneViewport.h"
 #include "core/scene/CsdTemplates.h"
@@ -169,12 +170,14 @@ private:
     QDockWidget* resourceDock_ = nullptr;
     QDockWidget* inspectorDock_ = nullptr;
     QDockWidget* outputDock_ = nullptr;
+    QDockWidget* timelineDock_ = nullptr;
 
     HierarchyPanel* hierarchyPanel_ = nullptr;
     WidgetBoxPanel* widgetBoxPanel_ = nullptr;
     ResourcePanel* resourcePanel_ = nullptr;
     InspectorPanel* inspectorPanel_ = nullptr;
     OutputPanel* outputPanel_ = nullptr;
+    TimelinePanel* timelinePanel_ = nullptr;
 };
 
 } // namespace csdstudio::app

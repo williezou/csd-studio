@@ -28,6 +28,8 @@ constexpr int kRulerSize = 22;
 constexpr double kMinZoom = 0.10;
 constexpr double kMaxZoom = 8.00;
 constexpr double kHandleHalfSize = 4.5;
+constexpr double kRotateHandleOffset = 26.0;
+constexpr double kRotateHandleRadius = 5.0;
 
 double degToRad(double deg) {
     return deg * 3.14159265358979323846 / 180.0;
@@ -111,6 +113,63 @@ void SceneViewport::setActiveTool(ViewportTool tool) {
 void SceneViewport::setDesignResolution(QSize res) {
     designRes_ = res;
     update();
+}
+
+void SceneViewport::setPreviewResolution(QSize res) {
+    previewRes_ = res.isValid() && res.width() > 0 && res.height() > 0 ? res : QSize();
+    update();
+}
+
+void SceneViewport::computeAdaptedNodeLayout(const csdstudio::core::SceneNode& node,
+                                             QSizeF parentSize,
+                                             QPointF* positionInOut,
+                                             QSizeF* sizeInOut) const {
+    const double parentW = parentSize.width();
+    const double parentH = parentSize.height();
+    if (parentW <= 1.0 || parentH <= 1.0) return;
+
+    double w = sizeInOut->width();
+    double h = sizeInOut->height();
+    const double ax = node.anchorPoint.x;
+    const double ay = node.anchorPoint.y;
+
+    const bool leftEdge = node.horizontalEdge == "LeftEdge" || node.horizontalEdge == "BothEdge";
+    const bool rightEdge = node.horizontalEdge == "RightEdge" || node.horizontalEdge == "BothEdge";
+    const bool bottomEdge = node.verticalEdge == "BottomEdge" || node.verticalEdge == "BothEdge";
+    const bool topEdge = node.verticalEdge == "TopEdge" || node.verticalEdge == "BothEdge";
+
+    // 1. Percent size, 2. stretch (BothEdge consumes both margins).
+    if (node.sizePercentXEnabled) w = node.preSize.x * parentW;
+    if (node.sizePercentYEnabled) h = node.preSize.y * parentH;
+    if (node.stretchWidthEnabled && node.horizontalEdge == "BothEdge") {
+        w = std::max(0.0, parentW - node.leftMargin - node.rightMargin);
+    }
+    if (node.stretchHeightEnabled && node.verticalEdge == "BothEdge") {
+        h = std::max(0.0, parentH - node.bottomMargin - node.topMargin);
+    }
+    w = std::max(0.0, w);
+    h = std::max(0.0, h);
+
+    // Position: percent wins; otherwise an edge keeps its margin fixed.
+    double x = positionInOut->x();
+    double y = positionInOut->y();
+    if (node.posPercentXEnabled) {
+        x = node.prePosition.x * parentW;
+    } else if (rightEdge && !leftEdge) {
+        x = parentW - node.rightMargin - (1.0 - ax) * w;
+    } else if (leftEdge) {
+        x = node.leftMargin + ax * w;
+    }
+    if (node.posPercentYEnabled) {
+        y = node.prePosition.y * parentH;
+    } else if (topEdge && !bottomEdge) {
+        y = parentH - node.topMargin - (1.0 - ay) * h;
+    } else if (bottomEdge) {
+        y = node.bottomMargin + ay * h;
+    }
+
+    *positionInOut = QPointF(x, y);
+    *sizeInOut = QSizeF(w, h);
 }
 
 void SceneViewport::setShowGrid(bool show) {
@@ -254,25 +313,62 @@ QSizeF SceneViewport::computeEffectiveNodeSize(const csdstudio::core::SceneNode&
 }
 
 QTransform SceneViewport::computeNodeToParent(const csdstudio::core::SceneNode& node, QSizeF nodeSize) const {
+    return computeNodeToParent(node, nodeSize, nullptr);
+}
+
+QTransform SceneViewport::computeNodeToParent(const csdstudio::core::SceneNode& node,
+                                              QSizeF nodeSize,
+                                              const csdstudio::core::NodeAnimSample* anim,
+                                              const QPointF* layoutPosition) const {
     if (node.isSceneRoot) {
         return QTransform(); // Root ObjectData sits at world (0,0)
     }
+    const csdstudio::core::Vec2f position =
+        (anim && anim->hasPosition)
+            ? anim->position
+            : (layoutPosition
+                   ? csdstudio::core::Vec2f{static_cast<float>(layoutPosition->x()),
+                                            static_cast<float>(layoutPosition->y())}
+                   : node.position);
+    const auto& scale = (anim && anim->hasScale) ? anim->scale : node.scale;
+    const auto& rotation = (anim && anim->hasRotationSkew) ? anim->rotationSkew : node.rotationSkew;
+
     const double ax = node.anchorPoint.x * nodeSize.width();
     const double ay = node.anchorPoint.y * nodeSize.height();
-    const double radX = -degToRad(node.rotationSkew.x);
-    const double radY = -degToRad(node.rotationSkew.y);
+    const double radX = -degToRad(rotation.x);
+    const double radY = -degToRad(rotation.y);
     const double cx = std::cos(radX);
     const double sx = std::sin(radX);
     const double cy = std::cos(radY);
     const double sy = std::sin(radY);
 
-    const double m11 = cy * node.scale.x;
-    const double m12 = sy * node.scale.x;
-    const double m21 = -sx * node.scale.y;
-    const double m22 = cx * node.scale.y;
-    const double dx = node.position.x - m11 * ax - m21 * ay;
-    const double dy = node.position.y - m12 * ax - m22 * ay;
+    const double m11 = cy * scale.x;
+    const double m12 = sy * scale.x;
+    const double m21 = -sx * scale.y;
+    const double m22 = cx * scale.y;
+    const double dx = position.x - m11 * ax - m21 * ay;
+    const double dy = position.y - m12 * ax - m22 * ay;
     return QTransform(m11, m12, m21, m22, dx, dy);
+}
+
+const csdstudio::core::NodeAnimSample* SceneViewport::animSampleFor(long actionTag) const {
+    if (!animPreviewActive_) return nullptr;
+    const auto it = animSamples_.find(actionTag);
+    return it == animSamples_.end() ? nullptr : &it->second;
+}
+
+void SceneViewport::setAnimationPreview(
+    std::unordered_map<long, csdstudio::core::NodeAnimSample> samples) {
+    animSamples_ = std::move(samples);
+    animPreviewActive_ = !animSamples_.empty();
+    update();
+}
+
+void SceneViewport::clearAnimationPreview() {
+    if (!animPreviewActive_ && animSamples_.empty()) return;
+    animSamples_.clear();
+    animPreviewActive_ = false;
+    update();
 }
 
 void SceneViewport::resizeEvent(QResizeEvent* event) {
@@ -298,6 +394,7 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
                           1.0f,
                           true,
                           0);
+        drawGuides(painter);
         drawSelectionGizmo(painter);
         drawDropPreview(painter);
         drawMarquee(painter);
@@ -372,6 +469,22 @@ void SceneViewport::drawStageBackdrop(QPainter& p) {
         p.drawRect(QRectF(tl, br));
     }
 
+    // Multi-resolution preview: outline the target resolution on top of the design frame.
+    if (previewRes_.isValid()) {
+        const QPointF tl = worldToScreen(QPointF(0, previewRes_.height()));
+        const QPointF br = worldToScreen(QPointF(previewRes_.width(), 0));
+        const QRectF previewRect(tl, br);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(QColor(255, 150, 60, 230), 1.6, Qt::DashLine));
+        p.drawRect(previewRect);
+        QFont labelFont = p.font();
+        labelFont.setPixelSize(10);
+        p.setFont(labelFont);
+        p.setPen(QColor(255, 172, 92));
+        p.drawText(previewRect.topLeft() + QPointF(4.0, -5.0),
+                   QStringLiteral("预览 %1 × %2").arg(previewRes_.width()).arg(previewRes_.height()));
+    }
+
     // World origin (0, 0) X (red) and Y (green) axes matching Cocos Studio
     const QPointF originScreen = worldToScreen(QPointF(0, 0));
     p.setPen(QPen(QColor(185, 65, 65, 180), 1.2));
@@ -386,22 +499,35 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
                                       csdstudio::core::ColorRGBA parentColor,
                                       float parentOpacity,
                                       bool collectPickList,
-                                      int projectNodeDepth) {
-    if (!node.isSceneRoot && !node.visibleForFrame) {
+                                      int projectNodeDepth,
+                                      QSizeF parentLayoutSize) {
+    const auto* anim = animSampleFor(node.actionTag);
+    const bool nodeVisible = (anim && anim->hasVisible) ? anim->visible : node.visibleForFrame;
+    if (!node.isSceneRoot && !nodeVisible) {
         return;
     }
 
-    const QSizeF sz = computeEffectiveNodeSize(node);
-    const QTransform nodeToParent = computeNodeToParent(node, sz);
+    QSizeF sz = computeEffectiveNodeSize(node);
+    QPointF layoutPosition(node.position.x, node.position.y);
+    bool layoutAdapted = false;
+    if (previewRes_.isValid() && !node.isSceneRoot && parentLayoutSize.width() > 1.0 &&
+        parentLayoutSize.height() > 1.0) {
+        computeAdaptedNodeLayout(node, parentLayoutSize, &layoutPosition, &sz);
+        layoutAdapted = true;
+    }
+    const QTransform nodeToParent =
+        computeNodeToParent(node, sz, anim, layoutAdapted ? &layoutPosition : nullptr);
     const QTransform nodeWorld = nodeToParent * parentWorld;
 
-    csdstudio::core::ColorRGBA effectiveColor = node.color;
+    csdstudio::core::ColorRGBA effectiveColor =
+        (anim && anim->hasColor) ? anim->color : node.color;
     if (parentColor.r != 255 || parentColor.g != 255 || parentColor.b != 255) {
         effectiveColor.r = static_cast<uint8_t>((effectiveColor.r * parentColor.r) / 255);
         effectiveColor.g = static_cast<uint8_t>((effectiveColor.g * parentColor.g) / 255);
         effectiveColor.b = static_cast<uint8_t>((effectiveColor.b * parentColor.b) / 255);
     }
-    const float effectiveOpacity = parentOpacity * (static_cast<float>(node.alpha) / 255.0f);
+    const int nodeAlpha = (anim && anim->hasAlpha) ? anim->alpha : node.alpha;
+    const float effectiveOpacity = parentOpacity * (static_cast<float>(nodeAlpha) / 255.0f);
 
     if (collectPickList && !node.isSceneRoot) {
         pickItems_.push_back(RenderedItem{node.scenePath, sz, nodeWorld});
@@ -435,8 +561,13 @@ void SceneViewport::drawNodeRecursive(QPainter& p,
         node.cascadeColor ? effectiveColor : csdstudio::core::ColorRGBA{255, 255, 255, 255};
     const float childCascadeOpacity = node.cascadeOpacity ? effectiveOpacity : 1.0f;
 
+    // Root children are laid out against the preview/design stage (the runtime root
+    // layer is resized to the target resolution); nested nodes use their adapted size.
+    const QSizeF childLayoutSize =
+        (node.isSceneRoot && previewRes_.isValid()) ? QSizeF(previewRes_) : sz;
     for (const auto* ch : orderedChildren) {
-        drawNodeRecursive(p, *ch, nodeWorld, childCascadeColor, childCascadeOpacity, collectPickList, projectNodeDepth);
+        drawNodeRecursive(p, *ch, nodeWorld, childCascadeColor, childCascadeOpacity,
+                          collectPickList, projectNodeDepth, childLayoutSize);
     }
 
     if (shouldClip) {
@@ -714,9 +845,29 @@ void SceneViewport::drawNodeVisual(QPainter& p,
             p.drawText(box, flags, qtext);
         }
     }
-    // 7.5 Project / Particle nodes without a resource
-    else if (ct == "ProjectNodeObjectData" || ct == "ParticleObjectData") {
+    // 7.5 Project node / Particle emitter
+    else if (ct == "ProjectNodeObjectData") {
         if (node.fileData.path.empty()) dashedPlaceholder();
+    } else if (ct == "ParticleObjectData") {
+        const auto* snapshot = node.fileData.path.empty()
+                                   ? nullptr
+                                   : assetCache_->getParticleSnapshot(node.fileData.path);
+        if (snapshot && !snapshot->image.isNull() && snapshot->worldSize.width() > 0.0) {
+            // Static representative frame from the .plist, centered on the emitter.
+            p.save();
+            p.setCompositionMode(blendCompositionMode(node.blendSrc, node.blendDst));
+            const double w = snapshot->worldSize.width();
+            const double h = snapshot->worldSize.height();
+            p.drawImage(QRectF(-w * 0.5, -h * 0.5, w, h), snapshot->image);
+            p.restore();
+        } else {
+            // Keep emitter nodes visible/selectable even without a preview.
+            p.setBrush(QColor(160, 175, 210, 30));
+            p.setPen(QPen(QColor(130, 155, 200, 170), 1.0, Qt::DashLine));
+            p.drawEllipse(QPointF(0, 0), 10.0, 10.0);
+            p.drawLine(QPointF(-14, 0), QPointF(14, 0));
+            p.drawLine(QPointF(0, -14), QPointF(0, 14));
+        }
     }
     // 7.6 TextAtlas (fixed-width character grid packed in one row)
     else if (ct == "TextAtlasObjectData") {
@@ -887,6 +1038,22 @@ void SceneViewport::drawSelectionGizmo(QPainter& p) {
                                   kHandleHalfSize * 2.0,
                                   kHandleHalfSize * 2.0));
             }
+
+            // Rotation handle above the top edge (not for the scene root, which has no
+            // editable rotation of its own).
+            if (!selNode->isSceneRoot) {
+                const QPointF topMid = toScreen.map(QPointF(w * 0.5, h));
+                const QPointF knob = rotationHandleScreenPos(targetItem);
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(QColor(79, 156, 255), 1.2));
+                p.drawLine(topMid, knob);
+                p.setBrush(QColor(255, 255, 255));
+                p.setPen(QPen(QColor(40, 110, 220), 1.2));
+                p.drawEllipse(knob, kRotateHandleRadius, kRotateHandleRadius);
+                p.setBrush(Qt::NoBrush);
+                p.setPen(QPen(QColor(40, 110, 220), 1.2));
+                p.drawArc(QRectF(knob.x() - 3.0, knob.y() - 3.0, 6.0, 6.0), 35 * 16, 260 * 16);
+            }
         }
     }
 
@@ -1039,6 +1206,51 @@ int SceneViewport::hitTestResizeHandle(QPointF screenPt, const RenderedItem& sel
         }
     }
     return -1;
+}
+
+QPointF SceneViewport::rotationHandleScreenPos(const RenderedItem& selItem) const {
+    const double w = selItem.effectiveSize.width();
+    const double h = selItem.effectiveSize.height();
+    const QTransform toScreen = selItem.localToWorld * worldToScreenTransform();
+    const QPointF topMid = toScreen.map(QPointF(w * 0.5, h));
+    const QPointF center = toScreen.map(QPointF(w * 0.5, h * 0.5));
+    QPointF dir = topMid - center;
+    const double len = std::hypot(dir.x(), dir.y());
+    dir = len > 1e-3 ? dir / len : QPointF(0.0, -1.0);
+    return topMid + dir * kRotateHandleOffset;
+}
+
+bool SceneViewport::hitTestRotationHandle(QPointF screenPt, const RenderedItem& selItem) const {
+    if (selItem.effectiveSize.width() <= 0.5 && selItem.effectiveSize.height() <= 0.5) {
+        return false;
+    }
+    const QPointF knob = rotationHandleScreenPos(selItem);
+    return QLineF(screenPt, knob).length() <= kRotateHandleRadius + 4.0;
+}
+
+void SceneViewport::drawGuides(QPainter& p) const {
+    if (!doc_) return;
+    p.save();
+    p.setPen(QPen(QColor(0, 198, 235, 190), 1.0, Qt::DashLine));
+    for (double worldX : doc_->verticalGuides()) {
+        const double sx = worldToScreen(QPointF(worldX, 0.0)).x();
+        if (sx >= -1.0 && sx <= width() + 1.0) {
+            p.drawLine(QPointF(sx, 0.0), QPointF(sx, height()));
+        }
+    }
+    for (double worldY : doc_->horizontalGuides()) {
+        const double sy = worldToScreen(QPointF(0.0, worldY)).y();
+        if (sy >= -1.0 && sy <= height() + 1.0) {
+            p.drawLine(QPointF(0.0, sy), QPointF(width(), sy));
+        }
+    }
+    p.restore();
+}
+
+void SceneViewport::clearGuides() {
+    if (!doc_) return;
+    doc_->clearGuides();
+    update();
 }
 
 std::optional<std::vector<int>> SceneViewport::pickTopmostNode(QPointF screenPt) const {
@@ -1267,17 +1479,71 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
 
     if (event->button() != Qt::LeftButton) return;
 
+    // 0. Editor guide lines: drag one out of a ruler, or grab an existing guide.
+    if (showRulers_ && spt.y() < kRulerSize && spt.x() >= kRulerSize) {
+        doc_->horizontalGuides().push_back(screenToWorld(spt).y());
+        activeGuideIndex_ = static_cast<int>(doc_->horizontalGuides().size()) - 1;
+        activeGuideVertical_ = false;
+        dragMode_ = DragMode::MoveGuide;
+        setCursor(Qt::SplitVCursor);
+        update();
+        return;
+    }
+    if (showRulers_ && spt.x() < kRulerSize && spt.y() >= kRulerSize) {
+        doc_->verticalGuides().push_back(screenToWorld(spt).x());
+        activeGuideIndex_ = static_cast<int>(doc_->verticalGuides().size()) - 1;
+        activeGuideVertical_ = true;
+        dragMode_ = DragMode::MoveGuide;
+        setCursor(Qt::SplitHCursor);
+        update();
+        return;
+    }
+    for (int i = 0; i < static_cast<int>(doc_->verticalGuides().size()); ++i) {
+        const double sx = worldToScreen(QPointF(doc_->verticalGuides()[i], 0.0)).x();
+        if (std::fabs(spt.x() - sx) <= 4.0) {
+            activeGuideIndex_ = i;
+            activeGuideVertical_ = true;
+            dragMode_ = DragMode::MoveGuide;
+            setCursor(Qt::SplitHCursor);
+            return;
+        }
+    }
+    for (int i = 0; i < static_cast<int>(doc_->horizontalGuides().size()); ++i) {
+        const double sy = worldToScreen(QPointF(0.0, doc_->horizontalGuides()[i])).y();
+        if (std::fabs(spt.y() - sy) <= 4.0) {
+            activeGuideIndex_ = i;
+            activeGuideVertical_ = false;
+            dragMode_ = DragMode::MoveGuide;
+            setCursor(Qt::SplitVCursor);
+            return;
+        }
+    }
+
     const bool additive = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier |
                                                 Qt::ShiftModifier);
 
-    // 1. Check resize handles on the primary node (single selection only)
+    // 1. Check the rotation knob, then resize handles (single selection only)
     if (doc_->selectionPaths().size() == 1 && doc_->hasSelection() &&
         activeTool_ != ViewportTool::MoveOnly) {
         for (const auto& item : pickItems_) {
             if (item.scenePath == doc_->selectedPath() && !doc_->isNodeLocked(item.scenePath)) {
+                const auto* selNode = doc_->selectedNode();
+                if (selNode && !selNode->isSceneRoot && hitTestRotationHandle(spt, item)) {
+                    const QTransform toScreen = item.localToWorld * worldToScreenTransform();
+                    dragMode_ = DragMode::RotateNode;
+                    dragStartRotationSkew_ = selNode->rotationSkew;
+                    rotatePivotScreen_ = toScreen.map(
+                        QPointF(selNode->anchorPoint.x * item.effectiveSize.width(),
+                                selNode->anchorPoint.y * item.effectiveSize.height()));
+                    rotateStartAngleDeg_ =
+                        std::atan2(spt.y() - rotatePivotScreen_.y(),
+                                   spt.x() - rotatePivotScreen_.x()) *
+                        180.0 / 3.14159265358979323846;
+                    setCursor(Qt::CrossCursor);
+                    return;
+                }
                 int hIdx = hitTestResizeHandle(spt, item);
                 if (hIdx >= 0) {
-                    const auto* selNode = doc_->selectedNode();
                     if (selNode && !selNode->isSceneRoot) {
                         dragMode_ = DragMode::ResizeHandle;
                         activeResizeHandle_ = hIdx;
@@ -1350,6 +1616,17 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
     if (dragMode_ == DragMode::PanCanvas) {
         const QPointF delta = lastCursorScreen_ - dragStartScreen_;
         doc_->setPanOffset(dragStartPan_ + delta);
+        update();
+        return;
+    }
+
+    if (dragMode_ == DragMode::MoveGuide) {
+        const QPointF world = screenToWorld(lastCursorScreen_);
+        auto& guides = activeGuideVertical_ ? doc_->verticalGuides() : doc_->horizontalGuides();
+        if (activeGuideIndex_ >= 0 && activeGuideIndex_ < static_cast<int>(guides.size())) {
+            guides[static_cast<size_t>(activeGuideIndex_)] =
+                activeGuideVertical_ ? world.x() : world.y();
+        }
         update();
         return;
     }
@@ -1455,6 +1732,17 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
                     }
                 }
 
+                // Editor guide lines (world space) act as snap targets too.
+                const QPointF nodeWorldPos = parentWorld.map(
+                    QPointF(entry.startPosition.x, entry.startPosition.y));
+                const QTransform parentWorldInv = parentWorld.inverted();
+                for (double guideX : doc_->verticalGuides()) {
+                    targetXs.push_back(parentWorldInv.map(QPointF(guideX, nodeWorldPos.y())).x());
+                }
+                for (double guideY : doc_->horizontalGuides()) {
+                    targetYs.push_back(parentWorldInv.map(QPointF(nodeWorldPos.x(), guideY)).y());
+                }
+
                 // Snap along X: try aligning the node's left/center/right to each target line.
                 if (!lockX) {
                     double bestDx = snapTol + 1.0;
@@ -1513,6 +1801,27 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
             }
         }
 
+        if (changed) emit documentMutated();
+        update();
+        return;
+    }
+
+    if (dragMode_ == DragMode::RotateNode && doc_->hasSelection()) {
+        const double nowDeg =
+            std::atan2(lastCursorScreen_.y() - rotatePivotScreen_.y(),
+                       lastCursorScreen_.x() - rotatePivotScreen_.x()) *
+            180.0 / 3.14159265358979323846;
+        // Screen angles grow clockwise (Y down) and so does Cocos rotation.
+        const double delta = nowDeg - rotateStartAngleDeg_;
+        double skewX = dragStartRotationSkew_.x + delta;
+        double skewY = dragStartRotationSkew_.y + delta;
+        if (event->modifiers() & Qt::ShiftModifier) {
+            skewX = std::round(skewX / 15.0) * 15.0;
+            skewY = std::round(skewY / 15.0) * 15.0;
+        }
+        const bool changed = doc_->session().setNodeRotationSkew(
+            doc_->selectedPath(), static_cast<float>(skewX), static_cast<float>(skewY),
+            "viewport-rotate");
         if (changed) emit documentMutated();
         update();
         return;
@@ -1587,7 +1896,22 @@ void SceneViewport::mouseMoveEvent(QMouseEvent* event) {
     }
 }
 
-void SceneViewport::mouseReleaseEvent(QMouseEvent* /*event*/) {
+void SceneViewport::mouseReleaseEvent(QMouseEvent* event) {
+    if (dragMode_ == DragMode::MoveGuide && doc_ && activeGuideIndex_ >= 0) {
+        const QPointF pos = event->position();
+        auto& guides = activeGuideVertical_ ? doc_->verticalGuides() : doc_->horizontalGuides();
+        if (activeGuideIndex_ < static_cast<int>(guides.size())) {
+            // Dropping a guide back on its ruler (or outside the canvas) deletes it.
+            const bool droppedOnRuler =
+                activeGuideVertical_ ? pos.x() < kRulerSize : pos.y() < kRulerSize;
+            const bool droppedOutside = !rect().contains(pos.toPoint());
+            if (droppedOnRuler || droppedOutside) {
+                guides.erase(guides.begin() + activeGuideIndex_);
+            }
+        }
+        activeGuideIndex_ = -1;
+    }
+
     const bool hadMarquee = marqueeActive_;
     if (hadMarquee) {
         finishMarqueeSelection();

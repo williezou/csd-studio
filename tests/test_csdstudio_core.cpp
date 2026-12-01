@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -664,6 +665,97 @@ void testMarginEditsMoveNode() {
     assert(session.xmlDocument().source() == originalBytes);
 }
 
+void testAnimationParsingAndSampling() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="anim" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <Animation Duration="30" Speed="2.0000" ActivedAnimationName="intro">
+        <Timeline ActionTag="-118872834" Property="Position">
+          <PointFrame FrameIndex="0" X="0.0000" Y="0.0000">
+            <EasingData Type="0" />
+          </PointFrame>
+          <PointFrame FrameIndex="30" X="100.0000" Y="50.0000">
+            <EasingData Type="0" />
+          </PointFrame>
+        </Timeline>
+        <Timeline ActionTag="-118872834" Property="Alpha">
+          <IntFrame FrameIndex="0" Value="255" />
+          <IntFrame FrameIndex="15" Value="0" />
+        </Timeline>
+        <Timeline ActionTag="-118872834" Property="VisibleForFrame">
+          <BoolFrame FrameIndex="0" Value="True" />
+          <BoolFrame FrameIndex="15" Value="False" />
+        </Timeline>
+        <Timeline ActionTag="-118872834" Property="Scale">
+          <ScaleFrame FrameIndex="7" X="1.0000" Y="1.0000" />
+          <ScaleFrame FrameIndex="10" X="2.0000" Y="3.0000" Tween="False" />
+        </Timeline>
+      </Animation>
+      <AnimationList>
+        <AnimationInfo Name="intro" StartIndex="0" EndIndex="30" />
+        <AnimationInfo Name="loop" StartIndex="10" EndIndex="30" />
+      </AnimationList>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="label" ActionTag="-118872834" Tag="2" ctype="TextObjectData">
+            <Size X="800.0000" Y="140.0000" />
+            <Position X="0.0000" Y="0.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    std::string err;
+    assert(session.loadFromString(fixture, "", &err) && err.empty());
+    const AnimationData& anim = session.animation();
+    assert(anim.present);
+    assert(anim.duration == 30);
+    assert(std::fabs(anim.speed - 2.0f) < 1e-4f);
+    assert(anim.activeName == "intro");
+    assert(anim.tracks.size() == 4);
+    assert(anim.clips.size() == 2);
+    assert(anim.clips[0].name == "intro" && anim.clips[0].startIndex == 0 &&
+           anim.clips[0].endIndex == 30);
+    assert(anim.clips[1].name == "loop" && anim.clips[1].startIndex == 10);
+
+    const std::vector<int> keys = anim.keyFrames();
+    assert((keys == std::vector<int>{0, 7, 10, 15, 30}));
+
+    // Linear interpolation inside the Position track (0 -> 30).
+    auto at5 = anim.sample(5);
+    assert(at5.count(-118872834) == 1);
+    const NodeAnimSample& s5 = at5[-118872834];
+    assert(s5.hasPosition);
+    assert(std::fabs(s5.position.x - 100.0f * 5.0f / 30.0f) < 1e-3f);
+    assert(std::fabs(s5.position.y - 50.0f * 5.0f / 30.0f) < 1e-3f);
+    // Alpha 255 -> 0 across 0..15.
+    assert(s5.hasAlpha && s5.alpha == 170);
+    assert(s5.hasVisible && s5.visible);
+    // Tween="False" on the first scale key holds it until frame 10.
+    assert(s5.hasScale);
+    assert(s5.scale.x == 1.0f && s5.scale.y == 1.0f);
+
+    // At frame 15 every track collapses to its latest key at/before 15.
+    auto at15 = anim.sample(15);
+    const NodeAnimSample& s15 = at15[-118872834];
+    assert(s15.hasAlpha && s15.alpha == 0);
+    assert(s15.hasVisible && !s15.visible);
+    assert(s15.hasScale && s15.scale.x == 2.0f && s15.scale.y == 3.0f);
+    assert(std::fabs(s15.position.x - 50.0f) < 1e-3f);
+
+    // Past the end clamps to the last key; a document without <Animation> is empty.
+    auto at99 = anim.sample(99);
+    assert(std::fabs(at99[-118872834].position.x - 100.0f) < 1e-3f);
+    assert(!anim.sample(0).empty());
+    assert(!AnimationData{}.present);
+    assert(AnimationData{}.sample(0).empty());
+}
+
 void testRealRepositoryCsdRoundtrip() {
     // Optional corpus sweep: when a Cocos Studio workspace is discoverable (set
     // COCOS_STUDIO_ROOT or keep a sibling `cocosstudio/` tree), parse every .csd read-only
@@ -708,6 +800,7 @@ int main() {
     testClipboardPasteAcrossDocuments();
     testContainerScrollProperties();
     testMarginEditsMoveNode();
+    testAnimationParsingAndSampling();
     testRealRepositoryCsdRoundtrip();
     std::cout << "[test_csdstudio_core] All tests passed!\n";
     return 0;

@@ -9,6 +9,7 @@
 
 #include "core/scene/SceneModel.h"
 #include "core/workspace/WorkspacePaths.h"
+#include "renderer/ParticleSystem.h"
 #include "renderer/PlistAtlas.h"
 
 namespace csdstudio::renderer {
@@ -55,20 +56,32 @@ public:
     // Loads and caches a referenced ProjectNode .csd session (read-only).
     const csdstudio::core::CsdEditorSession* getProjectNodeCsd(const std::string& relativeCsdPath);
 
+    // Parses a Cocos particle .plist (Emitter Node's FileData) and renders a
+    // deterministic static snapshot used by the editor canvas.
+    const ParticleSystemDesc* getParticleSystem(const std::string& plistRelPath);
+    const ParticleSnapshot* getParticleSnapshot(const std::string& plistRelPath);
+
 private:
+    struct CachedImage {
+        QImage image;
+        qint64 stamp = -1; // source file mtime/size (or plist+texture stamp)
+    };
     struct ParsedPlist {
         PlistAtlas atlas;
+        qint64 stamp = -1; // plist + its texture file stamp
     };
 
     const ParsedPlist* loadPlist(const std::string& plistRelPath);
 
     csdstudio::core::WorkspacePaths paths_;
-    std::unordered_map<std::string, QImage> imageCache_;
+    std::unordered_map<std::string, CachedImage> imageCache_;
     std::unordered_map<std::string, QImage> tintedCache_;
     std::unordered_map<std::string, ParsedPlist> plistCache_;
     std::unordered_map<std::string, QString> fontFamilyCache_;
     std::unordered_map<std::string, std::unique_ptr<BmFontAtlas>> bmFontCache_;
     std::unordered_map<std::string, std::unique_ptr<csdstudio::core::CsdEditorSession>> subCsdCache_;
+    std::unordered_map<std::string, ParticleSystemDesc> particleCache_;
+    std::unordered_map<std::string, ParticleSnapshot> particleSnapshotCache_;
 };
 
 } // namespace csdstudio::renderer
