@@ -84,6 +84,7 @@ int main(int argc, char* argv[]) {
     bool smokeDropCommit = true;
     bool smokeContextMenu = false;
     bool smokeHelpMenu = false;
+    bool smokeTimeline = false;
     bool smokeSkewSet = false;
     double smokeSkewX = 0.0;
     double smokeSkewY = 0.0;
@@ -133,6 +134,8 @@ int main(int argc, char* argv[]) {
             smokeContextMenu = true;
         } else if (arg == QLatin1String("--smoke-help-menu")) {
             smokeHelpMenu = true;
+        } else if (arg == QLatin1String("--smoke-timeline")) {
+            smokeTimeline = true;
         } else if (arg == QLatin1String("--smoke-preview") && i + 1 < argc) {
             smokePreviewDevice = QString::fromLocal8Bit(argv[++i]);
         } else if (arg == QLatin1String("--smoke-export-csb") && i + 1 < argc) {
@@ -161,9 +164,13 @@ int main(int argc, char* argv[]) {
     if (!smokeLayout.isEmpty()) {
         win.applyLayoutPresetForSmoke(smokeLayout);
     }
+    if (smokeTimeline) {
+        win.showTimelineForSmoke();
+    }
     // Automated runs must not overwrite the user's remembered window layout.
     if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || smokeHelpMenu ||
-        !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() || !smokeCreates.isEmpty() ||
+        smokeTimeline || !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() ||
+        !smokeCreates.isEmpty() ||
         !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty() ||
         !smokeAtlasPlist.isEmpty() || smokeAtlasClickRow >= 0 || !smokeImageViewer.isEmpty() ||
         !smokePreviewDevice.isEmpty() || !smokeExportCsbDir.isEmpty()) {

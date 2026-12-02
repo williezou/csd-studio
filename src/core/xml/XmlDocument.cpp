@@ -449,6 +449,39 @@ BytePatch XmlDocument::makeInsertChildElementPatch(const XmlElement& parentEl,
                      "<Children>" + lineEnding_ + elementText + lineEnding_ + "</Children>"};
 }
 
+std::string XmlDocument::directChildIndent(const XmlElement& parentEl) const {
+    if (!parentEl.children.empty()) {
+        return lineIndentAt(parentEl.children.front()->openStart);
+    }
+    return lineIndentAt(parentEl.openStart) + "  ";
+}
+
+BytePatch XmlDocument::makeInsertElementPatch(const XmlElement& parentEl,
+                                              const std::string& elementText,
+                                              int insertIndex) const {
+    if (parentEl.selfClosing) {
+        size_t slashPos = parentEl.openEnd - 2;
+        if (slashPos > parentEl.openStart && source_[slashPos - 1] == ' ') {
+            --slashPos;
+        }
+        const std::string parentIndent = lineIndentAt(parentEl.openStart);
+        const std::string replacement = ">" + lineEnding_ + elementText + lineEnding_ +
+                                        parentIndent + "</" + parentEl.name + ">";
+        return BytePatch{slashPos, parentEl.openEnd, replacement};
+    }
+
+    if (insertIndex >= 0 && static_cast<size_t>(insertIndex) < parentEl.children.size()) {
+        const size_t lineStart = lineStartOf(source_, parentEl.children[static_cast<size_t>(insertIndex)]->openStart);
+        return BytePatch{lineStart, lineStart, elementText + lineEnding_};
+    }
+
+    const size_t lineStart = lineStartOf(source_, parentEl.closeStart);
+    if (isOnlyHorizontalWs(source_, lineStart, parentEl.closeStart)) {
+        return BytePatch{lineStart, lineStart, elementText + lineEnding_};
+    }
+    return BytePatch{parentEl.closeStart, parentEl.closeStart, elementText + lineEnding_};
+}
+
 BytePatch XmlDocument::makeRemoveElementPatch(const XmlElement& el) const {
     const size_t elementEnd = el.selfClosing ? el.openEnd : el.closeEnd;
 

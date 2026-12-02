@@ -186,6 +186,13 @@ struct CsdHeaderInfo {
 // <AnimationList> naming frame ranges; each <Timeline ActionTag Property>
 // holds key frames.
 // ---------------------------------------------------------------------------
+// Interpolation curve of a key frame, mirroring cocos2d-x tweenfunc::TweenType.
+// type == -1 selects a custom cubic bezier whose Y values are read from `points`.
+struct AnimEasing {
+    int type = 0; // 0 = Linear, 1..30 = built-in curves, -1 = custom bezier
+    std::vector<Vec2f> points; // custom curve control points (usually 4)
+};
+
 struct AnimKeyFrame {
     int frameIndex = 0;
     bool tween = true;
@@ -193,12 +200,32 @@ struct AnimKeyFrame {
     int value = 0;            // Alpha / ZOrder (IntFrame)
     bool boolValue = true;    // VisibleForFrame (BoolFrame)
     ColorRGBA color;          // CColor (ColorFrame child <Color .../>)
+    AnimEasing easing;        // <EasingData Type Points> child of the frame
 };
 
 struct AnimTrack {
     long actionTag = 0;
     std::string property; // "Position", "Scale", "RotationSkew", "Alpha", "CColor", "VisibleForFrame", ...
     std::vector<AnimKeyFrame> frames; // sorted by frameIndex
+};
+
+// Identifies one key frame on one Timeline; used by multi-key timeline edits.
+struct AnimKeyRef {
+    long actionTag = 0;
+    std::string property;
+    int frame = 0;
+};
+
+inline bool operator==(const AnimKeyRef& a, const AnimKeyRef& b) {
+    return a.actionTag == b.actionTag && a.frame == b.frame && a.property == b.property;
+}
+
+// Full key-frame state used when pasting/duplicating keys. applyEasing is false
+// for "key current value" edits so an existing motion curve is preserved.
+struct AnimKeyFrameEdit {
+    AnimKeyRef ref;
+    AnimKeyFrame key;
+    bool applyEasing = false;
 };
 
 struct AnimClipRange {
@@ -236,7 +263,15 @@ struct AnimationData {
 
     // Union of key-frame indices across all tracks (used for keyframe navigation).
     std::vector<int> keyFrames() const;
+
+    // Track helpers used by the timeline editor.
+    const AnimTrack* findTrack(long actionTag, const std::string& property) const;
+    const AnimKeyFrame* findKeyFrame(long actionTag, const std::string& property, int frame) const;
 };
+
+// Evaluates a tween curve at normalized progress t in [0, 1], matching cocos2d-x
+// tweenfunc::tweenTo (including custom bezier Y-only control points).
+float evaluateEasing(const AnimEasing& easing, float t);
 
 // High-level editing session for one open .csd document:
 // owns XmlDocument + UndoStack + extracted SceneNode hierarchy.
@@ -260,6 +295,8 @@ public:
     const SceneNode* nodeAt(const std::vector<int>& scenePath) const;
     const SceneNode* parentOf(const std::vector<int>& scenePath) const;
     const SceneNode* findByName(const std::string& nodeName) const;
+    // Finds the first node whose ActionTag matches (timeline tracks are keyed by it).
+    const SceneNode* findByActionTag(long actionTag) const;
 
     // Undo / Redo
     bool canUndo() const { return undoStack_.canUndo(); }
@@ -338,6 +375,73 @@ public:
     bool setNodeResource(const std::vector<int>& scenePath,
                          const std::string& resourceChildTag,
                          const ResourceSpec& spec);
+
+    // ---------------------------------------------------------------------
+    // Timeline animation editing (byte-exact, fully undoable):
+    // Supports Position / Scale / RotationSkew / AnchorPoint / Alpha / ZOrder /
+    // VisibleForFrame / CColor tracks. Missing <Animation>, <Timeline> and
+    // <AnimationList> blocks are created on demand (Duration defaults to 30).
+    // ---------------------------------------------------------------------
+    bool setAnimationKeyFrame(long actionTag,
+                              const std::string& property,
+                              int frameIndex,
+                              Vec2f value,
+                              bool tween = true);
+    bool setAnimationKeyFrameInt(long actionTag,
+                                 const std::string& property,
+                                 int frameIndex,
+                                 int value,
+                                 bool tween = true);
+    bool setAnimationKeyFrameBool(long actionTag,
+                                  const std::string& property,
+                                  int frameIndex,
+                                  bool value,
+                                  bool tween = true);
+    bool setAnimationKeyFrameColor(long actionTag,
+                                   const std::string& property,
+                                   int frameIndex,
+                                   ColorRGBA color,
+                                   bool tween = true);
+    bool setAnimationKeyFrameTween(long actionTag,
+                                   const std::string& property,
+                                   int frameIndex,
+                                   bool tween);
+    bool setAnimationKeyFrameEasing(long actionTag,
+                                    const std::string& property,
+                                    int frameIndex,
+                                    int easingType,
+                                    const std::vector<Vec2f>& points);
+    bool moveAnimationKeyFrame(long actionTag,
+                               const std::string& property,
+                               int fromFrame,
+                               int toFrame);
+    bool removeAnimationKeyFrame(long actionTag,
+                                 const std::string& property,
+                                 int frameIndex);
+    bool removeAnimationTrack(long actionTag, const std::string& property);
+
+    // Multi-key edits performed as one undo step (timeline multi-selection).
+    // moveAnimationKeyFrames moves every key by frameDelta; when overwrite is
+    // true a key already at a destination frame is replaced (Spine behaviour).
+    bool moveAnimationKeyFrames(const std::vector<AnimKeyRef>& keys,
+                                int frameDelta,
+                                bool overwrite = true);
+    bool removeAnimationKeyFrames(const std::vector<AnimKeyRef>& keys);
+    bool setAnimationKeyFramesTween(const std::vector<AnimKeyRef>& keys, bool tween);
+    bool setAnimationKeyFramesEasing(const std::vector<AnimKeyRef>& keys,
+                                     int easingType,
+                                     const std::vector<Vec2f>& points);
+    // Upserts full key-frame state (paste/duplicate) as one undo step.
+    bool setAnimationKeyFrames(const std::vector<AnimKeyFrameEdit>& keys,
+                               const std::string& label = "");
+
+    bool setAnimationDuration(int duration);
+    bool setAnimationSpeed(float speed);
+    // Renames an existing clip, or creates the clip when `oldName` does not exist.
+    bool renameAnimationClip(const std::string& oldName, const std::string& newName);
+    bool addAnimationClip(const std::string& name, int startIndex, int endIndex);
+    bool removeAnimationClip(const std::string& name);
+    bool setActiveAnimationClip(const std::string& name);
 
     // Multi-node edits applied as a single undo step (inspector batch editing).
     bool setNodesAttr(const std::vector<std::vector<int>>& scenePaths,
@@ -429,6 +533,8 @@ private:
     bool applyBatchNodeOps(const std::vector<NodeOpsSpec>& batch,
                            const std::string& label,
                            const std::string& mergeKey);
+
+    bool commitAnimationEdit(XmlDocument&& doc, UndoStep&& step, bool anyChanged);
 
     void rebuildSceneTree();
 

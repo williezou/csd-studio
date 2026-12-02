@@ -153,6 +153,7 @@ void MainWindow::setupCenterWorkspace() {
         inspectorPanel_->refreshInspector(true);
     });
     connect(viewport_, &SceneViewport::documentMutated, this, [this]() {
+        timelinePanel_->disablePreview();
         inspectorPanel_->refreshInspector(false);
         updateWindowAndTabTitles();
     });
@@ -233,6 +234,19 @@ void MainWindow::setupDockPanels() {
         viewport_->clearAnimationPreview();
         viewport_->update();
     });
+    connect(timelinePanel_, &TimelinePanel::documentEdited, this, [this]() {
+        viewport_->update();
+        updateWindowAndTabTitles();
+    });
+    connect(timelinePanel_, &TimelinePanel::nodeActivated, this,
+            [this](const std::vector<int>& scenePath) {
+                auto* doc = activeDocument();
+                if (!doc || !doc->session().nodeAt(scenePath)) return;
+                doc->setSelection(scenePath);
+                hierarchyPanel_->syncSelectionFromDocument();
+                inspectorPanel_->refreshInspector(true);
+                viewport_->update();
+            });
 
     // Wire panel signals
     connect(resourcePanel_, &ResourcePanel::csdFileActivated, this, &MainWindow::openCsdFile);
@@ -328,6 +342,7 @@ void MainWindow::setupDockPanels() {
             });
 
     connect(inspectorPanel_, &InspectorPanel::propertyEdited, this, [this]() {
+        timelinePanel_->disablePreview();
         hierarchyPanel_->refreshTree();
         viewport_->update();
         updateWindowAndTabTitles();
@@ -758,6 +773,10 @@ void MainWindow::applyLayoutPresetForSmoke(const QString& presetName) {
     } else {
         applyRecommendedLayout();
     }
+}
+
+void MainWindow::showTimelineForSmoke() {
+    timelineDock_->raise();
 }
 
 bool MainWindow::simulateWidgetDropForSmoke(const QString& ctype, double viewportX, double viewportY,

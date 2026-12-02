@@ -48,6 +48,7 @@ public:
     void openHierarchyContextMenuForSmoke();
     void openHelpMenuForSmoke();
     void applyLayoutPresetForSmoke(const QString& presetName);
+    void showTimelineForSmoke();
     // Drops `ctype` at a viewport-local screen point exactly like a real drag would
     // (commit=false only paints the dashed drop preview).
     bool simulateWidgetDropForSmoke(const QString& ctype, double viewportX, double viewportY,

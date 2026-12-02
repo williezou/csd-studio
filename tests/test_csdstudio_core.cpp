@@ -757,6 +757,179 @@ void testAnimationParsingAndSampling() {
     assert(AnimationData{}.sample(0).empty());
 }
 
+void testAnimationEditingAndEasing() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="edit" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Sp" ActionTag="101" Tag="2" ctype="SpriteObjectData">
+            <Size X="64.0000" Y="64.0000" />
+            <Position X="0.0000" Y="0.0000" />
+            <Scale ScaleX="1.0000" ScaleY="1.0000" />
+            <CColor A="255" R="255" G="255" B="255" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    assert(session.loadFromString(fixture));
+    const std::string originalBytes = session.xmlDocument().source();
+    assert(!session.animation().present);
+    assert(session.findByActionTag(101) != nullptr);
+
+    // Creating the first key frame creates <Animation>, <Timeline> and the frame.
+    assert(session.setAnimationKeyFrame(101, "Position", 0, {0.0f, 0.0f}));
+    assert(session.setAnimationKeyFrame(101, "Position", 10, {100.0f, 0.0f}));
+    assert(session.setAnimationKeyFrameInt(101, "Alpha", 0, 255));
+    assert(session.setAnimationKeyFrameInt(101, "Alpha", 10, 0));
+    assert(session.setAnimationKeyFrameBool(101, "VisibleForFrame", 0, true));
+    assert(session.setAnimationKeyFrameColor(101, "CColor", 0, ColorRGBA{255, 0, 0, 255}));
+
+    const AnimationData& anim = session.animation();
+    assert(anim.present);
+    assert(anim.duration == 30);
+    assert(anim.tracks.size() == 4);
+    assert(anim.findTrack(101, "Position") != nullptr);
+    assert(anim.findKeyFrame(101, "Position", 10) != nullptr);
+    assert(anim.sample(5).at(101).position.x == 50.0f);
+    assert(anim.sample(5).at(101).alpha == 127);
+
+    // Built-in curve: cubic ease-in (Type=7) at halfway => 0.125.
+    assert(session.setAnimationKeyFrameEasing(101, "Position", 0, 7, {}));
+    assert(std::fabs(anim.sample(5).at(101).position.x - 12.5f) < 1e-3f);
+
+    // Custom bezier: Y control points 0, 0, 0, 1 also give 0.125 at halfway.
+    assert(session.setAnimationKeyFrameEasing(
+        101, "Position", 0, -1,
+        {Vec2f{0.0f, 0.0f}, Vec2f{0.33f, 0.0f}, Vec2f{0.66f, 0.0f}, Vec2f{1.0f, 1.0f}}));
+    const std::string& xml = session.xmlDocument().source();
+    assert(xml.find("<EasingData Type=\"-1\">") != std::string::npos);
+    assert(xml.find("<PointF X=\"1.0000\" Y=\"1.0000\" />") != std::string::npos);
+    assert(std::fabs(session.animation().sample(5).at(101).position.x - 12.5f) < 1e-3f);
+
+    // Direct evaluator parity with cocos2d-x tweenfunc.
+    assert(std::fabs(evaluateEasing(AnimEasing{0, {}}, 0.5f) - 0.5f) < 1e-5f);
+    AnimEasing cubic;
+    cubic.type = 7;
+    assert(std::fabs(evaluateEasing(cubic, 0.5f) - 0.125f) < 1e-5f);
+    AnimEasing custom;
+    custom.type = -1;
+    custom.points = {Vec2f{0.0f, 0.0f}, Vec2f{0.33f, 0.0f}, Vec2f{0.66f, 0.0f},
+                     Vec2f{1.0f, 1.0f}};
+    assert(std::fabs(evaluateEasing(custom, 0.5f) - 0.125f) < 1e-5f);
+
+    // Disabling tween holds the previous key.
+    assert(session.setAnimationKeyFrameTween(101, "Position", 0, false));
+    assert(session.animation().sample(5).at(101).position.x == 0.0f);
+    assert(session.setAnimationKeyFrameTween(101, "Position", 0, true));
+
+    // Moving a key beyond Duration bumps Duration; refusals never overwrite keys.
+    assert(!session.moveAnimationKeyFrame(101, "Position", 10, 0));
+    assert(session.moveAnimationKeyFrame(101, "Position", 10, 40));
+    assert(session.animation().duration == 40);
+    assert(session.animation().findKeyFrame(101, "Position", 40) != nullptr);
+
+    // Clip naming: create, activate, then rename the active clip.
+    assert(session.addAnimationClip("intro", 0, 40));
+    assert(session.animation().activeName == "intro");
+    assert(session.renameAnimationClip("intro", "idle"));
+    assert(session.animation().clips.size() == 1);
+    assert(session.animation().clips[0].name == "idle");
+    assert(session.animation().activeName == "idle");
+    assert(session.setAnimationDuration(60));
+    assert(session.setAnimationSpeed(2.0f));
+    assert(session.animation().duration == 60);
+    assert(std::fabs(session.animation().speed - 2.0f) < 1e-4f);
+
+    // Deleting the last frame drops its track.
+    assert(session.removeAnimationKeyFrame(101, "CColor", 0));
+    assert(session.animation().findTrack(101, "CColor") == nullptr);
+
+    // ---- Multi-key timeline operations (one undo step each) ----
+    assert(session.setAnimationKeyFrame(101, "Position", 15, {50.0f, 0.0f}));
+    assert(session.setAnimationKeyFrame(101, "Position", 20, {60.0f, 0.0f}));
+    const std::string beforeBatch = session.xmlDocument().source();
+
+    // Refusals are atomic: no bytes change.
+    const std::string beforeRefused = session.xmlDocument().source();
+    assert(!session.moveAnimationKeyFrames({{101, "Position", 15}}, 5, false));
+    assert(!session.moveAnimationKeyFrames({{101, "Position", 15}}, -20, true));
+    assert(session.xmlDocument().source() == beforeRefused);
+
+    // Moving right vacates destinations first; 15 -> 20 overwrites the key at 20.
+    assert(session.moveAnimationKeyFrames(
+        {{101, "Position", 0}, {101, "Position", 15}}, 5, true));
+    assert(session.animation().findKeyFrame(101, "Position", 0) == nullptr);
+    assert(session.animation().findKeyFrame(101, "Position", 5) != nullptr);
+    assert(session.animation().findKeyFrame(101, "Position", 15) == nullptr);
+    const AnimKeyFrame* movedKey =
+        session.animation().findKeyFrame(101, "Position", 20);
+    assert(movedKey != nullptr);
+    assert(std::fabs(movedKey->value2.x - 50.0f) < 1e-4f);
+    assert(session.undo());
+    assert(session.xmlDocument().source() == beforeBatch);
+
+    // Moving left processes keys in ascending order (analogous vacate direction).
+    assert(session.moveAnimationKeyFrames(
+        {{101, "Position", 15}, {101, "Position", 20}}, -10, true));
+    assert(session.animation().findKeyFrame(101, "Position", 15) == nullptr);
+    assert(session.animation().findKeyFrame(101, "Position", 20) == nullptr);
+    assert(session.animation().findKeyFrame(101, "Position", 5) != nullptr);
+    assert(session.animation().findKeyFrame(101, "Position", 10) != nullptr);
+    assert(session.undo());
+    assert(session.xmlDocument().source() == beforeBatch);
+
+    // Batch delete removes every selected key in one step.
+    assert(session.removeAnimationKeyFrames(
+        {{101, "Position", 0}, {101, "Position", 20}}));
+    assert(session.animation().findKeyFrame(101, "Position", 0) == nullptr);
+    assert(session.animation().findKeyFrame(101, "Position", 20) == nullptr);
+    assert(session.undo());
+
+    // Batch tween / easing apply to all selected keys.
+    assert(session.setAnimationKeyFramesTween(
+        {{101, "Position", 15}, {101, "Position", 20}}, false));
+    assert(!session.animation().findKeyFrame(101, "Position", 15)->tween);
+    assert(!session.animation().findKeyFrame(101, "Position", 20)->tween);
+    assert(session.undo());
+    assert(session.setAnimationKeyFramesEasing(
+        {{101, "Position", 15}, {101, "Position", 20}}, 7, {}));
+    assert(session.animation().findKeyFrame(101, "Position", 15)->easing.type == 7);
+    assert(session.animation().findKeyFrame(101, "Position", 20)->easing.type == 7);
+    assert(session.undo());
+
+    // Upsert with applyEasing mirrors paste: full value + curve state.
+    AnimKeyFrameEdit pasted;
+    pasted.ref = {101, "Position", 25};
+    pasted.key.value2 = {77.0f, 88.0f};
+    pasted.key.tween = false;
+    pasted.key.easing.type = -1;
+    pasted.key.easing.points = {Vec2f{0.0f, 0.0f}, Vec2f{0.33f, 0.0f},
+                                Vec2f{0.66f, 0.0f}, Vec2f{1.0f, 1.0f}};
+    pasted.applyEasing = true;
+    assert(session.setAnimationKeyFrames({pasted}));
+    const AnimKeyFrame* pastedKey =
+        session.animation().findKeyFrame(101, "Position", 25);
+    assert(pastedKey != nullptr);
+    assert(std::fabs(pastedKey->value2.x - 77.0f) < 1e-4f);
+    assert(!pastedKey->tween);
+    assert(pastedKey->easing.type == -1);
+    assert(session.xmlDocument().source().find("<EasingData Type=\"-1\">") !=
+           std::string::npos);
+    assert(session.undo());
+
+    // Undo everything back to the exact original bytes.
+    while (session.undo()) {
+    }
+    assert(session.xmlDocument().source() == originalBytes);
+}
+
 void testProjectNodeDropCreation() {
     CsdEditorSession session;
     assert(session.loadFromString(kFixtureCsd));
@@ -939,6 +1112,7 @@ void testRealRepositoryCsdRoundtrip() {
 
     size_t totalFiles = 0;
     size_t totalSceneNodes = 0;
+    size_t editedAnimations = 0;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(paths.csdRoot())) {
         if (!entry.is_regular_file() || entry.path().extension() != ".csd") continue;
         ++totalFiles;
@@ -949,9 +1123,44 @@ void testRealRepositoryCsdRoundtrip() {
             assert(false);
         }
         totalSceneNodes += s.sceneNodeCount();
+
+        // Animation editing must round-trip byte-exactly on real files: creating or
+        // updating a key on frame 0, then undo, must restore the original bytes.
+        const std::string original = s.xmlDocument().source();
+        const long rootTag = s.sceneRoot() ? s.sceneRoot()->actionTag : 0;
+        if (s.setAnimationKeyFrame(rootTag, "Position", 0, {1.0f, 2.0f})) {
+            ++editedAnimations;
+            assert(s.animation().present);
+            while (s.undo()) {
+            }
+            if (s.xmlDocument().source() != original) {
+                std::cerr << "[FAIL] animation key round-trip: " << entry.path() << "\n";
+                assert(false);
+            }
+        }
+        // Replacing an existing key's easing exercises every real frame tag.
+        if (s.animation().present && !s.animation().tracks.empty()) {
+            const auto& track = s.animation().tracks.front();
+            if (!track.frames.empty()) {
+                const int firstFrame = track.frames.front().frameIndex;
+                if (s.setAnimationKeyFrameEasing(
+                        track.actionTag, track.property, firstFrame, -1,
+                        {Vec2f{0.0f, 0.0f}, Vec2f{0.33f, 0.0f},
+                         Vec2f{0.66f, 1.0f}, Vec2f{1.0f, 1.0f}})) {
+                    while (s.undo()) {
+                    }
+                    if (s.xmlDocument().source() != original) {
+                        std::cerr << "[FAIL] animation easing round-trip: " << entry.path()
+                                  << "\n";
+                        assert(false);
+                    }
+                }
+            }
+        }
     }
     std::cout << "[test_csdstudio_core] Verified " << totalFiles << " CSD files ("
-              << totalSceneNodes << " pure scene nodes) with 0 errors.\n";
+              << totalSceneNodes << " pure scene nodes, " << editedAnimations
+              << " animation edits) with 0 errors.\n";
 }
 
 } // namespace
@@ -971,6 +1180,7 @@ int main() {
     testContainerScrollProperties();
     testMarginEditsMoveNode();
     testAnimationParsingAndSampling();
+    testAnimationEditingAndEasing();
     testProjectNodeDropCreation();
     testCsdJsonSerializerAndBatchJson();
     testRealRepositoryCsdRoundtrip();

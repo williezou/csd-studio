@@ -89,6 +89,16 @@ public:
                                           const std::string& elementText,
                                           int insertIndex = -1) const;
 
+    // Inserts `elementText` (already indented, no trailing line break) as a direct child of
+    // `parentEl` (no <Children> wrapper), expanding a self-closing parent when needed.
+    // `insertIndex` >= 0 inserts before that child index; -1 appends at the end.
+    BytePatch makeInsertElementPatch(const XmlElement& parentEl,
+                                     const std::string& elementText,
+                                     int insertIndex = -1) const;
+
+    // Indentation a newly inserted direct child element of `parentEl` should use.
+    std::string directChildIndent(const XmlElement& parentEl) const;
+
     // Deletes the element together with its leading indentation and its own trailing line break
     // when the element occupies whole lines. Inverse patch restores the exact removed bytes.
     BytePatch makeRemoveElementPatch(const XmlElement& el) const;

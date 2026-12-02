@@ -77,8 +77,12 @@ add_executable(CSDStudio
     src/app/panels/OutputPanel.cpp
     src/app/panels/TimelinePanel.h
     src/app/panels/TimelinePanel.cpp
+    src/app/panels/TimelineTrackView.h
+    src/app/panels/TimelineTrackView.cpp
     src/app/ImageViewerDialog.h
     src/app/ImageViewerDialog.cpp
+    src/app/EasingDialog.h
+    src/app/EasingDialog.cpp
     src/app/Scale9EditorDialog.h
     src/app/Scale9EditorDialog.cpp
     src/app/atlas/SpriteSheetDocument.h
@@ -217,6 +221,21 @@ target_link_libraries(test_resource_panel PRIVATE
 )
 add_test(NAME test_resource_panel COMMAND test_resource_panel)
 set_tests_properties(test_resource_panel PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
+add_executable(test_timeline_track_view
+    tests/test_timeline_track_view.cpp
+    src/app/panels/TimelineTrackView.cpp
+)
+target_include_directories(test_timeline_track_view PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_timeline_track_view PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Widgets
+)
+add_test(NAME test_timeline_track_view COMMAND test_timeline_track_view)
+set_tests_properties(test_timeline_track_view PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 )
 
