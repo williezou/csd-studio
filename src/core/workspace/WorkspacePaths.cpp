@@ -96,7 +96,7 @@ fs::path WorkspacePaths::toCsbPath(const fs::path& csdFile) const {
     std::error_code ec;
     fs::path absCsd = fs::weakly_canonical(csdFile, ec);
     fs::path rel = fs::relative(absCsd, csdRoot_, ec);
-    if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0) {
+    if (!ec && !rel.empty() && rel.generic_u8string().rfind("..", 0) != 0) {
         fs::path out = csbRoot_ / rel;
         out.replace_extension(".csb");
         return out;
@@ -110,7 +110,7 @@ fs::path WorkspacePaths::toCsbPath(const fs::path& csdFile, const fs::path& csbR
     std::error_code ec;
     fs::path absCsd = fs::weakly_canonical(csdFile, ec);
     fs::path rel = fs::relative(absCsd, csdRoot_, ec);
-    if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0) {
+    if (!ec && !rel.empty() && rel.generic_u8string().rfind("..", 0) != 0) {
         fs::path out = csbRoot / rel;
         out.replace_extension(".csb");
         return out;
@@ -162,7 +162,7 @@ std::string WorkspacePaths::toRelativeAssetPath(const fs::path& absFile) const {
     fs::path canon = fs::weakly_canonical(absFile, ec);
     for (const fs::path& base : {csdRoot_, csbRoot_}) {
         fs::path rel = fs::relative(canon, base, ec);
-        if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0) {
+        if (!ec && !rel.empty() && rel.generic_u8string().rfind("..", 0) != 0) {
             return pathToGenericUtf8(rel);
         }
     }

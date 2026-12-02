@@ -62,7 +62,7 @@ QString atlasOutputBasePath(const SpriteSheetDocument& document,
     if (!csdRoot.empty() && !csbRoot.empty()) {
         ec.clear();
         const std::filesystem::path relative = std::filesystem::relative(fallbackCsi, csdRoot, ec);
-        if (!ec && !relative.empty() && relative.generic_string().rfind("..", 0) != 0) {
+        if (!ec && !relative.empty() && relative.generic_u8string().rfind("..", 0) != 0) {
             base = csbRoot / relative;
         }
     }
