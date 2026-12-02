@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
     // Isolate QSettings from the user's real configuration.
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
-                       QString::fromStdString((root / "settings").string()));
+                       QString::fromStdString((root / "settings").u8string()));
 
     WorkspacePaths paths(projectDir);
     assert(paths.csdRoot() == fs::weakly_canonical(root / "cocosstudio"));
@@ -84,11 +84,11 @@ int main(int argc, char** argv) {
     assert(QFileInfo(cfgs.front()).fileName() == QStringLiteral("alpha.cfg"));
 
     const ProjectSettings directA =
-        readProjectCfg(QString::fromStdString(cfgA.string()));
+        readProjectCfg(QString::fromStdString(cfgA.u8string()));
     assert(directA.exportFormat == ExportFormat::Csb);
 
     const ProjectSettings direct =
-        readProjectCfg(QString::fromStdString(cfgB.string()));
+        readProjectCfg(QString::fromStdString(cfgB.u8string()));
     assert(direct.designResolution == QSize(960, 640));
     assert(direct.publishDirectory == QStringLiteral("res1/"));
     assert(direct.exportFormat == ExportFormat::Json);
@@ -97,7 +97,7 @@ int main(int argc, char** argv) {
     const auto future = fs::file_time_type::clock::now() + std::chrono::hours(1);
     fs::last_write_time(projectDir / "beta.ccs", future);
     ProjectSettings loaded = loadProjectSettings(paths);
-    assert(loaded.cfgPath == QString::fromStdString(cfgB.string()));
+    assert(loaded.cfgPath == QString::fromStdString(cfgB.generic_u8string()));
     assert(loaded.exportFormat == ExportFormat::Json);
 
     // Writing patches SolutionSize, PublishDirectory and CustomSerializer while preserving the rest.
@@ -115,15 +115,15 @@ int main(int argc, char** argv) {
 
     // The chosen .cfg and values round-trip through QSettings.
     const ProjectSettings reloaded = loadProjectSettings(paths);
-    assert(reloaded.cfgPath == QString::fromStdString(cfgB.string()));
+    assert(reloaded.cfgPath == QString::fromStdString(cfgB.generic_u8string()));
     assert(reloaded.designResolution == QSize(1920, 1080));
     assert(reloaded.publishDirectory == QStringLiteral("build/res/"));
     assert(reloaded.exportFormat == ExportFormat::Csb);
     assert(resolvePublishDirectory(paths, reloaded) ==
-           QString::fromStdString(fs::weakly_canonical(root / "build" / "res").string()));
+           QString::fromStdString(fs::weakly_canonical(root / "build" / "res").generic_u8string()));
 
     // Switching back to JSON inserts/updates CustomSerializer in cfgA as well.
-    ProjectSettings jsonCfgA = readProjectCfg(QString::fromStdString(cfgA.string()));
+    ProjectSettings jsonCfgA = readProjectCfg(QString::fromStdString(cfgA.u8string()));
     jsonCfgA.exportFormat = ExportFormat::Json;
     assert(saveProjectSettings(paths, jsonCfgA, true, &error));
     assert(readFile(cfgA).find("<CustomSerializer Value=\"Serializer_Json\" />") !=
@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
     assert(loadProjectSettings(paths).exportFormat == ExportFormat::Json);
 
     // Configs without a matching .ccs still parse and list.
-    assert(readProjectCfg(QString::fromStdString((projectDir / "missing.cfg").string()))
+    assert(readProjectCfg(QString::fromStdString((projectDir / "missing.cfg").u8string()))
                .designResolution == QSize(1334, 750));
 
     std::error_code ec;

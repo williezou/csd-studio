@@ -1,6 +1,7 @@
 #include "csd2csb/CsdSerializer.h"
 
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -16,6 +17,8 @@
 using namespace flatbuffers;
 
 namespace csd2csb {
+
+namespace fs = std::filesystem;
 
 CsdSerializer::CsdSerializer(bool isSimulator) : isSimulator_(isSimulator) {
     registerDefaultReaders();
@@ -70,7 +73,7 @@ bool CsdSerializer::isSupportedClassType(std::string classType, bool isRoot) con
 
 std::string CsdSerializer::serializeFile(const std::string& xmlFileName,
                                          const std::string& flatbuffersFileName) const {
-    std::ifstream ifs(xmlFileName, std::ios::binary);
+    std::ifstream ifs(fs::u8path(xmlFileName), std::ios::binary);
     if (!ifs) {
         return ".csd file does not exist: " + xmlFileName;
     }
@@ -149,12 +152,13 @@ std::string CsdSerializer::serializeFile(const std::string& xmlFileName,
         return "Generated CSB failed FlatBuffers verification for: " + xmlFileName;
     }
 
-    bool saved = flatbuffers::SaveFile(
-        flatbuffersFileName.c_str(),
-        reinterpret_cast<const char*>(fb.GetBufferPointer()),
-        fb.GetSize(),
-        true);
-    if (!saved) {
+    std::ofstream ofs(fs::u8path(flatbuffersFileName), std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+        return "Couldn't save file: " + flatbuffersFileName;
+    }
+    ofs.write(reinterpret_cast<const char*>(fb.GetBufferPointer()),
+              static_cast<std::streamsize>(fb.GetSize()));
+    if (!ofs) {
         return "Couldn't save file: " + flatbuffersFileName;
     }
     return "";

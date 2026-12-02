@@ -1,4 +1,5 @@
 #include "app/panels/InspectorPanel.h"
+#include "app/PathUtils.h"
 
 #include <QAbstractSpinBox>
 #include <QCheckBox>
@@ -1389,7 +1390,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto applyChosenResource = [this, path, xmlTag, spec, edit](const QString& chosen) {
             if (!doc_ || chosen.isEmpty()) return;
             csdstudio::core::ResourceSpec next = spec;
-            next.path = paths_.toRelativeAssetPath(chosen.toStdString());
+            next.path = paths_.toRelativeAssetPath(pathFromQString(chosen));
             next.type = "Normal";
             next.plist.clear();
             const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
@@ -1415,7 +1416,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             const QString chosen = QFileDialog::getOpenFileName(
                 this,
                 QStringLiteral("选择资源文件"),
-                QString::fromStdString(paths_.csdRoot().string()),
+                pathToQString(paths_.csdRoot()),
                 fileFilter);
             if (chosen.isEmpty()) return;
             applyChosenResource(chosen);
@@ -2066,7 +2067,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             connect(btnOpenSub, &QPushButton::clicked, this, [this, rel = node.fileData.path]() {
                 const auto resolved = paths_.resolveAsset(rel);
                 if (!resolved.empty()) {
-                    emit openSubCsdRequested(QString::fromStdString(resolved.string()));
+                    emit openSubCsdRequested(pathToQString(resolved));
                 }
             });
             pjForm->addRow(btnOpenSub);

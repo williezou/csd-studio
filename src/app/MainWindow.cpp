@@ -1,5 +1,7 @@
 #include "app/MainWindow.h"
+#include "app/PlatformText.h"
 
+#include "app/PathUtils.h"
 #include "app/ProjectSettings.h"
 #include "app/WidgetTypes.h"
 #include "app/ResourceAudit.h"
@@ -118,7 +120,7 @@ MainWindow::MainWindow(const csdstudio::core::WorkspacePaths& workspacePaths, QW
         outputPanel_->appendLog(QStringLiteral(
             "未发现 Cocos Studio 工程目录：可通过「文件 → 切换工程 cocosstudio 目录…」选择"));
     } else {
-        const QString csdRootStr = QString::fromStdString(paths_.csdRoot().string());
+        const QString csdRootStr = pathToQString(paths_.csdRoot());
         resourcePanel_->setRootPath(csdRootStr);
         outputPanel_->appendLog(QStringLiteral("工程已挂载：%1").arg(csdRootStr));
     }
@@ -970,7 +972,7 @@ void MainWindow::updateWindowAndTabTitles() {
         if (nodeSummaryLabel_) {
             nodeSummaryLabel_->setText(
                 QStringLiteral("%1  |  纯净控件节点数: %2  |  类型: %3")
-                    .arg(QString::fromStdString(paths_.toRelativeAssetPath(doc->filePath().toStdString())))
+                    .arg(QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(doc->filePath()))))
                     .arg(doc->session().sceneNodeCount())
                     .arg(QString::fromStdString(doc->session().header().docType)));
         }
@@ -1103,7 +1105,7 @@ bool MainWindow::createProjectNodeFromCsd(const QString& csdFilePath,
     // ProjectNode references are stored relative to the cocosstudio root, exactly
     // like Cocos Studio writes them (e.g. "ui/MainCityMapLayer.csd").
     const std::string relative =
-        paths_.toRelativeAssetPath(csdCanonical.toStdString());
+        paths_.toRelativeAssetPath(pathFromQString(csdCanonical));
     if (relative.empty() || relative.rfind("..", 0) == 0) {
         outputPanel_->appendLog(
             QStringLiteral("只能拖入工程 cocosstudio 目录内的 CSD：%1").arg(csdFilePath), true);
@@ -1206,7 +1208,7 @@ bool MainWindow::createSpriteFromAtlasFrame(const QString& plistPath,
         return false;
     }
     const QString absolutePlist =
-        QDir(QString::fromStdString(paths_.csdRoot().string())).filePath(relative);
+        QDir(pathToQString(paths_.csdRoot())).filePath(relative);
     if (!QFileInfo(absolutePlist).isFile()) {
         outputPanel_->appendLog(
             QStringLiteral("图集文件不存在：%1").arg(QDir::toNativeSeparators(absolutePlist)), true);
@@ -1297,8 +1299,8 @@ void MainWindow::deleteSelectedNode() {
     if (!doc->session().nodeAt(fallbackParent)) fallbackParent.clear();
     refreshAfterStructuralChange(fallbackParent);
     outputPanel_->appendLog(removed == 1
-                                ? QStringLiteral("已删除节点（⌘Z 可撤销）")
-                                : QStringLiteral("已删除 %1 个节点（⌘Z 可撤销）").arg(removed));
+                                ? QStringLiteral("已删除节点（%1 可撤销）").arg(shortcutText(QKeySequence::Undo))
+                                : QStringLiteral("已删除 %1 个节点（%2 可撤销）").arg(removed).arg(shortcutText(QKeySequence::Undo)));
 }
 
 void MainWindow::duplicateSelectedNode() {
@@ -1513,7 +1515,7 @@ void MainWindow::onCreateNewFile(csdstudio::core::NewFileKind kind,
 
     QString startDir = startDirOverride;
     if (startDir.isEmpty()) {
-        startDir = QString::fromStdString(paths_.csdRoot().string());
+        startDir = pathToQString(paths_.csdRoot());
         if (EditorDocument* doc = activeDocument(); doc && !doc->filePath().isEmpty()) {
             startDir = QFileInfo(doc->filePath()).absolutePath();
         }
@@ -1720,7 +1722,7 @@ void MainWindow::onResourceDirectoryRefreshed() {
 }
 
 void MainWindow::onOpenCsdDialog() {
-    const QString startDir = QString::fromStdString(paths_.csdRoot().string());
+    const QString startDir = pathToQString(paths_.csdRoot());
     const QStringList files = QFileDialog::getOpenFileNames(
         this, QStringLiteral("打开 CSD / 图集文件"), startDir,
         QStringLiteral("Cocos Studio (*.csd *.csi)"));
@@ -1733,9 +1735,9 @@ void MainWindow::onChangeWorkspaceDir() {
     const QString dir = QFileDialog::getExistingDirectory(
         this,
         QStringLiteral("选择 cocosstudio 资源源目录"),
-        QString::fromStdString(paths_.csdRoot().string()));
+        pathToQString(paths_.csdRoot()));
     if (dir.isEmpty()) return;
-    paths_.setCsdRoot(dir.toStdString());
+    paths_.setCsdRoot(pathFromQString(dir));
     assetCache_->setWorkspacePaths(paths_);
     inspectorPanel_->setWorkspacePaths(paths_);
     resourcePanel_->setRootPath(dir);
@@ -1867,7 +1869,7 @@ void MainWindow::onProjectSettings() {
     next.exportFormat = static_cast<ExportFormat>(exportFormatCombo->currentData().toInt());
     const QString chosen = QDir::cleanPath(publishEdit->text().trimmed());
     const QString projectRoot =
-        QString::fromStdString(paths_.csdRoot().parent_path().string());
+        pathToQString(paths_.csdRoot().parent_path());
     if (!chosen.isEmpty() && chosen.startsWith(projectRoot + QLatin1Char('/'))) {
         next.publishDirectory = QDir(projectRoot).relativeFilePath(chosen);
     } else {
@@ -2008,7 +2010,7 @@ void MainWindow::onPublishProject() {
         return;
     }
     const csd2csb::BatchSummary exported =
-        runner.exportDirectory(csdRoot.string(), outDir.toStdString(), true, runnerFormat);
+        runner.exportDirectory(pathToUtf8(csdRoot), outDir.toStdString(), true, runnerFormat);
     outputPanel_->appendLog(
         QStringLiteral("发布 · %1：扫描 %2，成功 %3，失败 %4 → %5")
             .arg(fmtName)
@@ -2053,7 +2055,7 @@ void MainWindow::onPublishProject() {
         }
         const ResourceAuditResult audit = auditWorkspaceResources(paths_);
         auditIssues = audit.issues.size();
-        const csd2csb::BatchSummary checked = runner.checkDirectory(csdRoot.string());
+        const csd2csb::BatchSummary checked = runner.checkDirectory(pathToUtf8(csdRoot));
         checkIssues = checked.issueCount;
         outputPanel_->appendLog(
             QStringLiteral("发布 · 检查：资源问题 %1，CSD 静态告警 %2")
@@ -2166,15 +2168,15 @@ void MainWindow::onExportCurrentCsb() {
 
     const bool exportJson = (projectExportFormat_ == ExportFormat::Json);
     const QString fmtName = exportJson ? QStringLiteral("JSON") : QStringLiteral("CSB");
-    const std::filesystem::path csdFile = doc->filePath().toStdString();
+    const std::filesystem::path csdFile = pathFromQString(doc->filePath());
     const std::filesystem::path outFile =
         exportJson
             ? (exportCsbDir_.isEmpty()
                    ? paths_.toJsonPath(csdFile)
-                   : paths_.toJsonPath(csdFile, std::filesystem::path(exportCsbDir_.toStdString())))
+                   : paths_.toJsonPath(csdFile, pathFromQString(exportCsbDir_)))
             : (exportCsbDir_.isEmpty()
                    ? paths_.toCsbPath(csdFile)
-                   : paths_.toCsbPath(csdFile, std::filesystem::path(exportCsbDir_.toStdString())));
+                   : paths_.toCsbPath(csdFile, pathFromQString(exportCsbDir_)));
     std::error_code ec;
     std::filesystem::create_directories(outFile.parent_path(), ec);
 
@@ -2183,9 +2185,9 @@ void MainWindow::onExportCurrentCsb() {
     const std::string err =
         exportJson
             ? csdJsonSerializer_.serializeFile(
-                  csdFile.string(), outFile.string(), paths_.csdRoot().string(),
-                  paths_.csbRoot().string())
-            : csdSerializer_.serializeFile(csdFile.string(), outFile.string());
+                  pathToUtf8(csdFile), pathToUtf8(outFile), pathToUtf8(paths_.csdRoot()),
+                  pathToUtf8(paths_.csbRoot()))
+            : csdSerializer_.serializeFile(pathToUtf8(csdFile), pathToUtf8(outFile));
     const qint64 elapsedMs = timer.elapsed();
 
     if (!err.empty()) {
@@ -2198,16 +2200,16 @@ void MainWindow::onExportCurrentCsb() {
     outputPanel_->appendLog(QStringLiteral("✓ 已导出原生 %1 (%2 ms) → %3")
                                 .arg(fmtName)
                                 .arg(elapsedMs)
-                                .arg(QString::fromStdString(outFile.string())));
+                                .arg(pathToQString(outFile)));
 
     ensureReferencedAtlases(
-        collectDocumentAtlasPlists(paths_, QString::fromStdString(csdFile.string())));
+        collectDocumentAtlasPlists(paths_, pathToQString(csdFile)));
 
     // A custom export directory is a standalone res tree; bring the assets this
     // CSD references along so the exported CSB/JSON is runnable there.
     if (!exportCsbDir_.isEmpty()) {
         const QStringList assets =
-            collectDocumentAssets(paths_, QString::fromStdString(csdFile.string()));
+            collectDocumentAssets(paths_, pathToQString(csdFile));
         const AssetCopyResult copy = copyAssetsToDirectory(paths_, assets, exportCsbDir_);
         outputPanel_->appendLog(
             QStringLiteral("✓ 已同步 CSD 引用资源：更新 %1，跳过 %2，失败 %3 → %4")
@@ -2223,7 +2225,7 @@ void MainWindow::onExportCurrentCsb() {
 
     statusBar()->showMessage(QStringLiteral("已导出 %1：%2 (%3 ms)")
                                  .arg(fmtName,
-                                      QString::fromStdString(outFile.filename().string()))
+                                      pathToQString(outFile.filename()))
                                  .arg(elapsedMs),
                              4000);
 }
@@ -2243,7 +2245,7 @@ void MainWindow::onExportAllCsb() {
     const std::filesystem::path outRoot =
         exportCsbDir_.isEmpty()
             ? paths_.csbRoot()
-            : std::filesystem::path(exportCsbDir_.toStdString());
+            : pathFromQString(exportCsbDir_);
     if (outRoot.empty()) {
         QMessageBox::information(
             this, dialogTitle,
@@ -2264,7 +2266,7 @@ void MainWindow::onExportAllCsb() {
     const csd2csb::ExportFormat runnerFormat =
         exportJson ? csd2csb::ExportFormat::Json : csd2csb::ExportFormat::Csb;
     const csd2csb::BatchSummary summary =
-        runner.exportDirectory(paths_.csdRoot().string(), outRoot.string(), true, runnerFormat);
+        runner.exportDirectory(pathToUtf8(paths_.csdRoot()), pathToUtf8(outRoot), true, runnerFormat);
     QApplication::restoreOverrideCursor();
 
     outputDock_->raise();
@@ -2275,7 +2277,7 @@ void MainWindow::onExportAllCsb() {
             .arg(summary.exported)
             .arg(summary.failed)
             .arg(summary.issueCount)
-            .arg(QString::fromStdString(outRoot.string())));
+            .arg(pathToQString(outRoot)));
     if (!exportCsbDir_.isEmpty()) {
         const AssetCopyResult copy = copyAssetsToDirectory(
             paths_, collectReferencedAssets(paths_), exportCsbDir_);
@@ -2339,7 +2341,7 @@ void MainWindow::onCheckWorkspace() {
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
     csd2csb::BatchRunner runner(csdSerializer_, csdLinter_);
-    const csd2csb::BatchSummary summary = runner.checkDirectory(paths_.csdRoot().string());
+    const csd2csb::BatchSummary summary = runner.checkDirectory(pathToUtf8(paths_.csdRoot()));
     QApplication::restoreOverrideCursor();
 
     std::vector<csd2csb::LintIssue> allIssues;
@@ -2406,7 +2408,7 @@ void MainWindow::onAuditResources() {
     for (int i = 0; i < audit.issues.size() && i < kLogLimit; ++i) {
         const ResourceIssue& issue = audit.issues[i];
         const QString source = QString::fromStdString(
-            paths_.toRelativeAssetPath(issue.sourceFile.toStdString()));
+            paths_.toRelativeAssetPath(pathFromQString(issue.sourceFile)));
         const QString node = issue.nodeName.isEmpty()
                                  ? QString()
                                  : QStringLiteral(" [%1]").arg(issue.nodeName);
@@ -2477,7 +2479,7 @@ void MainWindow::onGenerateAllAtlases() {
         progress.setValue(done);
         progress.setLabelText(
             QStringLiteral("正在生成：%1")
-                .arg(QDir(QString::fromStdString(paths_.csdRoot().string()))
+                .arg(QDir(pathToQString(paths_.csdRoot()))
                          .relativeFilePath(csiPath)));
         QApplication::processEvents();
         return !progress.wasCanceled();
@@ -2566,7 +2568,7 @@ bool MainWindow::ensureNoResourceReferences(const QString& actionLabel, const QS
     for (int i = 0; i < refs.size() && i < kListLimit; ++i) {
         const ResourceReference& ref = refs[i];
         const QString source = QString::fromStdString(
-            paths_.toRelativeAssetPath(ref.sourceFile.toStdString()));
+            paths_.toRelativeAssetPath(pathFromQString(ref.sourceFile)));
         QString line = ref.nodeName.isEmpty()
                            ? QStringLiteral("  · %1").arg(source)
                            : QStringLiteral("  · %1 [%2]").arg(source, ref.nodeName);
@@ -2608,7 +2610,7 @@ bool MainWindow::ensureNoResourceReferences(const QString& actionLabel, const QS
 
 void MainWindow::onChooseExportCsbDir() {
     const QString start = exportCsbDir_.isEmpty()
-                              ? QString::fromStdString(paths_.csbRoot().string())
+                              ? pathToQString(paths_.csbRoot())
                               : exportCsbDir_;
     const QString dir = QFileDialog::getExistingDirectory(
         this, QStringLiteral("选择 CSB 导出根目录"), start,
@@ -2627,7 +2629,7 @@ void MainWindow::onResetExportCsbDir() {
     QSettings().remove(QStringLiteral("export/csbDir"));
     updateExportDirUi();
     outputPanel_->appendLog(QStringLiteral("已恢复默认 CSB 导出目录：%1")
-                                .arg(QString::fromStdString(paths_.csbRoot().string())));
+                                .arg(pathToQString(paths_.csbRoot())));
 }
 
 void MainWindow::updateExportDirUi() {
@@ -2636,7 +2638,7 @@ void MainWindow::updateExportDirUi() {
     if (actExport_) {
         actExport_->setText(QStringLiteral("导出当前 %1").arg(fmtName));
         const QString current = exportCsbDir_.isEmpty()
-                                    ? QString::fromStdString(paths_.csbRoot().string()) +
+                                    ? pathToQString(paths_.csbRoot()) +
                                           QStringLiteral("（工程默认）")
                                     : exportCsbDir_ + QStringLiteral("（自定义）");
         actExport_->setToolTip(

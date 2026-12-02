@@ -1,4 +1,5 @@
 #include "app/ResourceAudit.h"
+#include "app/PathUtils.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -97,7 +98,7 @@ void forEachReference(const QString& filePath, const std::function<void(const Re
 QStringList workspaceDocuments(const core::WorkspacePaths& paths, const QString& suffix) {
     QStringList result;
     if (paths.csdRoot().empty()) return result;
-    QDirIterator it(QString::fromStdString(paths.csdRoot().string()), {suffix}, QDir::Files,
+    QDirIterator it(pathToQString(paths.csdRoot()), {suffix}, QDir::Files,
                     QDirIterator::Subdirectories);
     while (it.hasNext()) result.append(it.next());
     result.sort(Qt::CaseInsensitive);
@@ -222,7 +223,7 @@ ResourceAuditResult auditWorkspaceResources(const core::WorkspacePaths& paths) {
                 return;
             }
 
-            const QString plistAbs = QString::fromStdString(plistResolved.string());
+            const QString plistAbs = pathToQString(plistResolved);
             auto cacheIt = plistCache.find(plistAbs);
             if (cacheIt == plistCache.end()) {
                 cacheIt = plistCache.insert(plistAbs, parsePlistKeys(plistAbs));
@@ -288,7 +289,7 @@ QVector<ResourceReference> findReferencesTo(const core::WorkspacePaths& paths,
         if (relative.empty()) return false;
         const auto resolved = paths.resolveAsset(relative);
         if (resolved.empty()) return false;
-        const QString canonical = canonicalOrClean(QString::fromStdString(resolved.string()));
+        const QString canonical = canonicalOrClean(pathToQString(resolved));
         return targetIsDir ? (canonical == targetCanonical || canonical.startsWith(targetPrefix))
                            : canonical == targetCanonical;
     };
@@ -347,7 +348,7 @@ QStringList collectAssetsForDocuments(const core::WorkspacePaths& paths,
                 addAsset(hit.plist);
                 const auto plistResolved = paths.resolveAsset(hit.plist.toStdString());
                 if (plistResolved.empty()) return;
-                const QString plistAbs = QString::fromStdString(plistResolved.string());
+                const QString plistAbs = pathToQString(plistResolved);
                 const PlistKeyInfo info = parsePlistKeys(plistAbs);
                 QString textureName = info.textureFileName;
                 if (textureName.isEmpty()) {
@@ -435,7 +436,7 @@ AssetCopyResult copyAssetsToDirectory(const core::WorkspacePaths& paths,
         const QString key = QDir::cleanPath(relative);
         if (visited.contains(key)) return;
         visited.insert(key);
-        const std::string src = paths.resolveAsset(relative.toStdString()).string();
+        const std::string src = pathToUtf8(paths.resolveAsset(relative.toStdString()));
         if (src.empty()) {
             result.errors << QStringLiteral("源文件缺失：%1").arg(relative);
             return;
@@ -471,7 +472,7 @@ AssetCopyResult copyAssetsToDirectory(const core::WorkspacePaths& paths,
         // in the CSD itself; read the source copy so a skipped destination still
         // resolves its dependency.
         const QString sourcePath =
-            QString::fromStdString(paths.resolveAsset(relative.toStdString()).string());
+            QString::fromStdString(pathToUtf8(paths.resolveAsset(relative.toStdString())));
         if (sourcePath.isEmpty()) continue;
         if (relative.endsWith(QLatin1String(".plist"), Qt::CaseInsensitive)) {
             QFile plist(sourcePath);

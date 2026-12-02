@@ -1,5 +1,6 @@
 #include "app/atlas/AtlasPreviewWidget.h"
 
+#include "app/PathUtils.h"
 #include "app/atlas/AtlasImage.h"
 #include "app/atlas/SpriteSheetDocument.h"
 #include "core/workspace/WorkspacePaths.h"
@@ -71,7 +72,7 @@ QImage AtlasPreviewWidget::loadImage(const QString& relativePath) {
     const std::filesystem::path resolved = paths_.resolveAsset(relativePath.toStdString());
     QImage image;
     if (!resolved.empty()) {
-        QImageReader reader(QString::fromStdString(resolved.string()));
+        QImageReader reader(pathToQString(resolved));
         reader.setAutoTransform(true);
         image = reader.read();
     }

@@ -228,9 +228,9 @@ void testStructuralNodeEditing() {
 
     // ---- Save & reload keeps structural edits ----
     const auto tmpFile = std::filesystem::temp_directory_path() / "csdstudio_structural_test.csd";
-    assert(session.saveToFile(tmpFile.string()));
+    assert(session.saveToFile(tmpFile.u8string()));
     CsdEditorSession reloaded;
-    assert(reloaded.loadFromFile(tmpFile.string()));
+    assert(reloaded.loadFromFile(tmpFile.u8string()));
     assert(reloaded.findByName("MyPanel") != nullptr);
     assert(reloaded.findByName("BtnOK") != nullptr);
     assert(reloaded.findByName("Sprite") != nullptr);
@@ -372,7 +372,7 @@ void testNewFileTemplates() {
 
         CsdEditorSession session;
         std::string err;
-        assert(session.loadFromFile(path.string(), &err));
+        assert(session.loadFromFile(path.u8string(), &err));
         const SceneNode* root = session.sceneRoot();
         assert(root != nullptr);
         assert(root->children.empty());
@@ -385,7 +385,7 @@ void testNewFileTemplates() {
         // A freshly created document must also export to a valid FlatBuffers .csb.
         csd2csb::CsdSerializer serializer;
         const auto csbPath = dir / (std::string(c.type) + ".csb");
-        const std::string serializeErr = serializer.serializeFile(path.string(), csbPath.string());
+        const std::string serializeErr = serializer.serializeFile(path.u8string(), csbPath.u8string());
         assert(serializeErr.empty());
         assert(std::filesystem::exists(csbPath));
     }
@@ -438,7 +438,7 @@ void testBatchExportAndCheck() {
     csd2csb::BatchRunner runner(serializer, linter);
 
     const csd2csb::BatchSummary exportSummary =
-        runner.exportDirectory(csdRoot.string(), csbRoot.string(), true);
+        runner.exportDirectory(csdRoot.u8string(), csbRoot.u8string(), true);
     assert(exportSummary.total == 3);
     assert(exportSummary.exported == 2);
     assert(exportSummary.failed == 1);
@@ -448,14 +448,14 @@ void testBatchExportAndCheck() {
     assert(std::filesystem::exists(csbRoot / "sub" / "b.csb"));
     assert(!std::filesystem::exists(csbRoot / "broken.csb"));
 
-    const csd2csb::BatchSummary checkSummary = runner.checkDirectory(csdRoot.string());
+    const csd2csb::BatchSummary checkSummary = runner.checkDirectory(csdRoot.u8string());
     assert(checkSummary.total == 3);
     assert(checkSummary.exported == 0);
     assert(checkSummary.failed == 1);
     assert(checkSummary.issueCount == 0);
     assert(checkSummary.scanError.empty());
 
-    const csd2csb::BatchSummary missing = runner.checkDirectory((dir / "missing").string());
+    const csd2csb::BatchSummary missing = runner.checkDirectory((dir / "missing").u8string());
     assert(!missing.scanError.empty());
     assert(missing.failed == 1);
 
@@ -1112,7 +1112,7 @@ void testCsdJsonSerializerAndBatchJson() {
     csd2csb::CsdLinter linter(csbSer);
     csd2csb::BatchRunner runner(csbSer, linter);
     const csd2csb::BatchSummary summary = runner.exportDirectory(
-        (tempRoot / "cocosstudio").string(), (tempRoot / "res").string(), true,
+        (tempRoot / "cocosstudio").u8string(), (tempRoot / "res").u8string(), true,
         csd2csb::ExportFormat::Json);
     assert(summary.total == 1);
     assert(summary.exported == 1);
@@ -1120,6 +1120,49 @@ void testCsdJsonSerializerAndBatchJson() {
     const auto exportedJson = tempRoot / "res" / "ui" / "dialog" / "DemoLayer.json";
     assert(std::filesystem::is_regular_file(exportedJson));
     std::filesystem::remove_all(tempRoot, ec);
+}
+
+void testUtf8Paths() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / fs::u8path("csdstudio_路径测试");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const fs::path csdRoot = root / fs::u8path("cocosstudio");
+    fs::create_directories(csdRoot / fs::u8path("界面"), ec);
+    assert(!ec);
+
+    const fs::path csdFile = csdRoot / fs::u8path("界面/面板.csd");
+    {
+        std::ofstream out(csdFile, std::ios::binary);
+        out << kFixtureCsd;
+        assert(out.good());
+    }
+
+    CsdEditorSession session;
+    std::string err;
+    assert(session.loadFromFile(csdFile.u8string(), &err));
+    assert(err.empty());
+
+    // Save under another non-ASCII path and read it back from disk.
+    const fs::path saved = csdRoot / fs::u8path("界面/另存.csd");
+    assert(session.saveToFile(saved.u8string(), &err));
+    assert(err.empty());
+    assert(fs::exists(saved));
+    std::ifstream in(saved, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    assert(bytes.find("<GameFile>") != std::string::npos);
+
+    // Relative asset paths in CSD files are UTF-8 with forward slashes, and must
+    // resolve / round-trip against a non-ASCII workspace.
+    const fs::path image = csdRoot / fs::u8path("界面/图片.png");
+    { std::ofstream out(image, std::ios::binary); out << "png"; }
+    WorkspacePaths paths(root);
+    assert(paths.csdRoot() == fs::weakly_canonical(csdRoot));
+    const fs::path resolved = paths.resolveAsset("界面/图片.png");
+    assert(!resolved.empty());
+    assert(paths.toRelativeAssetPath(resolved) == "界面/图片.png");
+
+    fs::remove_all(root, ec);
 }
 
 void testRealRepositoryCsdRoundtrip() {
@@ -1141,7 +1184,7 @@ void testRealRepositoryCsdRoundtrip() {
         ++totalFiles;
         CsdEditorSession s;
         std::string loadErr;
-        if (!s.loadFromFile(entry.path().string(), &loadErr)) {
+        if (!s.loadFromFile(entry.path().u8string(), &loadErr)) {
             std::cerr << "[FAIL] " << entry.path() << ": " << loadErr << "\n";
             assert(false);
         }
@@ -1206,6 +1249,7 @@ int main() {
     testAnimationEditingAndEasing();
     testProjectNodeDropCreation();
     testCsdJsonSerializerAndBatchJson();
+    testUtf8Paths();
     testRealRepositoryCsdRoundtrip();
     std::cout << "[test_csdstudio_core] All tests passed!\n";
     return 0;

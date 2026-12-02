@@ -1,5 +1,7 @@
 #include "app/atlas/AtlasExporter.h"
 
+#include "app/PathUtils.h"
+
 #include "app/atlas/AtlasImage.h"
 #include "app/atlas/AtlasPacker.h"
 #include "app/atlas/SpriteSheetDocument.h"
@@ -50,9 +52,9 @@ QString atlasOutputBasePath(const SpriteSheetDocument& document,
 
     std::error_code ec;
     const std::filesystem::path csiPath =
-        std::filesystem::weakly_canonical(document.filePath().toStdString(), ec);
+        std::filesystem::weakly_canonical(pathFromQString(document.filePath()), ec);
     const std::filesystem::path fallbackCsi =
-        ec ? std::filesystem::path(document.filePath().toStdString()) : csiPath;
+        ec ? pathFromQString(document.filePath()) : csiPath;
 
     std::filesystem::path base;
     const std::filesystem::path csdRoot = paths.csdRoot();
@@ -60,7 +62,7 @@ QString atlasOutputBasePath(const SpriteSheetDocument& document,
     if (!csdRoot.empty() && !csbRoot.empty()) {
         ec.clear();
         const std::filesystem::path relative = std::filesystem::relative(fallbackCsi, csdRoot, ec);
-        if (!ec && !relative.empty() && relative.native().rfind("..", 0) != 0) {
+        if (!ec && !relative.empty() && relative.generic_string().rfind("..", 0) != 0) {
             base = csbRoot / relative;
         }
     }
@@ -70,7 +72,7 @@ QString atlasOutputBasePath(const SpriteSheetDocument& document,
         if (errorOut) *errorOut = QStringLiteral("无法生成图集输出路径。");
         return {};
     }
-    return QString::fromStdString(base.generic_string());
+    return QString::fromStdString(base.generic_u8string());
 }
 
 AtlasExportResult exportAtlas(const SpriteSheetDocument& document,
@@ -100,7 +102,7 @@ AtlasExportResult exportAtlas(const SpriteSheetDocument& document,
             missing << relativePath;
             continue;
         }
-        sources[i] = loadAtlasSourceImage(QString::fromStdString(resolved.string()),
+        sources[i] = loadAtlasSourceImage(pathToQString(resolved),
                                           properties.allowTrim);
         if (sources[i].isMissing()) {
             missing << relativePath;

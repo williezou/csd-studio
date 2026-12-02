@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -639,7 +640,9 @@ bool CsdEditorSession::loadFromString(const std::string& xmlSource,
 }
 
 bool CsdEditorSession::loadFromFile(const std::string& filePath, std::string* errorOut) {
-    std::ifstream ifs(filePath, std::ios::binary);
+    // File paths arrive as UTF-8 (Qt QString::toStdString); u8path keeps non-ASCII
+    // paths working on Windows where the narrow path constructor assumes ANSI.
+    std::ifstream ifs(std::filesystem::u8path(filePath), std::ios::binary);
     if (!ifs) {
         if (errorOut) *errorOut = "Failed to open file: " + filePath;
         return false;
@@ -654,7 +657,8 @@ bool CsdEditorSession::saveToFile(const std::string& targetPath, std::string* er
         if (errorOut) *errorOut = "No file path specified for save";
         return false;
     }
-    std::ofstream ofs(outPath, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(std::filesystem::u8path(outPath),
+                      std::ios::binary | std::ios::trunc);
     if (!ofs) {
         if (errorOut) *errorOut = "Failed to write file: " + outPath;
         return false;

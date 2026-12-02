@@ -13,7 +13,7 @@ std::vector<fs::path> collectCsdFiles(const fs::path& root, std::string* errorOu
     std::vector<fs::path> files;
     std::error_code ec;
     if (root.empty() || !fs::is_directory(root, ec)) {
-        if (errorOut) *errorOut = "CSD root is not a directory: " + root.string();
+        if (errorOut) *errorOut = "CSD root is not a directory: " + root.u8string();
         return files;
     }
 
@@ -24,7 +24,7 @@ std::vector<fs::path> collectCsdFiles(const fs::path& root, std::string* errorOu
         std::error_code entryEc;
         if (it->is_directory(entryEc)) {
             // Skip hidden tooling directories such as .git / .svn.
-            const std::string name = path.filename().string();
+            const std::string name = path.filename().u8string();
             if (!name.empty() && name.front() == '.') {
                 it.disable_recursion_pending();
             }
@@ -47,7 +47,7 @@ fs::path outputPathFor(const fs::path& csdPath,
                        ExportFormat format) {
     std::error_code ec;
     fs::path relative = fs::relative(csdPath, csdRoot, ec);
-    if (ec || relative.empty() || relative.native().rfind("..", 0) == 0) {
+    if (ec || relative.empty() || relative.generic_u8string().rfind("..", 0) == 0) {
         relative = csdPath.filename();
     }
     fs::path out = outRoot / relative;
@@ -64,7 +64,7 @@ BatchSummary BatchRunner::exportDirectory(const std::string& csdRoot,
                                           const std::string& outputRoot,
                                           bool runCheck,
                                           ExportFormat format) const {
-    const fs::path outPath(outputRoot);
+    const fs::path outPath = fs::u8path(outputRoot);
     return run(csdRoot, &outPath, runCheck, format);
 }
 
@@ -77,13 +77,13 @@ BatchSummary BatchRunner::run(const std::string& csdRoot,
                               bool runCheck,
                               ExportFormat format) const {
     BatchSummary summary;
-    const fs::path root(csdRoot);
+    const fs::path root = fs::u8path(csdRoot);
     const std::vector<fs::path> files = collectCsdFiles(root, &summary.scanError);
     summary.total = static_cast<int>(files.size());
 
     for (const fs::path& csdPath : files) {
         BatchFileResult result;
-        result.csdPath = csdPath.string();
+        result.csdPath = csdPath.u8string();
 
         if (runCheck) {
             std::string checkError;
@@ -98,7 +98,7 @@ BatchSummary BatchRunner::run(const std::string& csdRoot,
 
         if (outputRoot) {
             const fs::path outPath = outputPathFor(csdPath, root, *outputRoot, format);
-            result.csbPath = outPath.string();
+            result.csbPath = outPath.u8string();
 
             std::error_code ec;
             fs::create_directories(outPath.parent_path(), ec);
@@ -106,7 +106,7 @@ BatchSummary BatchRunner::run(const std::string& csdRoot,
                 result.error = "Failed to create output directory: " + ec.message();
             } else if (format == ExportFormat::Json) {
                 result.error = jsonSerializer_.serializeFile(
-                    result.csdPath, result.csbPath, csdRoot, outputRoot->string());
+                    result.csdPath, result.csbPath, csdRoot, outputRoot->u8string());
             } else {
                 result.error = serializer_.serializeFile(result.csdPath, result.csbPath);
             }

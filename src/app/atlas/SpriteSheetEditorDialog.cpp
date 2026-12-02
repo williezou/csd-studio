@@ -1,7 +1,9 @@
 #include "app/atlas/SpriteSheetEditorDialog.h"
+#include "app/PlatformText.h"
 
 #include "app/DragDrop.h"
 #include "app/ImageViewerDialog.h"
+#include "app/PathUtils.h"
 #include "app/atlas/AtlasExporter.h"
 #include "app/atlas/AtlasPreviewWidget.h"
 #include "core/workspace/WorkspacePaths.h"
@@ -90,7 +92,7 @@ namespace {
 
 QString resolvedPath(const core::WorkspacePaths& paths, const QString& relativePath) {
     const std::filesystem::path resolved = paths.resolveAsset(relativePath.toStdString());
-    return resolved.empty() ? QString() : QString::fromStdString(resolved.string());
+    return resolved.empty() ? QString() : pathToQString(resolved);
 }
 
 QStringList droppedAtlasImages(const QMimeData* mime) {
@@ -285,7 +287,8 @@ void SpriteSheetEditorDialog::buildUi() {
     imageLayout->addLayout(buttonRow);
 
     auto* hint = new QLabel(
-        QStringLiteral("可从左侧资源树或 Finder 把 PNG/JPG 拖入子图列表（也可拖到窗口任意位置）；资源树支持 ⌘/Shift 多选后一次拖入。窗口顶部「置顶」可保持浮在其它窗口上方。"), imageGroup);
+        QStringLiteral("可从左侧资源树或文件管理器把 PNG/JPG 拖入子图列表（也可拖到窗口任意位置）；资源树支持 %1/Shift 多选后一次拖入。窗口顶部「置顶」可保持浮在其它窗口上方。")
+            .arg(modifierKeyLabel()), imageGroup);
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color: #8b909b; font-size: 11px;"));
     imageLayout->addWidget(hint);
@@ -324,8 +327,8 @@ void SpriteSheetEditorDialog::buildUi() {
     footer->addWidget(statusLabel_, 1);
     undoButton_ = new QPushButton(QStringLiteral("撤销"), this);
     redoButton_ = new QPushButton(QStringLiteral("重做"), this);
-    undoButton_->setToolTip(QStringLiteral("撤销子图/图集属性修改 (⌘Z)"));
-    redoButton_->setToolTip(QStringLiteral("重做 (⇧⌘Z)"));
+    undoButton_->setToolTip(QStringLiteral("撤销子图/图集属性修改 (%1)").arg(shortcutText(QKeySequence::Undo)));
+    redoButton_->setToolTip(QStringLiteral("重做 (%1)").arg(shortcutText(QKeySequence::Redo)));
     undoButton_->setEnabled(false);
     redoButton_->setEnabled(false);
     saveButton_ = new QPushButton(QStringLiteral("保存"), this);
@@ -359,7 +362,7 @@ void SpriteSheetEditorDialog::buildUi() {
     connect(closeButton, &QPushButton::clicked, this, &QDialog::close);
     connect(undoButton_, &QPushButton::clicked, this, [this]() { undo(); });
     connect(redoButton_, &QPushButton::clicked, this, [this]() { redo(); });
-    saveButton_->setToolTip(QStringLiteral("保存图集工程 (⌘S)"));
+    saveButton_->setToolTip(QStringLiteral("保存图集工程 (%1)").arg(shortcutText(QKeySequence::Save)));
     connect(saveButton_, &QPushButton::clicked, this, [this]() { saveDocument(true); });
     connect(generateButton, &QPushButton::clicked, this, [this]() { generateAtlas(); });
     connect(addButton, &QPushButton::clicked, this,
@@ -671,7 +674,7 @@ QVector<int> SpriteSheetEditorDialog::selectedRows() const {
 
 void SpriteSheetEditorDialog::addImagesFromDialog() {
     QString startDir = QFileInfo(document_.filePath()).absolutePath();
-    if (startDir.isEmpty()) startDir = QString::fromStdString(paths_.csdRoot().string());
+    if (startDir.isEmpty()) startDir = pathToQString(paths_.csdRoot());
     const QStringList files = QFileDialog::getOpenFileNames(
         this, QStringLiteral("添加子图"), startDir,
         QStringLiteral("图片 (*.png *.jpg *.jpeg);;所有文件 (*)"));
@@ -699,7 +702,7 @@ void SpriteSheetEditorDialog::addPaths(const QStringList& paths) {
         }
 
         const QString relative = QString::fromStdString(
-            paths_.toRelativeAssetPath(path.toStdString()));
+            paths_.toRelativeAssetPath(pathFromQString(path)));
         if (relative.isEmpty() || QFileInfo(relative).isAbsolute()) {
             ++outside;
             continue;
@@ -960,12 +963,12 @@ void SpriteSheetEditorDialog::updateUndoButtons() {
     if (undoButton_) {
         undoButton_->setToolTip(undoStack_.isEmpty()
                                     ? QStringLiteral("没有可撤销的图集修改")
-                                    : QStringLiteral("撤销图集修改 (⌘Z)"));
+                                    : QStringLiteral("撤销图集修改 (%1)").arg(shortcutText(QKeySequence::Undo)));
     }
     if (redoButton_) {
         redoButton_->setToolTip(redoStack_.isEmpty()
                                     ? QStringLiteral("没有可重做的图集修改")
-                                    : QStringLiteral("重做图集修改 (⇧⌘Z)"));
+                                    : QStringLiteral("重做图集修改 (%1)").arg(shortcutText(QKeySequence::Redo)));
     }
 }
 

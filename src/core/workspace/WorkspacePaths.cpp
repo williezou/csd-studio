@@ -1,4 +1,5 @@
 #include "core/workspace/WorkspacePaths.h"
+#include "core/workspace/PathUtils.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -11,7 +12,13 @@ namespace fs = std::filesystem;
 namespace {
 
 fs::path envDirectory(const char* name) {
+#ifdef _WIN32
+    // getenv() returns a narrow ANSI string on Windows; use the wide variant so
+    // Chinese/non-ASCII environment paths survive.
+    const wchar_t* value = _wgetenv(fs::path(name).c_str());
+#else
     const char* value = std::getenv(name);
+#endif
     if (!value || !*value) return {};
     std::error_code ec;
     fs::path path = fs::weakly_canonical(fs::path(value), ec);
@@ -89,7 +96,7 @@ fs::path WorkspacePaths::toCsbPath(const fs::path& csdFile) const {
     std::error_code ec;
     fs::path absCsd = fs::weakly_canonical(csdFile, ec);
     fs::path rel = fs::relative(absCsd, csdRoot_, ec);
-    if (!ec && !rel.empty() && rel.native().rfind("..", 0) != 0) {
+    if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0) {
         fs::path out = csbRoot_ / rel;
         out.replace_extension(".csb");
         return out;
@@ -103,7 +110,7 @@ fs::path WorkspacePaths::toCsbPath(const fs::path& csdFile, const fs::path& csbR
     std::error_code ec;
     fs::path absCsd = fs::weakly_canonical(csdFile, ec);
     fs::path rel = fs::relative(absCsd, csdRoot_, ec);
-    if (!ec && !rel.empty() && rel.native().rfind("..", 0) != 0) {
+    if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0) {
         fs::path out = csbRoot / rel;
         out.replace_extension(".csb");
         return out;
@@ -142,7 +149,7 @@ fs::path WorkspacePaths::resolveAsset(const std::string& relativePath) const {
     }
     for (const fs::path& base : bases) {
         if (base.empty()) continue;
-        fs::path candidate = base / normalized;
+        fs::path candidate = base / pathFromUtf8(normalized);
         if (fs::is_regular_file(candidate, ec)) {
             return candidate;
         }
@@ -155,11 +162,11 @@ std::string WorkspacePaths::toRelativeAssetPath(const fs::path& absFile) const {
     fs::path canon = fs::weakly_canonical(absFile, ec);
     for (const fs::path& base : {csdRoot_, csbRoot_}) {
         fs::path rel = fs::relative(canon, base, ec);
-        if (!ec && !rel.empty() && rel.native().rfind("..", 0) != 0) {
-            return rel.generic_string();
+        if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0) {
+            return pathToGenericUtf8(rel);
         }
     }
-    return absFile.generic_string();
+    return pathToGenericUtf8(absFile);
 }
 
 fs::path WorkspacePaths::detectProjectRoot(const fs::path& startDir) {

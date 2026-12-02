@@ -1,4 +1,5 @@
 #include "app/panels/HierarchyPanel.h"
+#include "app/PlatformText.h"
 
 #include <QAction>
 #include <QDragEnterEvent>
@@ -412,7 +413,7 @@ void HierarchyPanel::showContextMenu(const QPoint& viewportPos) {
         menu->addSeparator();
         connect(menu->addAction(QStringLiteral("重命名 (F2)")), &QAction::triggered,
                 this, &HierarchyPanel::beginInlineRename);
-        connect(menu->addAction(QStringLiteral("复制节点 (⌘D)")), &QAction::triggered,
+        connect(menu->addAction(QStringLiteral("复制节点 (%1)").arg(duplicateShortcutText())), &QAction::triggered,
                 this, [this, path]() { emit duplicateNodeRequested(path); });
         connect(menu->addAction(QStringLiteral("删除节点 (Delete)")), &QAction::triggered,
                 this, [this, path]() { emit deleteNodeRequested(path); });

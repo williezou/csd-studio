@@ -1,4 +1,5 @@
 #include "app/panels/TimelinePanel.h"
+#include "app/PlatformText.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -135,16 +136,17 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     zoomOutButton_->setFixedWidth(24);
     zoomInButton_->setFixedWidth(24);
     helpButton_->setFixedWidth(24);
-    zoomOutButton_->setToolTip(QStringLiteral("缩小时间轴（也可 Ctrl/⌘+滚轮）"));
-    zoomInButton_->setToolTip(QStringLiteral("放大时间轴（也可 Ctrl/⌘+滚轮）"));
+    zoomOutButton_->setToolTip(QStringLiteral("缩小时间轴（也可 %1+滚轮）").arg(modifierKeyLabel()));
+    zoomInButton_->setToolTip(QStringLiteral("放大时间轴（也可 %1+滚轮）").arg(modifierKeyLabel()));
     fitButton_->setToolTip(QStringLiteral("显示完整动画区间（双击时间轴标尺）"));
-    helpButton_->setToolTip(QStringLiteral(
-        "时间轴操作\n"
-        "滚轮：上下滚动 · Ctrl/⌘+滚轮：缩放 · Shift+滚轮或中键拖动：平移\n"
-        "放大后拖动底部横向滚动条浏览关键帧\n"
-        "点选关键帧拖动可移动（覆盖目标帧）；Ctrl/⌘ 加选，Shift 连选，空白处拖动框选\n"
-        "空格：播放/暂停 · ←/→：逐帧 · Shift+←/→：跳关键帧 · Home/End：片段首尾\n"
-        "Ctrl/⌘+C/V：复制粘贴 · Delete：删除选中帧 · 双击空白：插入关键帧"));
+    helpButton_->setToolTip(
+        QStringLiteral("时间轴操作\n"
+                       "滚轮：上下滚动 · %1+滚轮：缩放 · Shift+滚轮或中键拖动：平移\n"
+                       "放大后拖动底部横向滚动条浏览关键帧\n"
+                       "点选关键帧拖动可移动（覆盖目标帧）；%1 加选，Shift 连选，空白处拖动框选\n"
+                       "空格：播放/暂停 · ←/→：逐帧 · Shift+←/→：跳关键帧 · Home/End：片段首尾\n"
+                       "%1+C/V：复制粘贴 · Delete：删除选中帧 · 双击空白：插入关键帧")
+            .arg(modifierKeyLabel()));
     zoomLabel_->setMinimumWidth(40);
     zoomLabel_->setAlignment(Qt::AlignCenter);
     zoomLabel_->setStyleSheet(QStringLiteral("color:#8b919d;"));
@@ -253,7 +255,7 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
 
     // Horizontal scrollbar for the zoomed timeline window (Spine-style).
     viewScroll_ = new QScrollBar(Qt::Horizontal, this);
-    viewScroll_->setToolTip(QStringLiteral("横向浏览时间轴（Ctrl/⌘+滚轮缩放）"));
+    viewScroll_->setToolTip(QStringLiteral("横向浏览时间轴（%1+滚轮缩放）").arg(modifierKeyLabel()));
     viewScroll_->setSingleStep(1);
     viewScroll_->setEnabled(false);
     layout->addWidget(viewScroll_);
@@ -826,8 +828,9 @@ void TimelinePanel::updateSelectionInfo() {
             }
         } else {
             text += QStringLiteral(
-                        " · 已选中 %1 个关键帧（拖动整体移动，Ctrl/⌘ 加选，空白处拖动框选）")
-                        .arg(static_cast<int>(selectedKeys_.size()));
+                        " · 已选中 %1 个关键帧（拖动整体移动，%2 加选，空白处拖动框选）")
+                        .arg(static_cast<int>(selectedKeys_.size()))
+                        .arg(modifierKeyLabel());
         }
     }
     infoLabel_->setText(text);

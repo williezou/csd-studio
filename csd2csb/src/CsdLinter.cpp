@@ -2,7 +2,10 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include "csd2csb/TimelineSerializer.h"
 #include "csd2csb/XmlUtils.h"
 
@@ -147,7 +150,12 @@ int CsdLinter::checkFile(const std::string& inputPath, std::vector<LintIssue>& i
                          std::string* errorOut) const {
     const size_t firstNewIssue = issues.size();
     tinyxml2::XMLDocument doc;
-    if (doc.LoadFile(inputPath.c_str()) != tinyxml2::XML_SUCCESS) {
+    std::ifstream ifs(std::filesystem::u8path(inputPath), std::ios::binary);
+    std::string xmlBytes;
+    if (ifs) {
+        xmlBytes.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+    }
+    if (!ifs || doc.Parse(xmlBytes.c_str()) != tinyxml2::XML_SUCCESS) {
         const std::string message = "Failed to parse XML file: " + inputPath;
         if (errorOut) *errorOut = message;
         std::cerr << "[csd2csb] Error: " << message << "\n";

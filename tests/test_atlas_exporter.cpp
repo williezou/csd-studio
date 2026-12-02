@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
     }
 
     const csdstudio::core::WorkspacePaths paths(tempDir.path().toStdString());
-    if (!expect(QFileInfo(QString::fromStdString(paths.csdRoot().string())).canonicalFilePath() ==
+    if (!expect(QFileInfo(QString::fromStdString(paths.csdRoot().u8string())).canonicalFilePath() ==
                     QFileInfo(csdRoot).canonicalFilePath(),
                 "workspace csd root")) {
         return 1;

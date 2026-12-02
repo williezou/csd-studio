@@ -279,7 +279,7 @@ std::string readTextFileIfExists(const std::string& relPath,
     std::error_code ec;
     for (const std::string& root : {resRoot, csdRoot}) {
         if (root.empty()) continue;
-        const fs::path candidate = fs::path(root) / relPath;
+        const fs::path candidate = fs::u8path(root) / fs::u8path(relPath);
         if (fs::is_regular_file(candidate, ec)) {
             std::ifstream ifs(candidate, std::ios::binary);
             if (ifs) {
@@ -813,7 +813,7 @@ std::string CsdJsonSerializer::serializeFile(const std::string& xmlFileName,
                                              const std::string& jsonFileName,
                                              const std::string& csdRoot,
                                              const std::string& resRoot) const {
-    std::ifstream ifs(xmlFileName, std::ios::binary);
+    std::ifstream ifs(fs::u8path(xmlFileName), std::ios::binary);
     if (!ifs) {
         return ".csd file does not exist: " + xmlFileName;
     }
@@ -823,11 +823,11 @@ std::string CsdJsonSerializer::serializeFile(const std::string& xmlFileName,
     std::string relCsdPath;
     if (!csdRoot.empty()) {
         std::error_code ec;
-        const fs::path absCsd = fs::weakly_canonical(fs::path(xmlFileName), ec);
-        const fs::path absRoot = fs::weakly_canonical(fs::path(csdRoot), ec);
+        const fs::path absCsd = fs::weakly_canonical(fs::u8path(xmlFileName), ec);
+        const fs::path absRoot = fs::weakly_canonical(fs::u8path(csdRoot), ec);
         const fs::path rel = fs::relative(absCsd, absRoot, ec);
-        if (!ec && !rel.empty() && rel.native().rfind("..", 0) != 0) {
-            relCsdPath = rel.generic_string();
+        if (!ec && !rel.empty() && rel.generic_u8string().rfind("..", 0) != 0) {
+            relCsdPath = rel.generic_u8string();
         }
     }
 
@@ -837,7 +837,7 @@ std::string CsdJsonSerializer::serializeFile(const std::string& xmlFileName,
         return err + " in: " + xmlFileName;
     }
 
-    std::ofstream ofs(jsonFileName, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(fs::u8path(jsonFileName), std::ios::binary | std::ios::trunc);
     if (!ofs) {
         return "Couldn't save file: " + jsonFileName;
     }

@@ -67,12 +67,17 @@ target_include_directories(csd2csb_lib PUBLIC
     "${COCOS2DX_ROOT}/external/tinyxml2"
 )
 
-target_compile_options(csd2csb_lib PRIVATE
-    -Wall
-    -Wextra
-    -Wstrict-aliasing
-    -Wno-unused-parameter
-)
+if(MSVC)
+    target_compile_options(csd2csb_lib PRIVATE /W4 /permissive-)
+    target_compile_definitions(csd2csb_lib PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(csd2csb_lib PRIVATE
+        -Wall
+        -Wextra
+        -Wstrict-aliasing
+        -Wno-unused-parameter
+    )
+endif()
 
 add_executable(csd2csb
     src/main.cpp
@@ -80,9 +85,13 @@ add_executable(csd2csb
 
 target_link_libraries(csd2csb PRIVATE csd2csb_lib)
 
-target_compile_options(csd2csb PRIVATE
-    -Wall
-    -Wextra
-    -Wstrict-aliasing
-    -Wno-unused-parameter
-)
+if(MSVC)
+    target_compile_options(csd2csb PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(csd2csb PRIVATE
+        -Wall
+        -Wextra
+        -Wstrict-aliasing
+        -Wno-unused-parameter
+    )
+endif()

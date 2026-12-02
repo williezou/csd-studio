@@ -1,4 +1,5 @@
 #include "app/panels/ResourcePanel.h"
+#include "app/PlatformText.h"
 
 #include <QCursor>
 #include <QDesktopServices>
@@ -890,7 +891,7 @@ ResourcePanel::ResourcePanel(QWidget* parent)
     treeView_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     treeView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     treeView_->setToolTip(
-        QStringLiteral("支持 ⌘ / Shift 多选；拖动选中项可一次带出多个资源"));
+        QStringLiteral("支持 %1 / Shift 多选；拖动选中项可一次带出多个资源").arg(modifierKeyLabel()));
     treeView_->setDragEnabled(true);
     treeView_->setDragDropMode(QAbstractItemView::DragOnly);
     treeView_->setDefaultDropAction(Qt::CopyAction);

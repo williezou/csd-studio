@@ -85,7 +85,11 @@
 
 ## 构建与运行
 
-依赖：`cmake`、`ninja`、Homebrew `qt`（Qt 6）。cocos2d-x 头文件与 tinyxml2 / flatbuffers 已内置在 `third_party/cocos2d-x/`。支持 macOS arm64 / x86_64。
+支持 macOS（arm64 / x86_64）与 Windows（x64，MSVC 2022）。
+
+### macOS
+
+依赖：`cmake`、`ninja`、Homebrew `qt`（Qt 6）。cocos2d-x 头文件与 tinyxml2 / flatbuffers 已内置在 `third_party/cocos2d-x/`。
 
 ```bash
 # 配置并编译（CSDStudio + csd2csb CLI + 单元测试）
@@ -101,13 +105,41 @@ ctest --test-dir build --output-on-failure
 
 启动后可在设置中选择 Cocos Studio 工程目录，或用环境变量 `COCOS_STUDIO_ROOT` / `COCOS_RES_ROOT` 指定。
 
-> Release 构建定义了 `NDEBUG`，测试中的 `assert` 不生效。需要完整断言检查时请用 Debug 构建运行测试：
->
-> ```bash
-> cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug
-> cmake --build build-debug
-> ctest --test-dir build-debug --output-on-failure
-> ```
+打包 DMG：
+
+```bash
+./scripts/package_macos.sh
+# 输出 dist/CSDStudio-<version>-macOS-<arch>.dmg
+```
+
+### Windows
+
+依赖：CMake、Ninja、Qt 6（MSVC 2022 x64）与 zlib。zlib 建议通过 vcpkg 安装为静态库（`static-md`，匹配 Qt 的动态运行时），打包时无需额外 DLL：
+
+```powershell
+vcpkg install zlib:x64-windows-static-md
+```
+
+在 “x64 Native Tools Command Prompt for VS 2022” 或已执行 `vcvars64.bat` 的终端中：
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+  -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+如果找不到 Qt，追加 `-DCMAKE_PREFIX_PATH="C:\Qt\6.8.3\msvc2022_64"`。
+
+打包可运行的 zip（windeployqt 复制 Qt DLL 与插件）：
+
+```powershell
+.\scripts\package_windows.ps1 -QtBin "C:\Qt\6.8.3\msvc2022_64\bin"
+# 输出 dist/CSDStudio-<version>-Windows-x64.zip
+```
+
+> 测试目标显式关闭了 `NDEBUG`，Release 构建下断言同样生效，无需额外配置 Debug 构建。
 
 ### 命令行
 
@@ -146,8 +178,8 @@ COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> 
 
 ### 持续集成与发布
 
-- `.github/workflows/ci.yml`：推送 `main` 与 Pull Request 时执行 Release 构建、`ctest` 与 DMG 打包，构建产物保留 7 天。
-- `.github/workflows/release.yml`：推送 `v*` 标签时构建 DMG、生成 `SHA256SUMS.txt` 并上传到 GitHub Release。
+- `.github/workflows/ci.yml`：推送 `main` 与 Pull Request 时执行 macOS（arm64 / x86_64）与 Windows x64 的 Release 构建、`ctest` 与打包，构建产物保留 7 天。
+- `.github/workflows/release.yml`：推送 `v*` 标签时构建 DMG 与 Windows zip、生成 `SHA256SUMS.txt` 并上传到 GitHub Release。
 
 ## 目录结构
 

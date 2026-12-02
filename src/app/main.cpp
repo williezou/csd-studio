@@ -2,6 +2,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QFileInfo>
+#include <QIcon>
 #include <QMouseEvent>
 #include <QStringList>
 #include <QTimer>
@@ -9,6 +10,7 @@
 #include <filesystem>
 
 #include "app/MainWindow.h"
+#include "app/PathUtils.h"
 #include "app/ImageViewerDialog.h"
 #include "app/ResourceAudit.h"
 #include "app/atlas/AtlasPreviewWidget.h"
@@ -23,6 +25,7 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QStringLiteral("CSDStudio"));
     app.setApplicationDisplayName(QStringLiteral("CSD Studio"));
     app.setOrganizationName(QStringLiteral("CSDStudio"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
 #ifdef CSDSTUDIO_APP_VERSION
     app.setApplicationVersion(QStringLiteral(CSDSTUDIO_APP_VERSION));
 #else
@@ -31,7 +34,7 @@ int main(int argc, char* argv[]) {
 
     csdstudio::app::applyCocosStudioDarkTheme(app);
 
-    const auto appDir = std::filesystem::path(QCoreApplication::applicationDirPath().toStdString());
+    const auto appDir = csdstudio::pathFromQString(QCoreApplication::applicationDirPath());
     auto repoRoot = csdstudio::core::WorkspacePaths::detectProjectRoot(appDir);
     if (!std::filesystem::exists(repoRoot / "csd2csb" / "CMakeLists.txt")) {
         repoRoot = csdstudio::core::WorkspacePaths::detectProjectRoot(std::filesystem::current_path());
@@ -50,7 +53,7 @@ int main(int argc, char* argv[]) {
         const auto audit = csdstudio::app::auditWorkspaceResources(paths);
         for (const auto& issue : audit.issues) {
             const QString source = QString::fromStdString(
-                paths.toRelativeAssetPath(issue.sourceFile.toStdString()));
+                paths.toRelativeAssetPath(csdstudio::pathFromQString(issue.sourceFile)));
             std::fprintf(stderr, "%s | %s%s | %s\n",
                          source.toLocal8Bit().constData(),
                          csdstudio::app::resourceIssueKindLabel(issue.kind).toLocal8Bit().constData(),

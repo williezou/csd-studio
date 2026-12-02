@@ -9,6 +9,21 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
+# Source files contain UTF-8 Chinese literals; MSVC needs /utf-8 to read them.
+if(MSVC)
+    add_compile_options(/utf-8)
+    add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# Shared warning setup: GCC/Clang flags do not exist on MSVC.
+function(csdstudio_enable_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra)
+    endif()
+endfunction()
+
 # Auto-detect Homebrew Qt 6 on Apple Silicon / Intel macOS if CMAKE_PREFIX_PATH is not set
 if(APPLE AND NOT CMAKE_PREFIX_PATH)
     if(EXISTS "/opt/homebrew/opt/qt")
@@ -29,16 +44,14 @@ add_library(csdstudio_core STATIC
     src/core/scene/SceneModel.cpp
     src/core/scene/CsdTemplates.cpp
     src/core/workspace/WorkspacePaths.cpp
+    src/core/workspace/PathUtils.h
 )
 
 target_include_directories(csdstudio_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
-target_compile_options(csdstudio_core PRIVATE
-    -Wall
-    -Wextra
-)
+csdstudio_enable_warnings(csdstudio_core)
 
 # 3. Qt 6 Native Desktop Workbench (CSDStudio)
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
@@ -55,6 +68,8 @@ add_executable(CSDStudio
     src/app/CsdFileType.h
     src/app/CsdFileType.cpp
     src/app/DragDrop.h
+    src/app/PathUtils.h
+    src/app/PlatformText.h
     src/app/ResourceAudit.h
     src/app/ResourceAudit.cpp
     src/app/ProjectSettings.h
@@ -122,14 +137,35 @@ target_link_libraries(CSDStudio PRIVATE
     ZLIB::ZLIB
 )
 
-target_compile_options(CSDStudio PRIVATE
-    -Wall
-    -Wextra
-)
+csdstudio_enable_warnings(CSDStudio)
 
 target_compile_definitions(CSDStudio PRIVATE
     CSDSTUDIO_APP_VERSION="${PROJECT_VERSION}"
 )
+
+# Application icon: embedded as a Qt resource so the window/taskbar icon works on
+# Windows and Linux (macOS uses the .icns in the .app bundle).
+target_sources(CSDStudio PRIVATE packaging/appicon.qrc)
+
+if(WIN32)
+    # Version info + Explorer icon for CSDStudio.exe. The .ico is copied next to
+    # the generated .rc so the resource compiler needs no absolute path.
+    configure_file(packaging/CSDStudio.ico
+                   "${CMAKE_CURRENT_BINARY_DIR}/CSDStudio.ico" COPYONLY)
+    configure_file(packaging/CSDStudio.rc.in
+                   "${CMAKE_CURRENT_BINARY_DIR}/CSDStudio.rc" @ONLY)
+    target_sources(CSDStudio PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/CSDStudio.rc")
+
+    # GUI subsystem (no console window). Qt's entry point library provides WinMain;
+    # fall back to a console build if the installed Qt does not ship it.
+    foreach(_entry_target Qt6::EntryPointPrivate Qt6::EntryPoint)
+        if(TARGET ${_entry_target})
+            target_link_libraries(CSDStudio PRIVATE ${_entry_target})
+            set_target_properties(CSDStudio PROPERTIES WIN32_EXECUTABLE TRUE)
+            break()
+        endif()
+    endforeach()
+endif()
 
 # 4. Unit tests
 enable_testing()
@@ -313,7 +349,13 @@ set(CSDSTUDIO_TEST_TARGETS
     test_atlas_batch
     test_sprite_sheet_editor
     test_project_settings
+    test_resource_panel
+    test_timeline_track_view
 )
 foreach(test_target IN LISTS CSDSTUDIO_TEST_TARGETS)
-    target_compile_options(${test_target} PRIVATE -UNDEBUG)
+    if(MSVC)
+        target_compile_options(${test_target} PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(${test_target} PRIVATE -UNDEBUG)
+    endif()
 endforeach()

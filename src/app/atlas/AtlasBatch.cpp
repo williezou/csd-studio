@@ -1,5 +1,7 @@
 #include "app/atlas/AtlasBatch.h"
 
+#include "app/PathUtils.h"
+
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -19,7 +21,7 @@ namespace {
 bool atlasOutputsExist(const core::WorkspacePaths& paths, const QString& plistRelative) {
     const auto plistResolved = paths.resolveAsset(plistRelative.toStdString());
     if (plistResolved.empty()) return false;
-    const QString plistAbs = QString::fromStdString(plistResolved.string());
+    const QString plistAbs = pathToQString(plistResolved);
 
     QStringList textureNames;
     QFile plist(plistAbs);
@@ -76,7 +78,7 @@ AtlasEnsureResult ensureAtlasForPlist(const core::WorkspacePaths& paths,
                            .arg(QDir::toNativeSeparators(csiRelative));
         return result;
     }
-    result.csiPath = QString::fromStdString(csiResolved.string());
+    result.csiPath = pathToQString(csiResolved);
 
     SpriteSheetDocument document;
     QString loadError;
@@ -100,7 +102,7 @@ AtlasBatchResult generateAllAtlases(const core::WorkspacePaths& paths,
     if (paths.csdRoot().empty() || paths.csbRoot().empty()) return result;
 
     QStringList csiFiles;
-    QDirIterator it(QString::fromStdString(paths.csdRoot().string()),
+    QDirIterator it(pathToQString(paths.csdRoot()),
                     {QStringLiteral("*.csi")}, QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) csiFiles.append(it.next());
     csiFiles.sort(Qt::CaseInsensitive);

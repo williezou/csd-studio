@@ -1,5 +1,7 @@
 #include "app/atlas/PlistFramePickerDialog.h"
 
+#include "app/PathUtils.h"
+
 #include <QComboBox>
 #include <QDir>
 #include <QDirIterator>
@@ -53,12 +55,12 @@ PlistFramePickerDialog::PlistFramePickerDialog(const core::WorkspacePaths& paths
         } else {
             const auto resolved = paths_.resolveAsset(initialPlistPath.toStdString());
             if (!resolved.empty()) {
-                initialAbs = QString::fromStdString(resolved.string());
+                initialAbs = pathToQString(resolved);
             } else {
                 const QString rel = QDir::cleanPath(initialPlistPath);
                 for (const auto& root : {paths_.csdRoot(), paths_.csbRoot()}) {
                     if (root.empty()) continue;
-                    const QString candidate = QDir(QString::fromStdString(root.string())).filePath(rel);
+                    const QString candidate = QDir(pathToQString(root)).filePath(rel);
                     if (QFileInfo::exists(candidate)) {
                         initialAbs = candidate;
                         break;
@@ -75,7 +77,7 @@ PlistFramePickerDialog::PlistFramePickerDialog(const core::WorkspacePaths& paths
         if (index < 0) {
             // Item 0 is the "请选择图集 plist…" placeholder, so append after it.
             plistCombo_->insertItem(
-                1, QString::fromStdString(paths_.toRelativeAssetPath(initialAbs.toStdString())),
+                1, QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(initialAbs))),
                 canonical);
             index = 1;
         }
@@ -131,14 +133,14 @@ void PlistFramePickerDialog::buildUi() {
     auto* btnBrowse = new QPushButton(QStringLiteral("浏览…"), plistRow);
     connect(btnBrowse, &QPushButton::clicked, this, [this]() {
         const QString startDir = !paths_.csbRoot().empty()
-                                     ? QString::fromStdString(paths_.csbRoot().string())
-                                     : QString::fromStdString(paths_.csdRoot().string());
+                                     ? pathToQString(paths_.csbRoot())
+                                     : pathToQString(paths_.csdRoot());
         const QString chosen = QFileDialog::getOpenFileName(
             this, QStringLiteral("选择图集 plist"), startDir,
             QStringLiteral("图集 plist (*.plist)"));
         if (chosen.isEmpty()) return;
         const QString relative =
-            QString::fromStdString(paths_.toRelativeAssetPath(chosen.toStdString()));
+            QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(chosen)));
         if (QFileInfo(relative).isAbsolute()) {
             QMessageBox::warning(this, QStringLiteral("选择图集 plist"),
                                  QStringLiteral("请选择工程 cocosstudio 或 res 目录内的图集 plist。"));
@@ -230,11 +232,11 @@ void PlistFramePickerDialog::discoverPlists() {
     QHash<QString, QString> byRelative;
     for (const auto& root : {paths_.csdRoot(), paths_.csbRoot()}) {
         if (root.empty()) continue;
-        QDirIterator it(QString::fromStdString(root.string()), {QStringLiteral("*.plist")},
+        QDirIterator it(pathToQString(root), {QStringLiteral("*.plist")},
                         QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString file = it.next();
-            const QString rel = QString::fromStdString(paths_.toRelativeAssetPath(file.toStdString()));
+            const QString rel = QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(file)));
             const QString key = rel.isEmpty() ? file : rel;
             if (!byRelative.contains(key)) {
                 byRelative.insert(key, QFileInfo(file).canonicalFilePath());
@@ -261,7 +263,7 @@ void PlistFramePickerDialog::loadPlist(const QString& absolutePath, const QStrin
     thumbnailCache_.clear();
     visibleFrames_.clear();
     plistAbsPath_ = absolutePath;
-    plistRelPath_ = QString::fromStdString(paths_.toRelativeAssetPath(absolutePath.toStdString()));
+    plistRelPath_ = QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(absolutePath)));
 
     QString error;
     if (!loadPlistAtlas(absolutePath, &atlas_, &error)) {

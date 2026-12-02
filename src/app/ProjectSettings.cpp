@@ -1,4 +1,5 @@
 #include "app/ProjectSettings.h"
+#include "app/PathUtils.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -15,7 +16,7 @@ namespace csdstudio::app {
 namespace {
 
 QString settingsKeyFor(const csdstudio::core::WorkspacePaths& paths) {
-    const QString root = QString::fromStdString(paths.csdRoot().string());
+    const QString root = pathToQString(paths.csdRoot());
     return QStringLiteral("project/") + QString::fromLatin1(
                                            QDir::cleanPath(root).toUtf8().toBase64(
                                                QByteArray::Base64UrlEncoding |
@@ -24,7 +25,7 @@ QString settingsKeyFor(const csdstudio::core::WorkspacePaths& paths) {
 
 QString detectCfgPath(const csdstudio::core::WorkspacePaths& paths) {
     if (paths.csdRoot().empty()) return {};
-    const QDir projectDir(QString::fromStdString(paths.csdRoot().parent_path().string()));
+    const QDir projectDir(pathToQString(paths.csdRoot().parent_path()));
     const QStringList cfgs = projectDir.entryList({QStringLiteral("*.cfg")}, QDir::Files, QDir::Name);
     if (cfgs.isEmpty()) return {};
 
@@ -124,7 +125,7 @@ bool writeCfg(const QString& cfgPath, const ProjectSettings& settings, QString* 
 QStringList listProjectCfgFiles(const csdstudio::core::WorkspacePaths& paths) {
     QStringList result;
     if (paths.csdRoot().empty()) return result;
-    const QDir projectDir(QString::fromStdString(paths.csdRoot().parent_path().string()));
+    const QDir projectDir(pathToQString(paths.csdRoot().parent_path()));
     const QStringList files = projectDir.entryList({QStringLiteral("*.cfg")}, QDir::Files,
                                                    QDir::Name);
     for (const QString& file : files) result.push_back(projectDir.filePath(file));
@@ -190,12 +191,12 @@ QString resolvePublishDirectory(const csdstudio::core::WorkspacePaths& paths,
                                 const ProjectSettings& settings) {
     QString value = settings.publishDirectory.trimmed();
     if (value.isEmpty()) {
-        return QString::fromStdString(paths.csbRoot().string());
+        return pathToQString(paths.csbRoot());
     }
     QFileInfo info(value);
     if (info.isAbsolute()) return QDir::cleanPath(value);
     const QString projectRoot =
-        paths.csdRoot().empty() ? QString() : QString::fromStdString(paths.csdRoot().parent_path().string());
+        paths.csdRoot().empty() ? QString() : pathToQString(paths.csdRoot().parent_path());
     return QDir::cleanPath(QDir(projectRoot).filePath(value));
 }
 
