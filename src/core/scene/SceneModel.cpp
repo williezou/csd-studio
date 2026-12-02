@@ -2411,6 +2411,22 @@ bool CsdEditorSession::removeAnimationKeyFrame(long actionTag,
     return commitAnimationEdit(std::move(edit.doc), std::move(edit.step), edit.anyChanged);
 }
 
+bool CsdEditorSession::removeAnimationTracks(
+    const std::vector<std::pair<long, std::string>>& tracks) {
+    PartialEdit edit(xmlDoc_);
+    edit.step.label = "Delete Tracks";
+    bool removed = false;
+    for (const auto& [actionTag, property] : tracks) {
+        const XmlElement* timeline =
+            findTimelineEl(animElement(edit.doc), actionTag, property);
+        if (!timeline) continue;
+        if (!edit.apply(edit.doc.makeRemoveElementPatch(*timeline))) return false;
+        removed = true;
+    }
+    if (!removed) return false;
+    return commitAnimationEdit(std::move(edit.doc), std::move(edit.step), edit.anyChanged);
+}
+
 bool CsdEditorSession::removeAnimationTrack(long actionTag, const std::string& property) {
     PartialEdit edit(xmlDoc_);
     edit.step.label = "Delete Track";

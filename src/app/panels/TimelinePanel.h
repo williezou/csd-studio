@@ -10,7 +10,9 @@ class QComboBox;
 class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
+class QMenu;
 class QPushButton;
+class QScrollArea;
 class QScrollBar;
 class QSpinBox;
 class QTimer;
@@ -35,6 +37,9 @@ public:
     // Called when the user edits a node: animation preview would hide the edit, so
     // drop the overlay while keeping the playhead on the current frame.
     void disablePreview();
+    // Highlights the tracks of the nodes selected in the canvas / hierarchy and
+    // scrolls the first one into view.
+    void syncNodeSelection();
 
 signals:
     void previewFrameRequested(int frame);
@@ -81,6 +86,12 @@ private:
                         int frame,
                         std::vector<csdstudio::core::AnimKeyFrameEdit>& specs) const;
     void addKeyAt(long actionTag, const std::string& property, int frame);
+    std::vector<const csdstudio::core::SceneNode*> selectedSceneNodes() const;
+    bool hasTrack(long actionTag, const std::string& property) const;
+    void addPropertyTrack(const std::vector<const csdstudio::core::SceneNode*>& nodes,
+                          const std::string& property);
+    void removePropertyTrack(const std::vector<long>& actionTags, const std::string& property);
+    void fillTrackMenu(QMenu* menu, const std::vector<const csdstudio::core::SceneNode*>& nodes);
     void deleteSelectedKeys();
     void moveSelectedKeys(const std::vector<csdstudio::core::AnimKeyRef>& keys, int delta);
     void copySelectedKeys();
@@ -121,6 +132,8 @@ private:
     QPushButton* helpButton_ = nullptr;
     QLabel* zoomLabel_ = nullptr;
     QScrollBar* viewScroll_ = nullptr;
+    QScrollArea* trackScroll_ = nullptr;
+    std::vector<long> lastHighlightedNodes_;
     TimelineTrackView* trackView_ = nullptr;
     QTimer* timer_ = nullptr;
 

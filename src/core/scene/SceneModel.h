@@ -419,6 +419,9 @@ public:
                                  const std::string& property,
                                  int frameIndex);
     bool removeAnimationTrack(long actionTag, const std::string& property);
+    // Removes several (actionTag, property) timelines as one undo step; missing
+    // ones are skipped. Returns false when nothing was removed.
+    bool removeAnimationTracks(const std::vector<std::pair<long, std::string>>& tracks);
 
     // Multi-key edits performed as one undo step (timeline multi-selection).
     // moveAnimationKeyFrames moves every key by frameDelta; when overwrite is

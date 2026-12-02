@@ -222,6 +222,17 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     keyRow->addWidget(curveButton_);
     keyRow->addWidget(valueButton_);
     keyRow->addWidget(deleteKeyButton_);
+    // Per-property tracks for the selected node(s): tick to add at the current
+    // frame, untick to delete the whole track.
+    auto* trackButton = new QPushButton(QStringLiteral("属性轨道 ▾"), this);
+    trackButton->setStyleSheet(ghostStyle);
+    trackButton->setToolTip(
+        QStringLiteral("为选中节点单独添加 / 删除 位置、缩放、旋转、透明度、颜色、可见 轨道"));
+    auto* trackMenu = new QMenu(trackButton);
+    connect(trackMenu, &QMenu::aboutToShow, this,
+            [this, trackMenu] { fillTrackMenu(trackMenu, selectedSceneNodes()); });
+    trackButton->setMenu(trackMenu);
+    keyRow->addWidget(trackButton);
     keyRow->addWidget(collapseButton);
     keyRow->addStretch(1);
     layout->addLayout(keyRow);
@@ -229,6 +240,7 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     // ---- Track list ----
     trackView_ = new TimelineTrackView(this);
     auto* scroll = new QScrollArea(this);
+    trackScroll_ = scroll;
     scroll->setWidget(trackView_);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
@@ -323,6 +335,12 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
             QAction* collapseAllAction = menu.addAction(QStringLiteral("折叠全部节点"));
             QAction* expandAllAction = menu.addAction(QStringLiteral("展开全部节点"));
             menu.addSeparator();
+            QMenu* tracks = menu.addMenu(QStringLiteral("属性轨道"));
+            if (const core::SceneNode* node = doc_->session().findByActionTag(actionTag)) {
+                fillTrackMenu(tracks, {node});
+            } else {
+                tracks->setEnabled(false);
+            }
             QAction* selectNodeAction = menu.addAction(QStringLiteral("选中该节点"));
             QAction* chosen = menu.exec(globalPos);
             if (!chosen) return;
@@ -533,6 +551,37 @@ void TimelinePanel::rebuildKeyFrames() {
     }
 }
 
+void TimelinePanel::syncNodeSelection() {
+    if (!trackView_) return;
+    std::vector<long> tags;
+    if (doc_ && doc_->hasSelection()) {
+        std::vector<std::vector<int>> paths = doc_->selectionPaths();
+        if (paths.empty()) paths.push_back(doc_->selectedPath());
+        for (const auto& path : paths) {
+            const core::SceneNode* node = doc_->session().nodeAt(path);
+            if (node && node->actionTag != 0) tags.push_back(node->actionTag);
+        }
+    }
+    // Only scroll when the node selection actually changed, so refreshes after
+    // edits don't yank the view while the user works further down the list.
+    const bool changed = tags != lastHighlightedNodes_;
+    lastHighlightedNodes_ = tags;
+    trackView_->setHighlightedNodes(tags);
+    if (!changed || !trackScroll_) return;
+
+    // Bring the node's tracks into view below the pinned ruler.
+    int top = 0;
+    int bottom = 0;
+    if (!trackView_->highlightedRowSpan(&top, &bottom)) return;
+    QScrollBar* bar = trackScroll_->verticalScrollBar();
+    const int viewportHeight = trackScroll_->viewport()->height();
+    const int rulerHeight = 20;
+    const int visibleTop = bar->value() + rulerHeight;
+    const int visibleBottom = bar->value() + viewportHeight;
+    if (top >= visibleTop && bottom <= visibleBottom) return;
+    bar->setValue(std::max(0, top - rulerHeight));
+}
+
 void TimelinePanel::rebuildTrackView() {
     const auto& anim = animation();
     std::vector<TimelineTrackView::RowView> rows;
@@ -585,6 +634,7 @@ void TimelinePanel::rebuildTrackView() {
 
     trackView_->setData(std::move(rows), rangeStart_, rangeEnd_, currentFrame(),
                         selectedKeys_);
+    syncNodeSelection();
 }
 
 void TimelinePanel::showFrame(int frame, bool notify) {
@@ -923,6 +973,103 @@ void TimelinePanel::keySelectedNodes() {
     afterEdit(QStringLiteral("已在第 %1 帧写入 %2 个关键帧")
                   .arg(frame)
                   .arg(static_cast<int>(specs.size())));
+}
+
+std::vector<const core::SceneNode*> TimelinePanel::selectedSceneNodes() const {
+    std::vector<const core::SceneNode*> nodes;
+    if (!doc_ || !doc_->hasSelection()) return nodes;
+    std::vector<std::vector<int>> paths = doc_->selectionPaths();
+    if (paths.empty()) paths.push_back(doc_->selectedPath());
+    for (const auto& path : paths) {
+        if (const core::SceneNode* node = doc_->session().nodeAt(path)) nodes.push_back(node);
+    }
+    return nodes;
+}
+
+bool TimelinePanel::hasTrack(long actionTag, const std::string& property) const {
+    for (const core::AnimTrack& track : animation().tracks) {
+        if (track.actionTag == actionTag && track.property == property) return true;
+    }
+    return false;
+}
+
+void TimelinePanel::addPropertyTrack(const std::vector<const core::SceneNode*>& nodes,
+                                     const std::string& property) {
+    if (!doc_ || nodes.empty()) return;
+    const int frame = currentFrame();
+    std::vector<core::AnimKeyFrameEdit> specs;
+    for (const core::SceneNode* node : nodes) {
+        if (hasTrack(node->actionTag, property)) continue; // keep existing tracks intact
+        appendKeySpecs(*node, property, captureKeyValues(*node), frame, specs);
+    }
+    if (specs.empty()) {
+        infoLabel_->setText(QStringLiteral("所选节点已有「%1」轨道。").arg(propertyLabel(property)));
+        return;
+    }
+    if (!doc_->session().setAnimationKeyFrames(specs, "Add Track")) {
+        infoLabel_->setText(QStringLiteral("添加「%1」轨道失败。").arg(propertyLabel(property)));
+        return;
+    }
+    selectedKeys_.clear();
+    for (const core::AnimKeyFrameEdit& spec : specs) selectedKeys_.push_back(spec.ref);
+    afterEdit(QStringLiteral("已添加「%1」轨道（第 %2 帧，%3 个节点）")
+                  .arg(propertyLabel(property))
+                  .arg(frame)
+                  .arg(static_cast<int>(specs.size())));
+}
+
+void TimelinePanel::removePropertyTrack(const std::vector<long>& actionTags,
+                                        const std::string& property) {
+    if (!doc_) return;
+    std::vector<std::pair<long, std::string>> tracks;
+    for (long tag : actionTags) {
+        if (hasTrack(tag, property)) tracks.emplace_back(tag, property);
+    }
+    if (tracks.empty() || !doc_->session().removeAnimationTracks(tracks)) return;
+    clearSelectedKeys();
+    afterEdit(QStringLiteral("已删除「%1」轨道（%2 个节点）")
+                  .arg(propertyLabel(property))
+                  .arg(static_cast<int>(tracks.size())));
+}
+
+void TimelinePanel::fillTrackMenu(QMenu* menu, const std::vector<const core::SceneNode*>& nodes) {
+    menu->clear();
+    if (!doc_ || nodes.empty()) {
+        QAction* hint = menu->addAction(QStringLiteral("请先在画布或层级中选择节点"));
+        hint->setEnabled(false);
+        return;
+    }
+    std::vector<long> tags;
+    for (const core::SceneNode* node : nodes) tags.push_back(node->actionTag);
+
+    static const char* kProperties[] = {"Position", "Scale", "RotationSkew",
+                                         "Alpha", "CColor", "VisibleForFrame"};
+    for (const char* property : kProperties) {
+        int have = 0;
+        for (long tag : tags) have += hasTrack(tag, property) ? 1 : 0;
+        const bool all = have == static_cast<int>(tags.size());
+        QAction* action = menu->addAction(propertyLabel(property));
+        action->setCheckable(true);
+        action->setChecked(all);
+        if (have > 0 && !all) {
+            action->setText(QStringLiteral("%1（%2/%3）")
+                                .arg(propertyLabel(property))
+                                .arg(have)
+                                .arg(static_cast<int>(tags.size())));
+        }
+        const std::string prop = property;
+        // Checked = keyframe the property at the current frame; unchecked = drop the track.
+        connect(action, &QAction::triggered, this, [this, nodes, tags, prop, all](bool) {
+            if (all) {
+                removePropertyTrack(tags, prop);
+            } else {
+                addPropertyTrack(nodes, prop);
+            }
+        });
+    }
+    menu->addSeparator();
+    QAction* hint = menu->addAction(QStringLiteral("勾选：在当前帧添加轨道  ·  取消：删除整条轨道"));
+    hint->setEnabled(false);
 }
 
 void TimelinePanel::addKeyAt(long actionTag, const std::string& property, int frame) {

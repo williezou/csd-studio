@@ -185,6 +185,38 @@ void TimelineTrackView::setAllGroupsCollapsed(bool collapsed) {
     update();
 }
 
+void TimelineTrackView::setHighlightedNodes(const std::vector<long>& actionTags) {
+    if (actionTags == highlightedNodes_) return;
+    highlightedNodes_ = actionTags;
+    update();
+}
+
+bool TimelineTrackView::isNodeHighlighted(long actionTag) const {
+    return std::find(highlightedNodes_.begin(), highlightedNodes_.end(), actionTag) !=
+           highlightedNodes_.end();
+}
+
+bool TimelineTrackView::highlightedRowSpan(int* top, int* bottom) const {
+    int first = -1;
+    int last = -1;
+    long tag = 0;
+    for (int pos = 0; pos < static_cast<int>(visibleRows_.size()); ++pos) {
+        const RowView& row = rows_[static_cast<size_t>(visibleRows_[static_cast<size_t>(pos)])];
+        if (first < 0) {
+            if (!isNodeHighlighted(row.actionTag)) continue;
+            first = pos;
+            tag = row.actionTag;
+        } else if (row.actionTag != tag) {
+            break;
+        }
+        last = pos;
+    }
+    if (first < 0) return false;
+    if (top) *top = static_cast<int>(rowTop(first));
+    if (bottom) *bottom = static_cast<int>(rowTop(last)) + kRowHeight;
+    return true;
+}
+
 void TimelineTrackView::resetCollapsedGroups() {
     if (collapsedGroups_.empty()) return;
     collapsedGroups_.clear();
@@ -533,12 +565,21 @@ void TimelineTrackView::paintEvent(QPaintEvent*) {
             }
         }
 
+        const bool nodeHighlighted = isNodeHighlighted(row.actionTag);
         if (row.groupHeader) {
-            p.fillRect(rowRect, rowSelected ? QColor(52, 59, 70) : QColor(41, 44, 51));
+            QColor fill = rowSelected ? QColor(52, 59, 70) : QColor(41, 44, 51);
+            if (nodeHighlighted) fill = QColor(44, 66, 98);
+            p.fillRect(rowRect, fill);
         } else if (rowSelected) {
             p.fillRect(rowRect, QColor(48, 55, 66));
+        } else if (nodeHighlighted) {
+            p.fillRect(rowRect, pos % 2 == 1 ? QColor(36, 50, 70) : QColor(34, 46, 64));
         } else if (pos % 2 == 1) {
             p.fillRect(rowRect, QColor(33, 35, 40));
+        }
+        if (nodeHighlighted) {
+            // Accent bar on the label column, like the hierarchy selection.
+            p.fillRect(QRect(0, top, 3, kRowHeight), QColor(86, 156, 245));
         }
 
         QFont font = p.font();

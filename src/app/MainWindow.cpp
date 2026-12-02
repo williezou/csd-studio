@@ -151,6 +151,7 @@ void MainWindow::setupCenterWorkspace() {
     connect(viewport_, &SceneViewport::nodePicked, this, [this](const std::vector<int>&) {
         hierarchyPanel_->syncSelectionFromDocument();
         inspectorPanel_->refreshInspector(true);
+        if (timelinePanel_) timelinePanel_->syncNodeSelection();
     });
     connect(viewport_, &SceneViewport::documentMutated, this, [this]() {
         timelinePanel_->disablePreview();
@@ -245,6 +246,7 @@ void MainWindow::setupDockPanels() {
                 doc->setSelection(scenePath);
                 hierarchyPanel_->syncSelectionFromDocument();
                 inspectorPanel_->refreshInspector(true);
+                if (timelinePanel_) timelinePanel_->syncNodeSelection();
                 viewport_->update();
             });
 
@@ -272,6 +274,7 @@ void MainWindow::setupDockPanels() {
 
     connect(hierarchyPanel_, &HierarchyPanel::nodeSelected, this, [this](const std::vector<int>&) {
         inspectorPanel_->refreshInspector(true);
+        if (timelinePanel_) timelinePanel_->syncNodeSelection();
         viewport_->update();
     });
     connect(hierarchyPanel_, &HierarchyPanel::visibilityToggled, this, [this]() {
@@ -308,6 +311,7 @@ void MainWindow::setupDockPanels() {
                     hierarchyPanel_->refreshTree();
                 }
                 inspectorPanel_->refreshInspector(true);
+                if (timelinePanel_) timelinePanel_->syncNodeSelection();
                 viewport_->update();
                 updateWindowAndTabTitles();
             });
@@ -362,6 +366,7 @@ void MainWindow::setupDockPanels() {
             doc->setSelection(target->scenePath);
             hierarchyPanel_->syncSelectionFromDocument();
             inspectorPanel_->refreshInspector(true);
+            if (timelinePanel_) timelinePanel_->syncNodeSelection();
             viewport_->update();
         }
     });
@@ -800,6 +805,7 @@ bool MainWindow::selectNodeByName(const QString& nodeName) {
     doc->setSelection(target->scenePath);
     hierarchyPanel_->syncSelectionFromDocument();
     inspectorPanel_->refreshInspector(true);
+    if (timelinePanel_) timelinePanel_->syncNodeSelection();
     viewport_->update();
     return true;
 }
@@ -931,6 +937,7 @@ void MainWindow::syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebui
     inspectorPanel_->setDocument(doc);
     if (forceRebuildInspector) {
         inspectorPanel_->refreshInspector(true);
+        if (timelinePanel_) timelinePanel_->syncNodeSelection();
     }
     // 时间轴 re-reads the active document's <Animation> block (switching tabs also
     // clears any preview overlay that belonged to the previous document).
@@ -1000,6 +1007,7 @@ void MainWindow::refreshAfterStructuralChange(const std::vector<int>& selection)
     hierarchyPanel_->refreshTree();
     hierarchyPanel_->syncSelectionFromDocument();
     inspectorPanel_->refreshInspector(true);
+    if (timelinePanel_) timelinePanel_->syncNodeSelection();
     viewport_->update();
     updateWindowAndTabTitles();
 }
@@ -1330,6 +1338,7 @@ void MainWindow::duplicateSelectedNode() {
     hierarchyPanel_->refreshTree();
     hierarchyPanel_->syncSelectionFromDocument();
     inspectorPanel_->refreshInspector(true);
+    if (timelinePanel_) timelinePanel_->syncNodeSelection();
     viewport_->update();
     updateWindowAndTabTitles();
     outputPanel_->appendLog(
@@ -1410,6 +1419,7 @@ void MainWindow::pasteNodes() {
     hierarchyPanel_->refreshTree();
     hierarchyPanel_->syncSelectionFromDocument();
     inspectorPanel_->refreshInspector(true);
+    if (timelinePanel_) timelinePanel_->syncNodeSelection();
     viewport_->update();
     updateWindowAndTabTitles();
     outputPanel_->appendLog(
@@ -1704,6 +1714,7 @@ void MainWindow::onResourceDirectoryRefreshed() {
         // textures; refresh its cached previews in place.
         viewport_->update();
         inspectorPanel_->refreshInspector(true);
+        if (timelinePanel_) timelinePanel_->syncNodeSelection();
     }
     outputPanel_->appendLog(QStringLiteral("已刷新目录，并重新加载打开的 CSD 与图集"));
 }
@@ -2669,6 +2680,7 @@ void MainWindow::onUndo() {
         }
         hierarchyPanel_->refreshTree();
         inspectorPanel_->refreshInspector(true);
+        if (timelinePanel_) timelinePanel_->syncNodeSelection();
         timelinePanel_->refresh();
         viewport_->update();
         updateWindowAndTabTitles();
@@ -2684,6 +2696,7 @@ void MainWindow::onRedo() {
         }
         hierarchyPanel_->refreshTree();
         inspectorPanel_->refreshInspector(true);
+        if (timelinePanel_) timelinePanel_->syncNodeSelection();
         timelinePanel_->refresh();
         viewport_->update();
         updateWindowAndTabTitles();

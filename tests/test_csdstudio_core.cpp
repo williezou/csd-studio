@@ -924,6 +924,29 @@ void testAnimationEditingAndEasing() {
            std::string::npos);
     assert(session.undo());
 
+    // Adding a single property track, then deleting tracks in one undo step.
+    {
+        AnimKeyFrameEdit alphaKey;
+        alphaKey.ref = {101, "Alpha", 0};
+        alphaKey.key.value = 128;
+        assert(session.setAnimationKeyFrames({alphaKey}, "Add Track"));
+        assert(session.animation().findKeyFrame(101, "Alpha", 0) != nullptr);
+        const std::string withAlpha = session.xmlDocument().source();
+
+        assert(session.removeAnimationTracks({{101, "Alpha"}, {101, "Position"}}));
+        assert(session.animation().findKeyFrame(101, "Alpha", 0) == nullptr);
+        bool positionLeft = false;
+        for (const auto& track : session.animation().tracks) {
+            positionLeft = positionLeft || (track.actionTag == 101 && track.property == "Position");
+        }
+        assert(!positionLeft);
+        // Missing tracks only: nothing to do, no undo step.
+        assert(!session.removeAnimationTracks({{101, "Alpha"}, {999, "Scale"}}));
+        assert(session.undo());
+        assert(session.xmlDocument().source() == withAlpha);
+        assert(session.undo());
+    }
+
     // Undo everything back to the exact original bytes.
     while (session.undo()) {
     }

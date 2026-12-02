@@ -68,6 +68,13 @@ public:
     void toggleAllGroups(); // collapses all when anything is expanded, else expands all
     void resetCollapsedGroups();
 
+    // Nodes selected in the canvas / hierarchy: their tracks get highlighted.
+    void setHighlightedNodes(const std::vector<long>& actionTags);
+    bool isNodeHighlighted(long actionTag) const;
+    // Widget-local y range of the first highlighted node's rows, for scrolling
+    // it into view. Returns false when no highlighted node has a track.
+    bool highlightedRowSpan(int* top, int* bottom) const;
+
     std::function<void(int)> seeked;
     std::function<void(const csdstudio::core::AnimKeyRef&)> keySelected;
     std::function<void(const std::vector<csdstudio::core::AnimKeyRef>&)> selectionChanged;
@@ -141,6 +148,7 @@ private:
     std::vector<RowView> rows_;
     std::vector<int> visibleRows_; // indices into rows_ after folding
     std::vector<long> collapsedGroups_;
+    std::vector<long> highlightedNodes_;
     int rangeStart_ = 0; // full editable range (selected clip or whole animation)
     int rangeEnd_ = 0;
     int viewStart_ = 0;  // visible sub-range
