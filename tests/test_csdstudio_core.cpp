@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -17,6 +20,21 @@
 #include "core/xml/XmlDocument.h"
 
 using namespace csdstudio::core;
+
+// MSVC turns a failed assertion into a __fastfail (0xC0000409) and any buffered
+// stderr text is lost, which leaves CI with only a bare exit code. Print the
+// condition and location ourselves, flush, then abort so failures stay readable.
+#ifdef assert
+#undef assert
+#endif
+#define assert(condition)                                                                  \
+    do {                                                                                   \
+        if (condition) break;                                                              \
+        std::fprintf(stderr, "ASSERT FAILED: %s\n  at %s:%d\n", #condition, __FILE__,      \
+                     __LINE__);                                                            \
+        std::fflush(stderr);                                                               \
+        std::abort();                                                                      \
+    } while (false)
 
 namespace {
 
@@ -1232,25 +1250,39 @@ void testRealRepositoryCsdRoundtrip() {
 } // namespace
 
 int main() {
-    testCodec();
-    testPureSceneHierarchyAndInPlaceEdit();
-    testDragMoveCoalescingAndChildTagInsert();
-    testStructuralNodeEditing();
-    testExportPathOverrides();
-    testNewFileTemplates();
-    testDropStyleNodeCreation();
-    testMoveNodeAndReparent();
-    testBatchExportAndCheck();
-    testTextAtlasAndCustomClassParsing();
-    testClipboardPasteAcrossDocuments();
-    testContainerScrollProperties();
-    testMarginEditsMoveNode();
-    testAnimationParsingAndSampling();
-    testAnimationEditingAndEasing();
-    testProjectNodeDropCreation();
-    testCsdJsonSerializerAndBatchJson();
-    testUtf8Paths();
-    testRealRepositoryCsdRoundtrip();
+    // Keep a trace of how far execution got when a test aborts.
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    std::cout.setf(std::ios::unitbuf);
+    std::set_terminate([] {
+        std::fprintf(stderr, "TERMINATE: uncaught exception\n");
+        std::fflush(stderr);
+        std::abort();
+    });
+    const auto run = [](const char* name, void (*fn)()) {
+        std::fprintf(stderr, "[test_csdstudio_core] %s\n", name);
+        std::fflush(stderr);
+        fn();
+    };
+
+    run("testCodec", testCodec);
+    run("testPureSceneHierarchyAndInPlaceEdit", testPureSceneHierarchyAndInPlaceEdit);
+    run("testDragMoveCoalescingAndChildTagInsert", testDragMoveCoalescingAndChildTagInsert);
+    run("testStructuralNodeEditing", testStructuralNodeEditing);
+    run("testExportPathOverrides", testExportPathOverrides);
+    run("testNewFileTemplates", testNewFileTemplates);
+    run("testDropStyleNodeCreation", testDropStyleNodeCreation);
+    run("testMoveNodeAndReparent", testMoveNodeAndReparent);
+    run("testBatchExportAndCheck", testBatchExportAndCheck);
+    run("testTextAtlasAndCustomClassParsing", testTextAtlasAndCustomClassParsing);
+    run("testClipboardPasteAcrossDocuments", testClipboardPasteAcrossDocuments);
+    run("testContainerScrollProperties", testContainerScrollProperties);
+    run("testMarginEditsMoveNode", testMarginEditsMoveNode);
+    run("testAnimationParsingAndSampling", testAnimationParsingAndSampling);
+    run("testAnimationEditingAndEasing", testAnimationEditingAndEasing);
+    run("testProjectNodeDropCreation", testProjectNodeDropCreation);
+    run("testCsdJsonSerializerAndBatchJson", testCsdJsonSerializerAndBatchJson);
+    run("testUtf8Paths", testUtf8Paths);
+    run("testRealRepositoryCsdRoundtrip", testRealRepositoryCsdRoundtrip);
     std::cout << "[test_csdstudio_core] All tests passed!\n";
     return 0;
 }
