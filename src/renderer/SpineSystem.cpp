@@ -84,15 +84,16 @@ QVector<SpineRotateKey> parseRotateKeys(const QJsonArray& array) {
     return keys;
 }
 
-QVector<SpineVecKey> parseVecKeys(const QJsonArray& array, const char* xKey, const char* yKey) {
+QVector<SpineVecKey> parseVecKeys(const QJsonArray& array, const char* xKey, const char* yKey,
+                                 double defaultValue = 0.0) {
     QVector<SpineVecKey> keys;
     keys.reserve(array.size());
     for (const QJsonValue& v : array) {
         const QJsonObject key = v.toObject();
         SpineVecKey k;
         k.time = jsonNumber(key, "time", 0.0);
-        k.x = jsonNumber(key, xKey, 0.0);
-        k.y = jsonNumber(key, yKey, 0.0);
+        k.x = jsonNumber(key, xKey, defaultValue);
+        k.y = jsonNumber(key, yKey, defaultValue);
         k.curve = parseCurve(key);
         keys.push_back(k);
     }
@@ -187,7 +188,10 @@ bool sampleRotate(const QVector<SpineRotateKey>& keys, double time, double* out)
     *out = keys[i].angle;
     if (i + 1 < keys.size()) {
         const double r = segmentRatio(keys[i], keys[i + 1], time);
-        *out += (keys[i + 1].angle - keys[i].angle) * r;
+        // Spine interpolates the shortest angular difference across +/-180 degrees.
+        double delta = keys[i + 1].angle - keys[i].angle;
+        delta -= 360.0 * std::ceil((delta - 180.0) / 360.0);
+        *out += delta * r;
     }
     return true;
 }
@@ -701,7 +705,8 @@ std::unique_ptr<SpineSkeleton> loadSpineSkeleton(const QString& jsonPath, QStrin
             timeline.rotate = parseRotateKeys(timelines.value(QStringLiteral("rotate")).toArray());
             timeline.translate =
                 parseVecKeys(timelines.value(QStringLiteral("translate")).toArray(), "x", "y");
-            timeline.scale = parseVecKeys(timelines.value(QStringLiteral("scale")).toArray(), "x", "y");
+            timeline.scale =
+                parseVecKeys(timelines.value(QStringLiteral("scale")).toArray(), "x", "y", 1.0);
             timeline.shear = parseVecKeys(timelines.value(QStringLiteral("shear")).toArray(), "x", "y");
 
             if (!timeline.rotate.isEmpty()) {

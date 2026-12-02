@@ -270,6 +270,54 @@ void testRenderPose(const SpineSkeleton& skeleton) {
     assert(looped.animating);
 }
 
+void testReflectionsAndRotationWrap(const QString& jsonPath) {
+    // Setup-pose negative scales must reflect only the requested bone. The
+    // attachment offset makes the reflection observable in the rendered image.
+    auto skeleton = loadSpineSkeleton(jsonPath);
+    assert(skeleton);
+    skeleton->bones[1].scaleX = -1.0;
+    QImage reflected = renderFrame(*skeleton, QStringLiteral("default"), 0.0, false);
+    assert(isNear(reflected, 56, 150, QColor(255, 0, 0)));
+    assert(reflected.pixelColor(64, 150).alpha() == 0);
+
+    // A reflected parent and reflected child cancel under normal inheritance.
+    skeleton->bones[0].scaleX = -1.0;
+    QImage inherited = renderFrame(*skeleton, QStringLiteral("default"), 0.0, false);
+    assert(isNear(inherited, 44, 150, QColor(255, 0, 0)));
+
+    QByteArray wrappedJson(kSkeletonJson);
+    wrappedJson.replace("\"angle\": 0", "\"angle\": 170");
+    wrappedJson.replace("\"angle\": 90", "\"angle\": -170");
+    writeFile(jsonPath, wrappedJson);
+    skeleton = loadSpineSkeleton(jsonPath);
+    assert(skeleton);
+    // 170 -> -170 must pass through 180, not through 0 (a backwards half-turn).
+    QImage middle = renderFrame(*skeleton, QStringLiteral("default"), 0.5, false);
+    assert(isNear(middle, 56, 150, QColor(255, 0, 0)));
+    assert(middle.pixelColor(64, 150).alpha() == 0);
+
+    QByteArray scaleJson(kSkeletonJson);
+    const int begin = scaleJson.indexOf("\"rotate\": [");
+    const int end = scaleJson.indexOf(']', begin);
+    assert(begin >= 0 && end > begin);
+    scaleJson.replace(begin, end - begin + 1,
+                      "\"scale\": [{\"time\":0,\"x\":-1}, {\"time\":1}]");
+    writeFile(jsonPath, scaleJson);
+    skeleton = loadSpineSkeleton(jsonPath);
+    assert(skeleton);
+    const auto* animation = skeleton->animation(QStringLiteral("move"));
+    assert(animation);
+    const auto keys = animation->bones.value(QStringLiteral("child")).scale;
+    assert(keys.size() == 2);
+    assert(keys[0].x == -1.0 && keys[0].y == 1.0);
+    assert(keys[1].x == 1.0 && keys[1].y == 1.0);
+    QImage scaleFlip = renderFrame(*skeleton, QStringLiteral("default"), 0.0, false);
+    assert(isNear(scaleFlip, 56, 150, QColor(255, 0, 0)));
+    QImage restored = renderFrame(*skeleton, QStringLiteral("default"), 1.0, false);
+    assert(isNear(restored, 64, 150, QColor(255, 0, 0)));
+    writeFile(jsonPath, QByteArray(kSkeletonJson));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -322,6 +370,7 @@ int main(int argc, char** argv) {
     assert(skeleton != nullptr);
     testLoaderAndAtlas(jsonPath);
     testRenderPose(*skeleton);
+    testReflectionsAndRotationWrap(jsonPath);
 
     // Missing atlas must fail with a readable message instead of crashing.
     writeFile(dir.filePath(QStringLiteral("lonely.json")), QByteArray(kSkeletonJson));
