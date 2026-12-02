@@ -138,6 +138,12 @@ fs::path WorkspacePaths::resolveAsset(const std::string& relativePath) const {
     if (relativePath.empty()) return {};
     std::string normalized = relativePath;
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
+    // File pickers keep an absolute path for assets outside the mounted roots.
+    const fs::path suppliedPath = pathFromUtf8(normalized);
+    if (suppliedPath.is_absolute()) {
+        std::error_code ec;
+        return fs::is_regular_file(suppliedPath, ec) ? suppliedPath : fs::path{};
+    }
     while (!normalized.empty() && normalized.front() == '/') {
         normalized.erase(normalized.begin());
     }

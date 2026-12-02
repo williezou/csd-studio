@@ -351,9 +351,26 @@ target_include_directories(test_project_settings PRIVATE
 target_link_libraries(test_project_settings PRIVATE csdstudio_core Qt6::Core)
 add_test(NAME test_project_settings COMMAND test_project_settings)
 
+add_executable(test_inspector_panel
+    tests/test_inspector_panel.cpp
+    src/app/EditorDocument.cpp
+    src/app/panels/InspectorPanel.cpp
+    src/app/Scale9EditorDialog.cpp
+    src/app/atlas/PlistFramePickerDialog.cpp
+    src/renderer/AssetCache.cpp
+    src/renderer/PlistAtlas.cpp
+    src/renderer/ParticleSystem.cpp
+    src/renderer/SpineSystem.cpp
+)
+target_include_directories(test_inspector_panel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_inspector_panel PRIVATE csdstudio_core csd2csb_lib Qt6::Widgets ZLIB::ZLIB)
+add_test(NAME test_inspector_panel COMMAND test_inspector_panel)
+set_tests_properties(test_inspector_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # Every suite is assertion-based; keep asserts alive in all build types. Release would
 # otherwise compile them out (NDEBUG) and ctest would pass without running any check.
 set(CSDSTUDIO_TEST_TARGETS
+    test_inspector_panel
     test_csdstudio_core
     test_sprite_sheet_document
     test_atlas_packer

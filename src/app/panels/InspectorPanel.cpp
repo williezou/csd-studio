@@ -284,9 +284,6 @@ bool InspectorPanel::syncNodeSizeToTexture(const std::vector<int>& scenePath,
     if (node->ctype != "SpriteObjectData" && node->ctype != "ImageViewObjectData") {
         return false;
     }
-    // Zero-sized nodes already follow the texture in SceneViewport.
-    if (node->size.x <= 0.0f || node->size.y <= 0.0f) return false;
-
     // getSpriteImage handles loose files and plist sub-frames (returning the
     // sourceSize-sized reconstruction) and follows regenerated assets.
     const QImage texture = assetCache_->getSpriteImage(spec);
