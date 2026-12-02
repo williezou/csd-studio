@@ -1746,17 +1746,19 @@ bool isBoolProperty(const std::string& property) {
 bool isColorProperty(const std::string& property) {
     return property == "CColor";
 }
+bool isResourceProperty(const std::string& property) {
+    return property == "FileData";
+}
 bool isSupportedProperty(const std::string& property) {
     return isVec2Property(property) || isIntProperty(property) || isBoolProperty(property) ||
-           isColorProperty(property);
+           isColorProperty(property) || isResourceProperty(property);
 }
 // Non-interpolated / discrete tracks (FrameEvent, FileData, BlendFunc,
 // ActionValue) can still be selected, moved and deleted in the timeline;
 // value edits and pastes stay restricted to isSupportedProperty.
 bool isMovableKeyProperty(const std::string& property) {
     return isSupportedProperty(property) || property == "FrameEvent" ||
-           property == "FileData" || property == "BlendFunc" ||
-           property == "ActionValue";
+           property == "BlendFunc" || property == "ActionValue";
 }
 
 const XmlElement* findTimelineEl(const XmlElement* animation,
@@ -1792,6 +1794,7 @@ std::string frameTagFor(const std::string& property) {
     if (isIntProperty(property)) return "IntFrame";
     if (isBoolProperty(property)) return "BoolFrame";
     if (isColorProperty(property)) return "ColorFrame";
+    if (isResourceProperty(property)) return "TextureFrame";
     return "PointFrame";
 }
 
@@ -1825,6 +1828,7 @@ std::string buildFrameXml(const std::string& indent,
                           int intValue,
                           bool boolValue,
                           ColorRGBA color,
+                          const ResourceSpec& resource,
                           bool tween,
                           const std::string& eol) {
     const std::string tag = frameTagFor(property);
@@ -1834,6 +1838,18 @@ std::string buildFrameXml(const std::string& indent,
     if (isBoolProperty(property)) {
         return indent + "<" + tag + indexAttr + tweenAttr + " Value=\"" +
                (boolValue ? "True" : "False") + "\" />";
+    }
+
+    if (isResourceProperty(property)) {
+        const std::string type = resource.type.empty()
+                                     ? (resource.path.empty() ? "Default" : "Normal")
+                                     : resource.type;
+        std::string text = indent + "<" + tag + indexAttr + " Tween=\"False\">" + eol;
+        text += indent + "  <TextureFile Type=\"" + AttributeCodec::encode(type) + "\" Path=\"" +
+                AttributeCodec::encode(resource.path) + "\" Plist=\"" +
+                AttributeCodec::encode(resource.plist) + "\" />" + eol;
+        text += indent + "</" + tag + ">";
+        return text;
     }
 
     std::string open = indent + "<" + tag + indexAttr + tweenAttr;
@@ -1912,7 +1928,8 @@ bool ensureTrackAndFrame(PartialEdit& edit,
                          int intValue,
                          bool boolValue,
                          ColorRGBA color,
-                         bool tween) {
+                         bool tween,
+                         const ResourceSpec& resource = {}) {
     const XmlElement* animation = animElement(edit.doc);
     if (!animation) return false;
     const std::string eol = edit.doc.lineEnding();
@@ -1922,7 +1939,7 @@ bool ensureTrackAndFrame(PartialEdit& edit,
         const std::string indent = edit.doc.directChildIndent(*animation);
         const std::string frameIndent = indent + "  ";
         const std::string frameXml = buildFrameXml(frameIndent, property, frameIndex, value,
-                                                   intValue, boolValue, color, tween, eol);
+                                                   intValue, boolValue, color, resource, tween, eol);
         const std::string block = indent + "<Timeline ActionTag=\"" + std::to_string(actionTag) +
                                   "\" Property=\"" + property + "\">" + eol + frameXml + eol +
                                   indent + "</Timeline>";
@@ -1932,7 +1949,7 @@ bool ensureTrackAndFrame(PartialEdit& edit,
     if (!findFrameEl(timeline, frameIndex)) {
         const std::string frameIndent = edit.doc.directChildIndent(*timeline);
         const std::string frameXml = buildFrameXml(frameIndent, property, frameIndex, value,
-                                                   intValue, boolValue, color, tween, eol);
+                                                   intValue, boolValue, color, resource, tween, eol);
         return edit.apply(edit.doc.makeInsertElementPatch(*timeline, frameXml));
     }
     return true;
@@ -2358,6 +2375,19 @@ bool CsdEditorSession::setAnimationKeyFrameColor(long actionTag,
     return commitAnimationEdit(std::move(edit.doc), std::move(edit.step), edit.anyChanged);
 }
 
+bool CsdEditorSession::setAnimationKeyFrameResource(long actionTag,
+                                                    const std::string& property,
+                                                    int frameIndex,
+                                                    const ResourceSpec& resource) {
+    if (!isResourceProperty(property) || frameIndex < 0) return false;
+    AnimKeyFrameEdit spec;
+    spec.ref = AnimKeyRef{actionTag, property, frameIndex};
+    spec.key.resource = resource;
+    spec.key.tween = false;
+    spec.applyEasing = false;
+    return setAnimationKeyFrames({spec}, "Key " + property);
+}
+
 bool CsdEditorSession::setAnimationKeyFrameTween(long actionTag,
                                                  const std::string& property,
                                                  int frameIndex,
@@ -2706,7 +2736,9 @@ bool CsdEditorSession::setAnimationKeyFrames(const std::vector<AnimKeyFrameEdit>
         if (!isSupportedProperty(ref.property) || ref.frame < 0) return false;
         if (!ensureAnimation(edit, ref.frame) ||
             !ensureTrackAndFrame(edit, ref.actionTag, ref.property, ref.frame, key.value2,
-                                 key.value, key.boolValue, key.color, key.tween)) {
+                                 key.value, key.boolValue, key.color,
+                                 isResourceProperty(ref.property) ? false : key.tween,
+                                 key.resource)) {
             return false;
         }
 
@@ -2738,13 +2770,27 @@ bool CsdEditorSession::setAnimationKeyFrames(const std::vector<AnimKeyFrameEdit>
                                    std::to_string(key.color.b))) {
                 return false;
             }
+        } else if (isResourceProperty(ref.property)) {
+            const std::string type = key.resource.type.empty()
+                                         ? (key.resource.path.empty() ? "Default" : "Normal")
+                                         : key.resource.type;
+            if (!setFrameChildAttr(edit, ref.actionTag, ref.property, ref.frame, "TextureFile",
+                                   "Type", type) ||
+                !setFrameChildAttr(edit, ref.actionTag, ref.property, ref.frame, "TextureFile",
+                                   "Path", key.resource.path) ||
+                !setFrameChildAttr(edit, ref.actionTag, ref.property, ref.frame, "TextureFile",
+                                   "Plist", key.resource.plist)) {
+                return false;
+            }
         }
 
-        if (!applyTween(edit, ref.actionTag, ref.property, ref.frame, key.tween)) {
+        if (!applyTween(edit, ref.actionTag, ref.property, ref.frame,
+                        isResourceProperty(ref.property) ? false : key.tween)) {
             return false;
         }
 
-        if (entry.applyEasing && !isBoolProperty(ref.property)) {
+        if (entry.applyEasing && !isBoolProperty(ref.property) &&
+            !isResourceProperty(ref.property)) {
             const XmlElement* frame =
                 currentFrame(edit.doc, ref.actionTag, ref.property, ref.frame);
             if (!frame) return false;

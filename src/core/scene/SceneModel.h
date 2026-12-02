@@ -432,6 +432,10 @@ public:
                                    int frameIndex,
                                    ColorRGBA color,
                                    bool tween = true);
+    bool setAnimationKeyFrameResource(long actionTag,
+                                      const std::string& property,
+                                      int frameIndex,
+                                      const ResourceSpec& resource);
     bool setAnimationKeyFrameTween(long actionTag,
                                    const std::string& property,
                                    int frameIndex,

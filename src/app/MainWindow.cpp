@@ -225,6 +225,7 @@ void MainWindow::setupDockPanels() {
     timelineDock_ = new QDockWidget(QStringLiteral("时间轴"), this);
     timelineDock_->setObjectName(QStringLiteral("Dock_Timeline"));
     timelinePanel_ = new TimelinePanel(timelineDock_);
+    timelinePanel_->setWorkspacePaths(paths_);
     timelineDock_->setWidget(timelinePanel_);
 
     connect(timelinePanel_, &TimelinePanel::previewFrameRequested, this, [this](int frame) {
@@ -1782,6 +1783,7 @@ void MainWindow::onChangeWorkspaceDir() {
     paths_.setCsdRoot(pathFromQString(dir));
     assetCache_->setWorkspacePaths(paths_);
     inspectorPanel_->setWorkspacePaths(paths_);
+    if (timelinePanel_) timelinePanel_->setWorkspacePaths(paths_);
     resourcePanel_->setRootPath(dir);
     viewport_->update();
     loadProjectSettings();

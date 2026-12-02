@@ -1038,6 +1038,7 @@ void testAnimationEventFrames() {
                                 std::istreambuf_iterator<char>());
         assert(bytes.find("item_in") != std::string::npos);
         assert(bytes.find("vip_in") != std::string::npos);
+        in.close();
         std::filesystem::remove_all(dir);
     }
 
@@ -1163,6 +1164,35 @@ void testFileDataAndBlendFuncTimelines() {
     assert(session.animation().findKeyFrame(201, "FileData", 5) == nullptr);
     assert(session.removeAnimationKeyFrames({{201, "BlendFunc", 10}}));
     assert(session.animation().findTrack(201, "BlendFunc")->frames.size() == 1);
+
+    // Replacing a single TextureFrame's image resource and inserting new sequence frames.
+    ResourceSpec swapped;
+    swapped.type = "MarkedSubImage";
+    swapped.path = "fx/frame_02_alt.png";
+    swapped.plist = "fx/atlas.plist";
+    assert(session.setAnimationKeyFrameResource(201, "FileData", 7, swapped));
+    {
+        const auto* kf = session.animation().findKeyFrame(201, "FileData", 7);
+        assert(kf != nullptr);
+        assert(kf->resource.type == "MarkedSubImage");
+        assert(kf->resource.path == "fx/frame_02_alt.png");
+        assert(kf->resource.plist == "fx/atlas.plist");
+        const auto s9 = session.animation().sample(9.0f);
+        assert(s9.at(201).hasFileData && s9.at(201).fileData.path == "fx/frame_02_alt.png");
+    }
+
+    // Batch-insert new TextureFrames (sequence-frame workflow) in one undo step.
+    std::vector<AnimKeyFrameEdit> seqEdits;
+    for (int i = 0; i < 2; ++i) {
+        AnimKeyFrameEdit e;
+        e.ref = AnimKeyRef{201, "FileData", 16 + i * 4};
+        e.key.resource = ResourceSpec{"Normal", "fx/seq_" + std::to_string(i) + ".png", ""};
+        e.key.tween = false;
+        seqEdits.push_back(std::move(e));
+    }
+    assert(session.setAnimationKeyFrames(seqEdits, "Generate Sequence Frames"));
+    assert(session.animation().findTrack(201, "FileData")->frames.size() == 5);
+    assert(session.animation().findKeyFrame(201, "FileData", 20)->resource.path == "fx/seq_1.png");
 
     while (session.undo()) {
     }

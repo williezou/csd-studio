@@ -2,16 +2,20 @@
 #include "app/PlatformText.h"
 
 #include <QCheckBox>
+#include <QCollator>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
@@ -30,7 +34,10 @@
 
 #include "app/EasingDialog.h"
 #include "app/EditorDocument.h"
+#include "app/PathUtils.h"
+#include "app/atlas/PlistFramePickerDialog.h"
 #include "app/panels/TimelineTrackView.h"
+#include "renderer/PlistAtlas.h"
 
 namespace csdstudio::app {
 
@@ -54,11 +61,19 @@ QString propertyLabel(const std::string& property) {
     return QString::fromStdString(property);
 }
 
-bool isEditableProperty(const std::string& property) {
+bool isCurveProperty(const std::string& property) {
     return property == "Position" || property == "Scale" ||
            property == "RotationSkew" || property == "AnchorPoint" ||
            property == "Alpha" || property == "ZOrder" ||
            property == "VisibleForFrame" || property == "CColor";
+}
+
+bool isEditableProperty(const std::string& property) {
+    return isCurveProperty(property) || property == "FileData";
+}
+
+bool supportsFileDataTrack(const csdstudio::core::SceneNode* node) {
+    return node && (node->ctype == "SpriteObjectData" || node->ctype == "ImageViewObjectData");
 }
 
 int propertyOrder(const std::string& property) {    if (property == "Position") return 0;
@@ -87,7 +102,8 @@ bool samePoints(const std::vector<csdstudio::core::Vec2f>& a,
 
 } // namespace
 
-TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
+TimelinePanel::TimelinePanel(QWidget* parent)
+    : QWidget(parent), paths_(std::filesystem::path{}) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(6, 6, 6, 6);
     layout->setSpacing(5);
@@ -317,7 +333,11 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     trackView_->keyDoubleClicked = [this](const core::AnimKeyRef& ref) {
         selectedKeys_ = {ref};
         updateControls();
-        if (isEditableProperty(ref.property)) editSelectedEasing();
+        if (ref.property == "FileData") {
+            editSelectedKeyValue();
+        } else if (isCurveProperty(ref.property)) {
+            editSelectedEasing();
+        }
     };
     trackView_->keyContextMenu = [this](const core::AnimKeyRef& ref, const QPoint& globalPos) {
         if (!hasKeySelection()) selectedKeys_ = {ref};
@@ -338,10 +358,15 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
             QAction* expandAllAction = menu.addAction(QStringLiteral("展开全部节点"));
             menu.addSeparator();
             QMenu* tracks = menu.addMenu(QStringLiteral("属性轨道"));
-            if (const core::SceneNode* node = doc_->session().findByActionTag(actionTag)) {
+            const core::SceneNode* node = doc_->session().findByActionTag(actionTag);
+            if (node) {
                 fillTrackMenu(tracks, {node});
             } else {
                 tracks->setEnabled(false);
+            }
+            QAction* seqAction = nullptr;
+            if (supportsFileDataTrack(node)) {
+                seqAction = menu.addAction(QStringLiteral("批量生成序列帧…"));
             }
             QAction* selectNodeAction = menu.addAction(QStringLiteral("选中该节点"));
             QAction* chosen = menu.exec(globalPos);
@@ -352,6 +377,8 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
                 trackView_->setAllGroupsCollapsed(true);
             } else if (chosen == expandAllAction) {
                 trackView_->setAllGroupsCollapsed(false);
+            } else if (seqAction && chosen == seqAction) {
+                generateSequenceFrames(actionTag, currentFrame());
             } else if (chosen == selectNodeAction) {
                 selectNodeForTrack(actionTag);
             }
@@ -361,12 +388,19 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
         QMenu menu(this);
         QAction* addAction =
             menu.addAction(QStringLiteral("在第 %1 帧插入关键帧").arg(frame));
+        addAction->setEnabled(isEditableProperty(property));
+        QAction* seqAction = nullptr;
+        if (property == "FileData") {
+            seqAction = menu.addAction(QStringLiteral("批量生成序列帧…"));
+        }
         menu.addSeparator();
         QAction* deleteTrackAction = menu.addAction(QStringLiteral("删除整条轨道"));
         QAction* chosen = menu.exec(globalPos);
         if (!chosen) return;
         if (chosen == addAction) {
             addKeyAt(actionTag, property, frame);
+        } else if (seqAction && chosen == seqAction) {
+            generateSequenceFrames(actionTag, frame);
         } else if (chosen == deleteTrackAction) {
             if (doc_->session().removeAnimationTrack(actionTag, property)) {
                 clearSelectedKeys();
@@ -775,9 +809,13 @@ void TimelinePanel::updateControls() {
     keyButton_->setEnabled(hasDoc && doc_->session().sceneRoot() != nullptr);
     curveButton_->setEnabled(std::any_of(
         selectedKeys_.begin(), selectedKeys_.end(),
-        [](const core::AnimKeyRef& ref) { return isEditableProperty(ref.property); }));
-    valueButton_->setEnabled(selectedKeys_.size() == 1 &&
-                             isEditableProperty(selectedKeys_.front().property));
+        [](const core::AnimKeyRef& ref) { return isCurveProperty(ref.property); }));
+    const bool singleEditable =
+        selectedKeys_.size() == 1 && isEditableProperty(selectedKeys_.front().property);
+    valueButton_->setEnabled(singleEditable);
+    const bool singleFileData =
+        singleEditable && selectedKeys_.front().property == "FileData";
+    valueButton_->setText(singleFileData ? QStringLiteral("替换图片") : QStringLiteral("编辑值"));
     deleteKeyButton_->setEnabled(hasKeySelection());
     durationSpin_->setEnabled(hasDoc);
     speedSpin_->setEnabled(hasDoc);
@@ -816,7 +854,16 @@ void TimelinePanel::updateSelectionInfo() {
                         .arg(nodeName, propertyLabel(ref.property))
                         .arg(ref.frame);
             if (key) {
-                if (!key->tween) {
+                if (ref.property == "FileData") {
+                    const QString pathText = key->resource.path.empty()
+                                                 ? QStringLiteral("(空)")
+                                                 : QString::fromStdString(key->resource.path);
+                    text += QStringLiteral(" · %1").arg(pathText);
+                    if (!key->resource.plist.empty()) {
+                        text += QStringLiteral(" [%1]").arg(
+                            QFileInfo(QString::fromStdString(key->resource.plist)).fileName());
+                    }
+                } else if (!key->tween) {
                     text += QStringLiteral(" · 无补间");
                 } else if (key->easing.type == -1) {
                     text += QStringLiteral(" · 自定义曲线");
@@ -861,6 +908,7 @@ TimelinePanel::KeyValues TimelinePanel::captureKeyValues(
     values.alpha = node.alpha;
     values.color = node.color;
     values.visible = node.visibleForFrame;
+    values.fileData = node.fileData;
 
     if (previewActive_) {
         const auto samples = animation().sample(currentFrame());
@@ -873,6 +921,7 @@ TimelinePanel::KeyValues TimelinePanel::captureKeyValues(
             if (sample.hasAlpha) values.alpha = sample.alpha;
             if (sample.hasColor) values.color = sample.color;
             if (sample.hasVisible) values.visible = sample.visible;
+            if (sample.hasFileData) values.fileData = sample.fileData;
         }
     }
     return values;
@@ -903,6 +952,9 @@ void TimelinePanel::appendKeySpecs(const core::SceneNode& node,
         spec.key.color = values.color;
     } else if (property == "VisibleForFrame") {
         spec.key.boolValue = values.visible;
+    } else if (property == "FileData") {
+        spec.key.resource = values.fileData;
+        spec.key.tween = false;
     } else {
         return;
     }
@@ -1045,18 +1097,30 @@ void TimelinePanel::fillTrackMenu(QMenu* menu, const std::vector<const core::Sce
     std::vector<long> tags;
     for (const core::SceneNode* node : nodes) tags.push_back(node->actionTag);
 
-    static const char* kProperties[] = {"Position", "Scale", "RotationSkew",
-                                         "Alpha", "CColor", "VisibleForFrame"};
-    for (const char* property : kProperties) {
+    std::vector<const char*> properties = {"Position", "Scale", "RotationSkew",
+                                           "Alpha", "CColor", "VisibleForFrame"};
+    bool includeFileData = false;
+    for (const core::SceneNode* node : nodes) {
+        if (supportsFileDataTrack(node) || hasTrack(node->actionTag, "FileData")) {
+            includeFileData = true;
+            break;
+        }
+    }
+    if (includeFileData) properties.push_back("FileData");
+
+    for (const char* property : properties) {
         int have = 0;
         for (long tag : tags) have += hasTrack(tag, property) ? 1 : 0;
         const bool all = have == static_cast<int>(tags.size());
-        QAction* action = menu->addAction(propertyLabel(property));
+        const QString baseLabel = std::string(property) == "FileData"
+                                      ? QStringLiteral("资源 (序列帧)")
+                                      : propertyLabel(property);
+        QAction* action = menu->addAction(baseLabel);
         action->setCheckable(true);
         action->setChecked(all);
         if (have > 0 && !all) {
             action->setText(QStringLiteral("%1（%2/%3）")
-                                .arg(propertyLabel(property))
+                                .arg(baseLabel)
                                 .arg(have)
                                 .arg(static_cast<int>(tags.size())));
         }
@@ -1069,6 +1133,13 @@ void TimelinePanel::fillTrackMenu(QMenu* menu, const std::vector<const core::Sce
                 addPropertyTrack(nodes, prop);
             }
         });
+    }
+    if (nodes.size() == 1 && supportsFileDataTrack(nodes.front())) {
+        menu->addSeparator();
+        const long tag = nodes.front()->actionTag;
+        QAction* seqAction = menu->addAction(QStringLiteral("批量生成序列帧…"));
+        connect(seqAction, &QAction::triggered, this,
+                [this, tag] { generateSequenceFrames(tag, currentFrame()); });
     }
     menu->addSeparator();
     QAction* hint = menu->addAction(QStringLiteral("勾选：在当前帧添加轨道  ·  取消：删除整条轨道"));
@@ -1251,6 +1322,85 @@ void TimelinePanel::editSelectedKeyValue() {
     if (!key) return;
 
     const std::string property = ref.property;
+    if (property == "FileData") {
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("替换关键帧图片 · 第 %1 帧").arg(ref.frame));
+        dialog.resize(460, 170);
+        auto* form = new QFormLayout(&dialog);
+
+        auto* pathEdit = new QLineEdit(QString::fromStdString(key->resource.path), &dialog);
+        pathEdit->setPlaceholderText(QStringLiteral("相对图片路径或图集子图名…"));
+        auto* plistEdit = new QLineEdit(QString::fromStdString(key->resource.plist), &dialog);
+        plistEdit->setPlaceholderText(QStringLiteral("散图留空；图集子图填 .plist 相对路径"));
+        auto* typeCombo = new QComboBox(&dialog);
+        typeCombo->addItem(QStringLiteral("Normal (散图)"), QStringLiteral("Normal"));
+        typeCombo->addItem(QStringLiteral("MarkedSubImage (图集子图)"),
+                           QStringLiteral("MarkedSubImage"));
+        typeCombo->addItem(QStringLiteral("PlistSubImage (旧版图集子图)"),
+                           QStringLiteral("PlistSubImage"));
+        const QString curType = QString::fromStdString(key->resource.type);
+        const int typeIdx = typeCombo->findData(curType);
+        typeCombo->setCurrentIndex(typeIdx >= 0 ? typeIdx : 0);
+
+        auto* pickRow = new QHBoxLayout;
+        pickRow->setContentsMargins(0, 0, 0, 0);
+        pickRow->setSpacing(6);
+        auto* browseBtn = new QPushButton(QStringLiteral("选择散图…"), &dialog);
+        auto* atlasBtn = new QPushButton(QStringLiteral("从图集选择…"), &dialog);
+        pickRow->addWidget(browseBtn);
+        pickRow->addWidget(atlasBtn);
+        pickRow->addStretch(1);
+
+        connect(browseBtn, &QPushButton::clicked, &dialog, [&]() {
+            const QString chosen = QFileDialog::getOpenFileName(
+                &dialog, QStringLiteral("选择图片资源"), pathToQString(paths_.csdRoot()),
+                QStringLiteral("图片文件 (*.png *.jpg *.jpeg *.webp);;所有文件 (*)"));
+            if (chosen.isEmpty()) return;
+            pathEdit->setText(
+                QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(chosen))));
+            plistEdit->clear();
+            typeCombo->setCurrentIndex(0);
+        });
+        connect(atlasBtn, &QPushButton::clicked, &dialog, [&]() {
+            PlistFramePickerDialog picker(paths_, plistEdit->text().trimmed(),
+                                          pathEdit->text().trimmed(), &dialog);
+            if (picker.exec() != QDialog::Accepted) return;
+            const QString frame = picker.frameName();
+            const QString plist = picker.plistRelativePath();
+            if (frame.isEmpty() || plist.isEmpty()) return;
+            pathEdit->setText(frame);
+            plistEdit->setText(plist);
+            if (typeCombo->currentData().toString() == QStringLiteral("Normal")) {
+                typeCombo->setCurrentIndex(1); // MarkedSubImage
+            }
+        });
+
+        form->addRow(QStringLiteral("图片路径"), pathEdit);
+        form->addRow(QStringLiteral("图集 Plist"), plistEdit);
+        form->addRow(QStringLiteral("资源类型"), typeCombo);
+        form->addRow(QString(), pickRow);
+
+        auto* buttons =
+            new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        form->addRow(buttons);
+
+        if (dialog.exec() != QDialog::Accepted) return;
+
+        core::ResourceSpec next;
+        next.path = pathEdit->text().trimmed().toStdString();
+        next.plist = plistEdit->text().trimmed().toStdString();
+        next.type = typeCombo->currentData().toString().toStdString();
+        if (next.path.empty()) next.type = "Default";
+        if (doc_->session().setAnimationKeyFrameResource(ref.actionTag, property, ref.frame,
+                                                         next)) {
+            afterEdit(QStringLiteral("已替换第 %1 帧图片").arg(ref.frame));
+            showFrame(ref.frame, true);
+        }
+        return;
+    }
+
     const bool isVec = property == "Position" || property == "Scale" ||
                        property == "RotationSkew" || property == "AnchorPoint";
     const bool isInt = property == "Alpha" || property == "ZOrder";
@@ -1333,6 +1483,208 @@ void TimelinePanel::editSelectedKeyValue() {
     if (changed) afterEdit(QStringLiteral("已更新关键帧值"));
 }
 
+void TimelinePanel::generateSequenceFrames(long actionTag, int startFrame) {
+    if (!doc_) return;
+    const core::SceneNode* node = doc_->session().findByActionTag(actionTag);
+    if (!node) return;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(
+        QStringLiteral("批量生成序列帧 · %1").arg(QString::fromStdString(node->name)));
+    dialog.resize(520, 420);
+
+    auto* layout = new QVBoxLayout(&dialog);
+
+    auto* btnRow = new QHBoxLayout;
+    auto* addFilesBtn = new QPushButton(QStringLiteral("添加散图…"), &dialog);
+    auto* addAtlasBtn = new QPushButton(QStringLiteral("从图集导入…"), &dialog);
+    auto* upBtn = new QPushButton(QStringLiteral("上移"), &dialog);
+    auto* downBtn = new QPushButton(QStringLiteral("下移"), &dialog);
+    auto* removeBtn = new QPushButton(QStringLiteral("移除"), &dialog);
+    auto* clearBtn = new QPushButton(QStringLiteral("清空"), &dialog);
+    btnRow->addWidget(addFilesBtn);
+    btnRow->addWidget(addAtlasBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(upBtn);
+    btnRow->addWidget(downBtn);
+    btnRow->addWidget(removeBtn);
+    btnRow->addWidget(clearBtn);
+    layout->addLayout(btnRow);
+
+    auto* listWidget = new QListWidget(&dialog);
+    listWidget->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    layout->addWidget(listWidget, 1);
+
+    std::vector<core::ResourceSpec> items;
+    auto refreshList = [&]() {
+        listWidget->clear();
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& spec = items[i];
+            QString label = QStringLiteral("%1. %2")
+                                .arg(static_cast<int>(i + 1))
+                                .arg(QString::fromStdString(spec.path));
+            if (!spec.plist.empty()) {
+                label += QStringLiteral("  [%1]")
+                             .arg(QFileInfo(QString::fromStdString(spec.plist)).fileName());
+            }
+            listWidget->addItem(label);
+        }
+    };
+
+    QCollator naturalSort;
+    naturalSort.setNumericMode(true);
+
+    connect(addFilesBtn, &QPushButton::clicked, &dialog, [&]() {
+        QStringList chosen = QFileDialog::getOpenFileNames(
+            &dialog, QStringLiteral("选择序列帧图片（可多选）"),
+            pathToQString(paths_.csdRoot()),
+            QStringLiteral("图片文件 (*.png *.jpg *.jpeg *.webp);;所有文件 (*)"));
+        if (chosen.isEmpty()) return;
+        std::sort(chosen.begin(), chosen.end(),
+                  [&](const QString& a, const QString& b) {
+                      return naturalSort.compare(QFileInfo(a).fileName(),
+                                                 QFileInfo(b).fileName()) < 0;
+                  });
+        for (const QString& file : chosen) {
+            core::ResourceSpec spec;
+            spec.type = "Normal";
+            spec.path = paths_.toRelativeAssetPath(pathFromQString(file));
+            items.push_back(std::move(spec));
+        }
+        refreshList();
+    });
+
+    connect(addAtlasBtn, &QPushButton::clicked, &dialog, [&]() {
+        const QString plistPath = QFileDialog::getOpenFileName(
+            &dialog, QStringLiteral("选择图集 .plist"), pathToQString(paths_.csdRoot()),
+            QStringLiteral("图集文件 (*.plist)"));
+        if (plistPath.isEmpty()) return;
+        renderer::PlistAtlas atlas;
+        if (!renderer::loadPlistAtlas(plistPath, &atlas, nullptr, false) || atlas.frames.empty()) {
+            QMessageBox::warning(&dialog, QStringLiteral("无法读取图集"),
+                                 QStringLiteral("未能从所选 .plist 解析出任何子图帧。"));
+            return;
+        }
+        bool ok = false;
+        const QString filter = QInputDialog::getText(
+            &dialog, QStringLiteral("筛选子图前缀（可留空导入全部）"),
+            QStringLiteral("路径包含关键字（例如 blast2/）："), QLineEdit::Normal, QString(), &ok);
+        if (!ok) return;
+
+        QStringList matched;
+        for (const renderer::PlistFrame& f : atlas.frames) {
+            if (filter.trimmed().isEmpty() ||
+                f.name.contains(filter.trimmed(), Qt::CaseInsensitive)) {
+                matched.push_back(f.name);
+            }
+        }
+        if (matched.isEmpty()) {
+            QMessageBox::information(&dialog, QStringLiteral("无匹配子图"),
+                                     QStringLiteral("图集中没有匹配该关键字的子图。"));
+            return;
+        }
+        std::sort(matched.begin(), matched.end(),
+                  [&](const QString& a, const QString& b) {
+                      return naturalSort.compare(a, b) < 0;
+                  });
+
+        const std::string relPlist = paths_.toRelativeAssetPath(pathFromQString(plistPath));
+        for (const QString& frameKey : matched) {
+            core::ResourceSpec spec;
+            spec.type = "MarkedSubImage";
+            spec.path = frameKey.toStdString();
+            spec.plist = relPlist;
+            items.push_back(std::move(spec));
+        }
+        refreshList();
+    });
+
+    connect(upBtn, &QPushButton::clicked, &dialog, [&]() {
+        const int row = listWidget->currentRow();
+        if (row <= 0 || row >= static_cast<int>(items.size())) return;
+        std::swap(items[static_cast<size_t>(row)], items[static_cast<size_t>(row - 1)]);
+        refreshList();
+        listWidget->setCurrentRow(row - 1);
+    });
+    connect(downBtn, &QPushButton::clicked, &dialog, [&]() {
+        const int row = listWidget->currentRow();
+        if (row < 0 || row + 1 >= static_cast<int>(items.size())) return;
+        std::swap(items[static_cast<size_t>(row)], items[static_cast<size_t>(row + 1)]);
+        refreshList();
+        listWidget->setCurrentRow(row + 1);
+    });
+    connect(removeBtn, &QPushButton::clicked, &dialog, [&]() {
+        QList<int> rows;
+        for (const QModelIndex& idx : listWidget->selectionModel()->selectedRows()) {
+            rows.push_back(idx.row());
+        }
+        std::sort(rows.begin(), rows.end(), std::greater<int>());
+        for (int r : rows) {
+            if (r >= 0 && r < static_cast<int>(items.size())) {
+                items.erase(items.begin() + r);
+            }
+        }
+        refreshList();
+    });
+    connect(clearBtn, &QPushButton::clicked, &dialog, [&]() {
+        items.clear();
+        refreshList();
+    });
+
+    auto* optsForm = new QFormLayout;
+    auto* startSpin = new QSpinBox(&dialog);
+    startSpin->setRange(0, 100000);
+    startSpin->setValue(std::max(0, startFrame));
+    auto* stepSpin = new QSpinBox(&dialog);
+    stepSpin->setRange(1, 120);
+    stepSpin->setValue(5);
+    auto* replaceCheck = new QCheckBox(QStringLiteral("替换整条资源轨道（清空原有关键帧）"), &dialog);
+    optsForm->addRow(QStringLiteral("起始帧"), startSpin);
+    optsForm->addRow(QStringLiteral("帧间隔"), stepSpin);
+    optsForm->addRow(QString(), replaceCheck);
+    layout->addLayout(optsForm);
+
+    auto* buttons =
+        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted || items.empty()) return;
+
+    if (replaceCheck->isChecked() && hasTrack(actionTag, "FileData")) {
+        doc_->session().removeAnimationTrack(actionTag, "FileData");
+    }
+
+    const int begin = startSpin->value();
+    const int step = stepSpin->value();
+    std::vector<core::AnimKeyFrameEdit> specs;
+    specs.reserve(items.size());
+    for (size_t i = 0; i < items.size(); ++i) {
+        core::AnimKeyFrameEdit edit;
+        edit.ref = core::AnimKeyRef{actionTag, "FileData",
+                                    begin + static_cast<int>(i) * step};
+        edit.key.resource = items[i];
+        edit.key.tween = false;
+        edit.applyEasing = false;
+        specs.push_back(std::move(edit));
+    }
+
+    if (!doc_->session().setAnimationKeyFrames(specs, "Generate Sequence Frames")) {
+        infoLabel_->setText(QStringLiteral("写入序列帧关键帧失败。"));
+        return;
+    }
+
+    selectedKeys_.clear();
+    selectedKeys_.reserve(specs.size());
+    for (const auto& s : specs) selectedKeys_.push_back(s.ref);
+    afterEdit(QStringLiteral("已生成 %1 个序列帧关键帧（第 %2 - %3 帧）")
+                  .arg(static_cast<int>(specs.size()))
+                  .arg(begin)
+                  .arg(begin + static_cast<int>(specs.size() - 1) * step));
+    showFrame(begin, true);
+}
+
 void TimelinePanel::showKeyMenu(const QPoint& globalPos) {
     if (!doc_ || selectedKeys_.empty()) return;
     const core::AnimKeyRef* primary = primarySelectedKey();
@@ -1352,14 +1704,17 @@ void TimelinePanel::showKeyMenu(const QPoint& globalPos) {
 
     QMenu menu(this);
     const bool editable = isEditableProperty(primary->property);
-    QAction* valueAction = menu.addAction(QStringLiteral("编辑关键帧值…"));
+    const bool curved = isCurveProperty(primary->property);
+    const bool isFileData = primary->property == "FileData";
+    QAction* valueAction = menu.addAction(
+        isFileData ? QStringLiteral("替换图片…") : QStringLiteral("编辑关键帧值…"));
     valueAction->setEnabled(count == 1 && editable);
     QAction* curveAction = menu.addAction(QStringLiteral("编辑运动曲线…"));
-    curveAction->setEnabled(editable);
+    curveAction->setEnabled(curved);
     QAction* tweenAction =
         menu.addAction(key && key->tween ? QStringLiteral("关闭补间 (Tween)")
                                          : QStringLiteral("启用补间 (Tween)"));
-    tweenAction->setEnabled(key != nullptr && editable);
+    tweenAction->setEnabled(key != nullptr && curved);
     menu.addSeparator();
     QAction* copyAction = menu.addAction(QStringLiteral("复制关键帧"));
     copyAction->setEnabled(editable);

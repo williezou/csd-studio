@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "core/scene/SceneModel.h"
+#include "core/workspace/WorkspacePaths.h"
 
 class QComboBox;
 class QCheckBox;
@@ -31,6 +32,7 @@ public:
     explicit TimelinePanel(QWidget* parent = nullptr);
 
     void setDocument(EditorDocument* doc);
+    void setWorkspacePaths(const csdstudio::core::WorkspacePaths& paths) { paths_ = paths; }
     // Re-reads the document's animation block (after undo / external edits).
     void refresh();
     void stopPlayback();
@@ -56,6 +58,7 @@ private:
         int alpha = 255;
         csdstudio::core::ColorRGBA color;
         bool visible = true;
+        csdstudio::core::ResourceSpec fileData;
     };
 
     const csdstudio::core::AnimationData& animation() const;
@@ -99,6 +102,7 @@ private:
     void selectAllKeys();
     void editSelectedEasing();
     void editSelectedKeyValue();
+    void generateSequenceFrames(long actionTag, int startFrame);
     void showKeyMenu(const QPoint& globalPos);
     void renameClip();
     void newClip();
@@ -107,6 +111,7 @@ private:
     void afterEdit(const QString& message);
 
     EditorDocument* doc_ = nullptr;
+    csdstudio::core::WorkspacePaths paths_;
 
     QComboBox* clipCombo_ = nullptr;
     QPushButton* playButton_ = nullptr;
