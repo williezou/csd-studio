@@ -122,6 +122,8 @@ add_executable(CSDStudio
     src/renderer/AssetCache.cpp
     src/renderer/ParticleSystem.h
     src/renderer/ParticleSystem.cpp
+    src/renderer/SpineSystem.h
+    src/renderer/SpineSystem.cpp
 )
 
 target_include_directories(CSDStudio PRIVATE
@@ -204,6 +206,7 @@ add_executable(test_atlas_exporter
     src/renderer/PlistAtlas.cpp
     src/renderer/AssetCache.cpp
     src/renderer/ParticleSystem.cpp
+    src/renderer/SpineSystem.cpp
 )
 target_include_directories(test_atlas_exporter PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -325,6 +328,19 @@ set_tests_properties(test_sprite_sheet_editor PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
 )
 
+add_executable(test_spine_system
+    tests/test_spine_system.cpp
+    src/renderer/SpineSystem.cpp
+)
+target_include_directories(test_spine_system PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(test_spine_system PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME test_spine_system COMMAND test_spine_system)
+set_tests_properties(test_spine_system PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+)
+
 add_executable(test_project_settings
     tests/test_project_settings.cpp
     src/app/ProjectSettings.cpp
@@ -349,6 +365,7 @@ set(CSDSTUDIO_TEST_TARGETS
     test_atlas_batch
     test_sprite_sheet_editor
     test_project_settings
+    test_spine_system
     test_resource_panel
     test_timeline_track_view
 )

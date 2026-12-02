@@ -149,6 +149,17 @@ QPixmap renderWidgetPixmap(const QString& ctype, qreal logicalSize, qreal device
         frame(2.5, 2.5, 15, 15, 3);
         p.setBrush(Qt::NoBrush);
         glyph(QStringLiteral("C"), 11);
+    } else if (ctype == QLatin1String("SpineWidgetData")) {
+        // Skeleton: a spine curve with a head, arms and legs.
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(stroke, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawEllipse(QPointF(10, 3.9), 1.7, 1.7);
+        p.drawLine(QPointF(10, 5.7), QPointF(10, 11.5));
+        p.drawPolyline(QPolygonF({QPointF(4.5, 7.2), QPointF(10, 8.7), QPointF(15.5, 7.2)}));
+        p.drawPolyline(QPolygonF({QPointF(5.5, 17), QPointF(10, 11.5), QPointF(14.5, 17)}));
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        p.drawEllipse(QPointF(10, 8.5), 1.0, 1.0);
     } else if (ctype == QLatin1String("PanelObjectData")) {
         frame(2, 3, 16, 14, 3);
         p.setBrush(Qt::NoBrush);
@@ -260,6 +271,8 @@ const std::vector<WidgetGroup>& widgetCatalog() {
               "ParticleObjectData — .plist 粒子特效"},
              {"CustomWidgetData", "自定义控件 (CustomClass)",
               "CustomWidgetData — 输入自定义类名创建带 CustomClassName 的控件"},
+             {"SpineWidgetData", "Spine (骨骼动画)",
+              "SpineWidgetData — 选择 3.x .json 后在画布独立播放骨骼动画"},
          }},
         {"常用 UI 控件 (Widgets)",
          {

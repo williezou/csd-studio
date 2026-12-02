@@ -16,6 +16,10 @@ inline constexpr const char* kNodeClipboardMimeType = "application/x-csdstudio-n
 // Pseudo-ctype emitted by the 控件 palette entry that asks for a CustomClassName.
 inline constexpr const char* kCustomWidgetCtype = "CustomWidgetData";
 
+// Pseudo-ctype emitted by the 控件 palette entry that creates a SingleNode with
+// CustomClassName="Spine" and the editor-side Spine preview attributes.
+inline constexpr const char* kSpineWidgetCtype = "SpineWidgetData";
+
 // True when `path` is `prefix` or lies inside it.
 inline bool isScenePathPrefix(const std::vector<int>& prefix, const std::vector<int>& path) {
     if (path.size() < prefix.size()) return false;

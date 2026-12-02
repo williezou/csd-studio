@@ -360,6 +360,10 @@ void MainWindow::setupDockPanels() {
         }
     });
     connect(inspectorPanel_, &InspectorPanel::openSubCsdRequested, this, &MainWindow::openCsdFile);
+    connect(inspectorPanel_, &InspectorPanel::replaySpineRequested, this,
+            [this](const std::vector<int>& scenePath) {
+                if (viewport_) viewport_->restartSpinePlayback(scenePath);
+            });
 
     connect(outputPanel_, &OutputPanel::jumpToNodeByName, this, [this](const QString& nodeName) {
         auto* doc = activeDocument();
@@ -1021,6 +1025,10 @@ void MainWindow::createNodeUnder(const std::vector<int>& parentScenePath, const 
         createCustomWidgetUnder(parentScenePath, false, QPointF());
         return;
     }
+    if (ctype == QLatin1String(kSpineWidgetCtype)) {
+        createSpineWidgetUnder(parentScenePath, false, QPointF());
+        return;
+    }
 
     std::vector<int> newPath;
     csdstudio::core::CsdEditorSession::AddNodeOptions options;
@@ -1044,6 +1052,10 @@ void MainWindow::createNodeFromWidgetDrop(const QString& ctype,
     if (!doc) return;
     if (ctype == QLatin1String(kCustomWidgetCtype)) {
         createCustomWidgetUnder(parentScenePath, true, parentLocalPos);
+        return;
+    }
+    if (ctype == QLatin1String(kSpineWidgetCtype)) {
+        createSpineWidgetUnder(parentScenePath, true, parentLocalPos);
         return;
     }
 
@@ -1446,6 +1458,36 @@ void MainWindow::alignOrCenter(bool horizontal) {
         return;
     }
     alignSelectedInParent(horizontal, 0.5);
+}
+
+bool MainWindow::createSpineWidgetUnder(const std::vector<int>& parentScenePath,
+                                        bool hasPosition,
+                                        QPointF position) {
+    auto* doc = activeDocument();
+    if (!doc) return false;
+
+    csdstudio::core::CsdEditorSession::AddNodeOptions options;
+    options.hasPosition = hasPosition;
+    if (hasPosition) {
+        options.position = {static_cast<float>(position.x()), static_cast<float>(position.y())};
+    }
+    const std::string baseName = "Spine";
+    std::string nodeName = baseName;
+    for (int suffix = 1; doc->session().findByName(nodeName) != nullptr; ++suffix) {
+        nodeName = baseName + "_" + std::to_string(suffix);
+    }
+    options.name = nodeName;
+
+    std::vector<int> newPath;
+    if (!doc->session().addNode(parentScenePath, "SingleNodeObjectData", options, &newPath)) {
+        outputPanel_->appendLog(QStringLiteral("创建 Spine 节点失败"), true);
+        return false;
+    }
+    doc->session().setNodeAttr(newPath, "CustomClassName", "Spine", "Set CustomClassName");
+    refreshAfterStructuralChange(newPath);
+    outputPanel_->appendLog(
+        QStringLiteral("已创建 Spine 节点：请在属性面板选择 3.x 骨架 .json（同目录需有同名 .atlas）"));
+    return true;
 }
 
 bool MainWindow::createCustomWidgetUnder(const std::vector<int>& parentScenePath,

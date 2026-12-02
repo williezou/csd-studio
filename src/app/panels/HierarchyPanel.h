@@ -20,7 +20,7 @@ public:
 
     void setDocument(EditorDocument* doc);
     void refreshTree();
-    void syncSelectionFromDocument();
+    void syncSelectionFromDocument(bool revealAncestors = true);
 
     // Debug/automation helper: pops the node context menu at the current item.
     void showContextMenuAtSelectionForSmoke();

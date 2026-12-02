@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -51,6 +53,13 @@ struct SceneNode {
     std::string callBackName;
     // Cocos Studio custom control class (exported as NodeTree.customClassName in CSB).
     std::string customClassName;
+
+    // Spine preview metadata for CustomClassName="Spine" nodes. These live as
+    // ordinary node attributes in the CSD and are ignored by csd2csb.
+    std::string spineAnimation;
+    std::string spineSkin;
+    bool spineLoop = true;
+    bool spineLoopSpecified = false;
 
     // Transform & LayoutComponent
     Vec2f position{0.0f, 0.0f};
@@ -173,6 +182,18 @@ struct SceneNode {
     std::string shortTypeName() const;
 };
 
+// True for nodes previewed by the Spine player: the editor marks them through
+// CustomClassName, and the Spine* attributes keep that association across renames.
+inline bool isSpineNode(const SceneNode& node) {
+    if (!node.spineAnimation.empty() || !node.spineSkin.empty() || node.spineLoopSpecified) {
+        return true;
+    }
+    std::string name = node.customClassName;
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name == "spine" || name == "spinenode" || name == "skeletonanimation";
+}
+
 struct CsdHeaderInfo {
     std::string docName;
     std::string docType = "Node"; // "Node", "Layer", "Scene"
@@ -200,6 +221,10 @@ struct AnimKeyFrame {
     int value = 0;            // Alpha / ZOrder (IntFrame)
     bool boolValue = true;    // VisibleForFrame (BoolFrame)
     ColorRGBA color;          // CColor (ColorFrame child <Color .../>)
+    std::string eventValue;   // FrameEvent (<EventFrame Value="..."/>)
+    ResourceSpec resource;    // FileData (<TextureFrame><TextureFile .../></TextureFrame>)
+    int blendSrc = 1;         // BlendFunc (<BlendFuncFrame Src="..." Dst="..."/>)
+    int blendDst = 771;
     AnimEasing easing;        // <EasingData Type Points> child of the frame
 };
 
@@ -248,6 +273,11 @@ struct NodeAnimSample {
     ColorRGBA color;
     bool hasVisible = false;
     bool visible = true;
+    bool hasFileData = false;
+    ResourceSpec fileData;
+    bool hasBlendFunc = false;
+    int blendSrc = 1;
+    int blendDst = 771;
 };
 
 struct AnimationData {
@@ -422,6 +452,13 @@ public:
     // Removes several (actionTag, property) timelines as one undo step; missing
     // ones are skipped. Returns false when nothing was removed.
     bool removeAnimationTracks(const std::vector<std::pair<long, std::string>>& tracks);
+
+    // Replaces the node's FrameEvent timeline (the CSD/CSB event track) with the
+    // given (frame, value) markers. Used to bake Spine animation events; an empty
+    // list removes the track. Duration is extended to the last marker.
+    bool setAnimationEventFrames(long actionTag,
+                                 const std::vector<std::pair<int, std::string>>& events,
+                                 const std::string& label = {});
 
     // Multi-key edits performed as one undo step (timeline multi-selection).
     // moveAnimationKeyFrames moves every key by frameDelta; when overwrite is

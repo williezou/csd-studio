@@ -36,6 +36,8 @@ public:
 signals:
     void propertyEdited();
     void openSubCsdRequested(const QString& absCsdPath);
+    // Restarts the selected Spine node's canvas preview from t=0.
+    void replaySpineRequested(const std::vector<int>& scenePath);
 
 protected:
     bool eventFilter(QObject* obj, QEvent* event) override;

@@ -17,6 +17,7 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QImage>
@@ -30,6 +31,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
+#include <QTreeWidget>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -40,6 +42,7 @@
 #include "app/atlas/PlistFramePickerDialog.h"
 #include "core/scene/BlendFactors.h"
 #include "renderer/AssetCache.h"
+#include "renderer/SpineSystem.h"
 
 namespace csdstudio::app {
 
@@ -1524,7 +1527,345 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
     const QString imgFilter = QStringLiteral("Images (*.png *.jpg *.jpeg)");
     const QString fontFilter = QStringLiteral("Fonts (*.ttf *.otf)");
 
-    if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {
+    if (csdstudio::core::isSpineNode(node)) {
+        QFormLayout* spForm = nullptr;
+        auto* spBox = makeSectionBox(QStringLiteral("Spine 骨骼动画 (Spine)"), spForm, container);
+
+        const auto* skeleton = (!node.fileData.path.empty() && assetCache_)
+                                   ? assetCache_->getSpineSkeleton(node.fileData.path)
+                                   : nullptr;
+
+        auto* fileRow = new QWidget(spBox);
+        auto* fileLayout = new QHBoxLayout(fileRow);
+        fileLayout->setContentsMargins(0, 0, 0, 0);
+        fileLayout->setSpacing(4);
+
+        auto* fileEdit = new ResourceDropLineEdit(fileRow);
+        fileEdit->setText(QString::fromStdString(node.fileData.path));
+        fileEdit->setPlaceholderText(QStringLiteral("Spine 3.x .json（同目录需有同名 .atlas）"));
+        fileEdit->setToolTip(QStringLiteral("从资源树拖入 Spine 3.x 导出的 .json；图集与贴图需在 json 同目录同名"));
+
+        const QString originalPath = QString::fromStdString(node.fileData.path);
+        auto applySpinePath = [this, path, fileEdit, originalPath](const QString& relPath) {
+            if (!doc_) return;
+            csdstudio::core::ResourceSpec next;
+            next.type = relPath.isEmpty() ? "Default" : "Normal";
+            next.path = relPath.toStdString();
+            const bool changed = doc_->session().setNodeResource(path, "FileData", next);
+            // Adopt the skeleton size only for a real path change; focus-out on an
+            // unchanged field must not reset a deliberately scaled node.
+            bool resized = false;
+            if (!relPath.isEmpty() && relPath != originalPath && assetCache_) {
+                if (const auto* loaded = assetCache_->getSpineSkeleton(next.path)) {
+                    if (loaded->width > 1.0 && loaded->height > 1.0) {
+                        doc_->session().setNodeSize(path, static_cast<float>(loaded->width),
+                                                    static_cast<float>(loaded->height));
+                        resized = true;
+                    }
+                }
+            }
+            fileEdit->setText(relPath);
+            // Always repaint: re-dropping the same path after the art changed must reload.
+            emit propertyEdited();
+            if (changed || resized) scheduleInspectorRebuild();
+        };
+
+        connect(fileEdit, &QLineEdit::editingFinished, this, [applySpinePath, fileEdit]() {
+            applySpinePath(fileEdit->text().trimmed());
+        });
+        fileEdit->acceptsPath = [](const QString& filePath) {
+            return filePath.endsWith(QLatin1String(".json"), Qt::CaseInsensitive);
+        };
+        fileEdit->applyPath = [this, applySpinePath](const QString& chosen) {
+            if (chosen.isEmpty()) return;
+            applySpinePath(QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(chosen))));
+        };
+
+        auto* btnBrowse = new QPushButton(QStringLiteral("…"), fileRow);
+        btnBrowse->setFixedWidth(26);
+        connect(btnBrowse, &QPushButton::clicked, this, [this, applySpinePath]() {
+            if (!doc_) return;
+            const QString chosen = QFileDialog::getOpenFileName(
+                this, QStringLiteral("选择 Spine 骨架 JSON"), pathToQString(paths_.csdRoot()),
+                QStringLiteral("Spine Skeleton (*.json)"));
+            if (chosen.isEmpty()) return;
+            applySpinePath(QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(chosen))));
+        });
+        fileLayout->addWidget(fileEdit, 1);
+        fileLayout->addWidget(btnBrowse);
+        spForm->addRow(QStringLiteral("骨架文件 (.json)"), fileRow);
+
+        if (!node.fileData.path.empty() && !skeleton) {
+            auto* errorLabel = new QLabel(
+                assetCache_ ? assetCache_->spineLoadError(node.fileData.path)
+                            : QStringLiteral("无法读取骨架（仅支持 Spine 3.x JSON + 同名 .atlas）"),
+                spBox);
+            errorLabel->setWordWrap(true);
+            errorLabel->setStyleSheet(QStringLiteral("color: #e06c75; font-size: 11px;"));
+            spForm->addRow(QStringLiteral("加载状态"), errorLabel);
+        } else if (skeleton) {
+            QString skinName = QString::fromStdString(node.spineSkin);
+            if (skinName.isEmpty() || !skeleton->skins.contains(skinName)) {
+                skinName = skeleton->skins.contains(QStringLiteral("default"))
+                               ? QStringLiteral("default")
+                               : (skeleton->skinNames.isEmpty() ? QString()
+                                                                : skeleton->skinNames.first());
+            }
+
+            QString animationName = QString::fromStdString(node.spineAnimation);
+            if (animationName.isEmpty() || !skeleton->animation(animationName)) {
+                animationName = skeleton->firstAnimation();
+            }
+
+            const auto* currentAnimation = skeleton->animation(animationName);
+            auto* infoLabel = new QLabel(spBox);
+            infoLabel->setWordWrap(true);
+            infoLabel->setStyleSheet(QStringLiteral("color: #9aa0ab; font-size: 11px;"));
+            infoLabel->setText(QStringLiteral("Spine %1 · 骨骼 %2 · 插槽 %3 · 皮肤 %4 · 动画 %5")
+                                   .arg(skeleton->version.isEmpty() ? QStringLiteral("3.x")
+                                                                    : skeleton->version)
+                                   .arg(skeleton->bones.size())
+                                   .arg(skeleton->slotList.size())
+                                   .arg(skeleton->skinNames.size())
+                                   .arg(skeleton->animationNames.size()));
+            spForm->addRow(QStringLiteral("骨架信息"), infoLabel);
+
+            auto* animCombo = new QComboBox(spBox);
+            QStringList animationsWithEvents;
+            {
+                const QSignalBlocker blocker(animCombo);
+                for (const QString& name : skeleton->animationNames) {
+                    const auto* candidate = skeleton->animation(name);
+                    const int eventCount = candidate ? candidate->events.size() : 0;
+                    if (eventCount > 0) {
+                        animationsWithEvents << QStringLiteral("%1 (%2)").arg(name).arg(eventCount);
+                    }
+                    // The visible text carries the event count; UserRole keeps the
+                    // real animation name written to SpineAnimation.
+                    animCombo->addItem(
+                        eventCount > 0
+                            ? QStringLiteral("%1  ·  %2 事件").arg(name).arg(eventCount)
+                            : name,
+                        name);
+                }
+                const int index = animCombo->findData(animationName);
+                if (index >= 0) animCombo->setCurrentIndex(index);
+            }
+            animCombo->setEnabled(!skeleton->animationNames.isEmpty());
+            connect(animCombo, &QComboBox::currentIndexChanged, this,
+                    [this, path, animCombo](int index) {
+                        const QString name = animCombo->itemData(index).toString();
+                        if (doc_ && !name.isEmpty() &&
+                            doc_->session().setNodeAttr(path, "SpineAnimation",
+                                                        name.toStdString(),
+                                                        "Change Spine Animation")) {
+                            emit propertyEdited();
+                            // Duration, events and the bake button all depend on the
+                            // selected animation, so the form must be rebuilt.
+                            scheduleInspectorRebuild();
+                        }
+                    });
+            spForm->addRow(QStringLiteral("动画"), animCombo);
+
+            auto* skinCombo = new QComboBox(spBox);
+            {
+                const QSignalBlocker blocker(skinCombo);
+                if (skeleton->skins.contains(QStringLiteral("default"))) {
+                    skinCombo->addItem(QStringLiteral("default"));
+                }
+                for (const QString& name : skeleton->skinNames) {
+                    if (name == QLatin1String("default")) continue;
+                    skinCombo->addItem(name);
+                }
+                if (!skinName.isEmpty()) skinCombo->setCurrentText(skinName);
+            }
+            skinCombo->setEnabled(skinCombo->count() > 1);
+            connect(skinCombo, &QComboBox::currentTextChanged, this,
+                    [this, path](const QString& name) {
+                        if (doc_ && !name.isEmpty() &&
+                            doc_->session().setNodeAttr(path, "SpineSkin", name.toStdString(),
+                                                        "Change Spine Skin")) {
+                            emit propertyEdited();
+                            scheduleInspectorRebuild();
+                        }
+                    });
+            spForm->addRow(QStringLiteral("皮肤 (Skin)"), skinCombo);
+
+            auto* loopRow = new QWidget(spBox);
+            auto* loopLayout = new QHBoxLayout(loopRow);
+            loopLayout->setContentsMargins(0, 0, 0, 0);
+            loopLayout->setSpacing(8);
+            auto* loopCheck = new QCheckBox(QStringLiteral("循环播放"), loopRow);
+            loopCheck->setChecked(node.spineLoop);
+            loopLayout->addWidget(loopCheck);
+            auto* replayButton = new QPushButton(QStringLiteral("重播"), loopRow);
+            replayButton->setToolTip(QStringLiteral("从第 0 秒重新播放（单播时可用来预览）"));
+            loopLayout->addWidget(replayButton);
+            loopLayout->addStretch(1);
+            connect(loopCheck, &QCheckBox::toggled, this, [this, path](bool checked) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "SpineLoop",
+                               csdstudio::core::CsdEditorSession::formatBool(checked),
+                               "Toggle SpineLoop")) {
+                    emit propertyEdited();
+                }
+            });
+            connect(replayButton, &QPushButton::clicked, this, [this, path]() {
+                emit replaySpineRequested(path);
+            });
+            spForm->addRow(QStringLiteral("播放"), loopRow);
+
+            if (currentAnimation) {
+                auto* durationLabel = new QLabel(
+                    QStringLiteral("当前动画时长 %1 s · 画布独立播放，不写入时间轴")
+                        .arg(QString::number(currentAnimation->duration, 'f', 2)),
+                    spBox);
+                durationLabel->setWordWrap(true);
+                durationLabel->setStyleSheet(QStringLiteral("color: #8b919d; font-size: 11px;"));
+                spForm->addRow(QStringLiteral("时长"), durationLabel);
+
+                if (currentAnimation->events.isEmpty()) {
+                    QString hint = QStringLiteral("该动画没有事件");
+                    if (!animationsWithEvents.isEmpty()) {
+                        hint += QStringLiteral("；%1 含事件，请切换上方「动画」")
+                                    .arg(animationsWithEvents.join(QStringLiteral("、")));
+                    }
+                    auto* noEventsLabel = new QLabel(hint, spBox);
+                    noEventsLabel->setWordWrap(true);
+                    noEventsLabel->setStyleSheet(QStringLiteral(
+                        "color: #d7a55a; font-size: 11px;"));
+                    spForm->addRow(QStringLiteral("事件 (Events)"), noEventsLabel);
+                } else {
+                    auto* eventTree = new QTreeWidget(spBox);
+                    eventTree->setColumnCount(3);
+                    eventTree->setHeaderLabels(
+                        {QStringLiteral("时间 (s)"), QStringLiteral("事件"),
+                         QStringLiteral("参数")});
+                    eventTree->setRootIsDecorated(false);
+                    eventTree->setUniformRowHeights(true);
+                    eventTree->setAlternatingRowColors(true);
+                    eventTree->setMinimumHeight(90);
+                    eventTree->setMaximumHeight(180);
+                    eventTree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+                    eventTree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+                    eventTree->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+                    for (const auto& event : currentAnimation->events) {
+                        QStringList details;
+                        if (event.intValue != 0) {
+                            details << QStringLiteral("Int %1").arg(event.intValue);
+                        }
+                        if (std::abs(event.floatValue) > 1e-9) {
+                            details << QStringLiteral("Float %1")
+                                           .arg(QString::number(event.floatValue, 'g', 6));
+                        }
+                        if (!event.stringValue.isEmpty()) {
+                            details << QStringLiteral("String %1").arg(event.stringValue);
+                        }
+                        if (std::abs(event.volume - 1.0) > 1e-9) {
+                            details << QStringLiteral("Volume %1")
+                                           .arg(QString::number(event.volume, 'g', 4));
+                        }
+                        auto* item = new QTreeWidgetItem(eventTree);
+                        item->setText(0, QString::number(event.time, 'f', 2));
+                        item->setText(1, event.name);
+                        item->setText(2, details.isEmpty() ? QStringLiteral("—")
+                                                           : details.join(QStringLiteral(" · ")));
+                    }
+                    eventTree->setToolTip(
+                        QStringLiteral("Spine 动画中的事件关键帧（只读，仅供预览参考）"));
+                    spForm->addRow(
+                        QStringLiteral("事件 (Events · %1)").arg(currentAnimation->events.size()),
+                        eventTree);
+
+                    const long actionTag = node.actionTag;
+                    const auto events = currentAnimation->events;
+                    auto* bakeButton = new QPushButton(QStringLiteral("事件写入时间轴"), spBox);
+                    bakeButton->setToolTip(
+                        QStringLiteral("把动画「%1」的事件按 60 fps 写入节点的 FrameEvent 轨道"
+                                       "（覆盖该节点原有的事件轨道）。\n"
+                                       "事件名不是 \"event\" 时写入名称；String 参数作为事件值，"
+                                       "两者都有时写成 name:string。\n"
+                                       "csd2csb 会导出为 CSB EventFrame；Int/Float/Volume 不写入。")
+                            .arg(animationName));
+                    connect(bakeButton, &QPushButton::clicked, this,
+                            [this, actionTag, events, animationName]() {
+                                if (!doc_) return;
+                                std::vector<std::pair<int, std::string>> frames;
+                                frames.reserve(events.size());
+                                for (const auto& event : events) {
+                                    int frame = static_cast<int>(std::llround(event.time * 60.0));
+                                    if (frame < 0) frame = 0;
+                                    // Keep simultaneous events as separate markers.
+                                    while (std::any_of(frames.begin(), frames.end(),
+                                                       [frame](const auto& entry) {
+                                                           return entry.first == frame;
+                                                       })) {
+                                        ++frame;
+                                    }
+                                    const QString name = event.name.trimmed();
+                                    const QString text = event.stringValue.trimmed();
+                                    QString value;
+                                    if (name.isEmpty() ||
+                                        name.compare(QStringLiteral("event"),
+                                                     Qt::CaseInsensitive) == 0) {
+                                        value = text.isEmpty() ? QStringLiteral("event") : text;
+                                    } else {
+                                        value = text.isEmpty()
+                                                    ? name
+                                                    : name + QLatin1Char(':') + text;
+                                    }
+                                    frames.emplace_back(frame, value.toStdString());
+                                }
+                                if (!doc_->session().setAnimationEventFrames(
+                                        actionTag, frames, "Bake Spine Events")) {
+                                    QMessageBox::warning(
+                                        this, QStringLiteral("Spine 事件"),
+                                        QStringLiteral("写入失败：节点没有可用的 ActionTag 或轨道。"));
+                                    return;
+                                }
+                                emit propertyEdited();
+                                QMessageBox::information(
+                                    this, QStringLiteral("Spine 事件"),
+                                    QStringLiteral("已将动画「%1」的 %2 个事件写入 FrameEvent 轨道。"
+                                                   "\n\n时间轴会显示「事件」轨道；csd2csb 导出为 "
+                                                   "CSB EventFrame。Int/Float/Volume 参数不写入。")
+                                        .arg(animationName)
+                                        .arg(static_cast<int>(frames.size())));
+                            });
+                    spForm->addRow(bakeButton);
+                }
+            }
+
+            auto* slotTree = new QTreeWidget(spBox);
+            slotTree->setColumnCount(3);
+            slotTree->setHeaderLabels({QStringLiteral("插槽"), QStringLiteral("骨骼"),
+                                       QStringLiteral("附件")});
+            slotTree->setRootIsDecorated(false);
+            slotTree->setUniformRowHeights(true);
+            slotTree->setAlternatingRowColors(true);
+            slotTree->setMinimumHeight(130);
+            slotTree->setMaximumHeight(220);
+            slotTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+            slotTree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+            slotTree->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+            for (const auto& slot : skeleton->slotList) {
+                QString attachmentName = slot.attachment;
+                if (const auto* att = skeleton->attachment(skinName, slot.name, attachmentName)) {
+                    attachmentName = att->name;
+                } else {
+                    attachmentName.clear();
+                }
+                auto* item = new QTreeWidgetItem(slotTree);
+                item->setText(0, slot.name);
+                item->setText(1, slot.boneName);
+                item->setText(2, attachmentName.isEmpty() ? QStringLiteral("—") : attachmentName);
+            }
+            slotTree->setToolTip(QStringLiteral("当前皮肤下的插槽、所属骨骼与附件名（只读）"));
+            spForm->addRow(QStringLiteral("插槽 / 皮肤"), slotTree);
+        }
+
+        mainLayout->addWidget(spBox);
+    } else if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {
         const bool isSprite = (ct == "SpriteObjectData");
         QFormLayout* spForm = nullptr;
         // 只展示当前控件自己的属性；Sprite / ImageView 各自成组，不再合并成

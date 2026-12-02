@@ -23,6 +23,7 @@
 - 8 控制点缩放框、旋转手柄、锚点准星与智能吸附线。
 - 框选多选、整组拖拽，`编辑 → 对齐与分布` 支持六向对齐与等距分布。
 - 渲染 PNG、TexturePacker `.plist` 子图（含旋转裁剪还原）、九宫格、TTF 描边阴影、`.fnt` 位图字、`TextAtlas`、嵌套 `ProjectNode`，粒子节点实时播放发散动画。
+- **Spine 预览**：Spine 节点在画布独立播放骨骼动画（循环 / 单播，可与时间轴预览并存），支持 3.x JSON + `.atlas`、区域 / Mesh / 加权 Mesh、皮肤与插槽颜色，并在属性面板列出当前动画的事件（名称、时间与 Int/Float/String/Volume 参数）。
 - **适配预览**：按多种设备分辨率预览，按引擎 `main.js` 的固定高度策略与 LayoutComponent 的百分比 / 拉伸 / 贴边规则重排节点，标注设计框与设备可视框。
 - 从「控件」库拖控件到画布即新建节点，落点所在容器自动成为父节点。
 
@@ -34,6 +35,7 @@
 - 九宫格像素级编辑窗口：缩放、像素网格、拖动四边、实时拉伸预览。
 - 图片 / 字体 / 子 CSD / 图集字段可从资源树或 Finder 拖入；「图集」按钮打开子图选择器，写入 `MarkedSubImage`。
 - 粒子节点可选择 `.plist` 数据来源并查看粒子信息。
+- **Spine 节点**（控件面板拖入或右键新建）：属性面板选择 3.x 骨架 `.json`（同目录需有同名 `.atlas` 与贴图），可切换动画、皮肤、循环 / 单播并重播，只读列出当前皮肤的插槽、所属骨骼与附件，以及所选动画的事件关键帧（动画下拉会标注各动画的事件数量）；「事件写入时间轴」会把事件按 60 fps 写成节点的 `FrameEvent` 轨道（csd2csb 导出为 CSB `EventFrame`，供运行时按事件驱动 Spine）。预览信息以 `CustomClassName="Spine"` 与 `SpineAnimation` / `SpineSkin` / `SpineLoop` 属性写入 CSD；CSB 只导出 `CustomClassName`，运行时仍按节点名绑定骨骼。
 
 ### 动画时间轴
 
@@ -188,7 +190,7 @@ COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> 
 | `CMakeLists.txt` | 根工程，构建 `csd2csb_lib`、`csd2csb`、`csdstudio_core`、`CSDStudio` 与全部测试 |
 | `csd2csb/` | `CSD → CSB` 序列化库与 CLI |
 | `src/core/` | `csdstudio_core`：字节级 XML 引擎、`SceneNode` 模型、动画数据、`UndoStack`、工作区路径解析 |
-| `src/renderer/` | `.plist` 图集解析与散图 / 字体 / BMFont / 子 CSD / 粒子缓存 |
+| `src/renderer/` | `.plist` 图集解析与散图 / 字体 / BMFont / 子 CSD / 粒子 / Spine 缓存与绘制 |
 | `src/app/` | 主窗口、多标签文档、画布（`viewport/`）、图集编辑器（`atlas/`）、各停靠面板（`panels/`，含时间轴）与对话框 |
 | `tests/` | 核心层、图集、资源、时间轴等单元测试与真实工程扫描测试 |
 | `third_party/cocos2d-x/` | cocos2d-x 头文件子集与 tinyxml2 / flatbuffers（含许可证） |

@@ -21,6 +21,7 @@
 #include "app/DragDrop.h"
 #include "app/WidgetTypes.h"
 #include "core/scene/BlendFactors.h"
+#include "renderer/SpineSystem.h"
 
 namespace csdstudio::app {
 
@@ -107,6 +108,7 @@ SceneViewport::SceneViewport(std::shared_ptr<csdstudio::renderer::AssetCache> as
 void SceneViewport::setDocument(EditorDocument* doc) {
     doc_ = doc;
     dragMode_ = DragMode::None;
+    spinePlayback_.clear();
     ensureCameraInitialized();
     emit zoomChanged(zoom());
     update();
@@ -402,6 +404,12 @@ QSizeF SceneViewport::computeEffectiveNodeSize(const csdstudio::core::SceneNode&
         if (chars > 0) {
             return QSizeF(static_cast<double>(chars * node.charWidth), node.charHeight);
         }
+    } else if (csdstudio::core::isSpineNode(node) && !node.fileData.path.empty()) {
+        if (const auto* skeleton = assetCache_->getSpineSkeleton(node.fileData.path)) {
+            if (skeleton->width > 1.0 && skeleton->height > 1.0) {
+                return QSizeF(skeleton->width, skeleton->height);
+            }
+        }
     }
     return QSizeF(0.0, 0.0);
 }
@@ -480,6 +488,7 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
 
     pickItems_.clear();
     sawParticleThisFrame_ = false;
+    sawSpineAnimatingThisFrame_ = false;
     if (doc_ && doc_->session().sceneRoot()) {
         const auto* root = doc_->session().sceneRoot();
         drawNodeRecursive(painter,
@@ -504,9 +513,10 @@ void SceneViewport::paintEvent(QPaintEvent* /*event*/) {
     }
 
     if (particleTimer_) {
-        if (sawParticleThisFrame_ && !particleTimer_->isActive()) {
+        const bool wantsAnimation = sawParticleThisFrame_ || sawSpineAnimatingThisFrame_;
+        if (wantsAnimation && !particleTimer_->isActive()) {
             particleTimer_->start();
-        } else if (!sawParticleThisFrame_ && particleTimer_->isActive()) {
+        } else if (!wantsAnimation && particleTimer_->isActive()) {
             particleTimer_->stop();
         }
     }
@@ -803,6 +813,90 @@ void SceneViewport::drawSpriteOrNinePatch(QPainter& p,
     }
 }
 
+void SceneViewport::restartSpinePlayback(const std::vector<int>& scenePath) {
+    std::string key;
+    for (int value : scenePath) {
+        key += std::to_string(value);
+        key.push_back('/');
+    }
+    spinePlayback_.erase(key);
+    update();
+}
+
+void SceneViewport::drawSpineVisual(QPainter& p,
+                                    const csdstudio::core::SceneNode& node,
+                                    QSizeF sz,
+                                    csdstudio::core::ColorRGBA tintColor,
+                                    float effectiveOpacity) {
+    const auto* skeleton = node.fileData.path.empty()
+                               ? nullptr
+                               : assetCache_->getSpineSkeleton(node.fileData.path);
+    if (!skeleton || !skeleton->loaded) {
+        const double w = std::max(sz.width(), 48.0);
+        const double h = std::max(sz.height(), 48.0);
+        p.setBrush(QColor(150, 165, 195, 26));
+        p.setPen(QPen(QColor(130, 155, 200, 170), 1.0, Qt::DashLine));
+        p.drawRect(QRectF(0, 0, w, h));
+        QFont f = p.font();
+        f.setPixelSize(11);
+        p.setFont(f);
+        p.setPen(QColor(150, 165, 195, 220));
+        p.drawText(QRectF(0, 0, w, h), Qt::AlignCenter, QStringLiteral("Spine"));
+        return;
+    }
+
+    const QString signature =
+        QString::fromStdString(node.fileData.path) + QLatin1Char('|') +
+        QString::fromStdString(node.spineAnimation) + QLatin1Char('|') +
+        QString::fromStdString(node.spineSkin) + QLatin1Char('|') +
+        (node.spineLoop ? QStringLiteral("1") : QStringLiteral("0"));
+
+    std::string key;
+    for (int value : node.scenePath) {
+        key += std::to_string(value);
+        key.push_back('/');
+    }
+    const qint64 now = particleClock_.elapsed();
+    SpinePlaybackState& state = spinePlayback_[key];
+    if (state.signature != signature) {
+        state.signature = signature;
+        state.startMs = now;
+    }
+    const double elapsed =
+        static_cast<double>(std::max<qint64>(0, now - state.startMs)) / 1000.0;
+
+    const double skeletonWidth = skeleton->width > 1.0 ? skeleton->width : 1.0;
+    const double skeletonHeight = skeleton->height > 1.0 ? skeleton->height : 1.0;
+    const double drawWidth = sz.width() > 1.0 ? sz.width() : skeletonWidth;
+    const double drawHeight = sz.height() > 1.0 ? sz.height() : skeletonHeight;
+    const double scaleX = drawWidth / skeletonWidth;
+    const double scaleY = drawHeight / skeletonHeight;
+
+    // Skeleton space is Y-up and its origin coincides with the node's anchor
+    // point (Spine art is usually authored around that origin). The painter is
+    // currently in the node's upright (Y-down) visual space.
+    const double anchorX = node.anchorPoint.x * drawWidth;
+    const double anchorY = (1.0 - node.anchorPoint.y) * drawHeight;
+    QTransform spineXf;
+    spineXf.translate(anchorX, anchorY);
+    spineXf.scale(scaleX, -scaleY);
+
+    csdstudio::renderer::SpineRenderOptions options;
+    options.animation = QString::fromStdString(node.spineAnimation);
+    options.skin = QString::fromStdString(node.spineSkin);
+    options.loop = node.spineLoop;
+    options.elapsedSeconds = elapsed;
+    options.tint = QColor(tintColor.r, tintColor.g, tintColor.b, 255);
+    options.opacity = effectiveOpacity;
+
+    p.save();
+    p.setTransform(spineXf * p.transform());
+    const auto result = csdstudio::renderer::renderSpine(p, *skeleton, options);
+    p.restore();
+
+    if (result.animating) sawSpineAnimatingThisFrame_ = true;
+}
+
 void SceneViewport::drawNodeVisual(QPainter& p,
                                    const csdstudio::core::SceneNode& node,
                                    QSizeF sz,
@@ -852,8 +946,12 @@ void SceneViewport::drawNodeVisual(QPainter& p,
         }
     };
 
+    // 0. Spine skeleton preview (independently playing, not tied to the timeline)
+    if (csdstudio::core::isSpineNode(node)) {
+        drawSpineVisual(p, node, sz, tintColor, effectiveOpacity);
+    }
     // 1. Panel / ScrollView / ListView / PageView background
-    if (ct == "PanelObjectData" || ct == "ScrollViewObjectData" ||
+    else if (ct == "PanelObjectData" || ct == "ScrollViewObjectData" ||
         ct == "ListViewObjectData" || ct == "PageViewObjectData") {
         const QRectF r(0, 0, sz.width(), sz.height());
         if (node.comboBoxIndex == 1 && node.backColorAlpha > 0) {
@@ -875,12 +973,18 @@ void SceneViewport::drawNodeVisual(QPainter& p,
     }
     // 2. Sprite & ImageView
     else if (ct == "SpriteObjectData" || ct == "ImageViewObjectData") {
-        QImage img = assetCache_->getTintedImage(node.fileData, tintColor);
+        const auto* anim = (projectNodeDepth == 0) ? animSampleFor(node.actionTag) : nullptr;
+        const auto& activeFileData =
+            (anim && anim->hasFileData && !anim->fileData.path.empty()) ? anim->fileData
+                                                                        : node.fileData;
+        QImage img = assetCache_->getTintedImage(activeFileData, tintColor);
         if (!img.isNull()) {
             if (ct == "SpriteObjectData") {
                 // Apply the sprite's BlendFunc so the canvas previews the blend.
+                const int src = (anim && anim->hasBlendFunc) ? anim->blendSrc : node.blendSrc;
+                const int dst = (anim && anim->hasBlendFunc) ? anim->blendDst : node.blendDst;
                 p.save();
-                p.setCompositionMode(blendCompositionMode(node.blendSrc, node.blendDst));
+                p.setCompositionMode(blendCompositionMode(src, dst));
                 drawSpriteOrNinePatch(p, img, sz, node, false);
                 p.restore();
             } else {

@@ -97,6 +97,9 @@ public:
     // Removes every editor guide line of the current document.
     void clearGuides();
 
+    // Restarts the independent Spine preview of one node from t=0 (单播重播).
+    void restartSpinePlayback(const std::vector<int>& scenePath);
+
 signals:
     void nodePicked(const std::vector<int>& scenePath);
     void documentMutated();
@@ -283,10 +286,24 @@ private:
     QPointF dropPreviewLocalPos_;
     QSizeF dropPreviewSize_;
 
-    // Live particle preview timer (only active while a visible ParticleObjectData is on canvas)
+    // Live particle / Spine preview timer (only active while something animates on canvas)
     QTimer* particleTimer_ = nullptr;
     QElapsedTimer particleClock_;
     bool sawParticleThisFrame_ = false;
+
+    // Spine preview playback: one independent clock per node, restarted whenever
+    // the file / animation / skin / loop signature changes.
+    struct SpinePlaybackState {
+        QString signature;
+        qint64 startMs = 0;
+    };
+    std::unordered_map<std::string, SpinePlaybackState> spinePlayback_;
+    bool sawSpineAnimatingThisFrame_ = false;
+    void drawSpineVisual(QPainter& p,
+                         const csdstudio::core::SceneNode& node,
+                         QSizeF sz,
+                         csdstudio::core::ColorRGBA tintColor,
+                         float effectiveOpacity);
 };
 
 } // namespace csdstudio::app

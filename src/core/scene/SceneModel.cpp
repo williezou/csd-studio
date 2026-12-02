@@ -118,8 +118,8 @@ const XmlElement* findContentWithObjectData(const XmlElement* root, CsdHeaderInf
 }
 
 // Parses the <Animation> / <AnimationList> block that sits beside <ObjectData>.
-// Only properties with a visual effect in the static canvas are kept; the rest
-// (FileData, FrameEvent, ...) remain untouched for the exporter.
+// Keeps all timeline tracks (including FileData texture frames, BlendFunc,
+// FrameEvent and ActionValue) so the timeline never hides existing keyframes.
 void parseAnimationData(const XmlElement& content, AnimationData* out) {
     *out = AnimationData{};
     const XmlElement* animEl = content.findFirstChild("Animation");
@@ -152,8 +152,16 @@ void parseAnimationData(const XmlElement& content, AnimationData* out) {
             } else if (track.property == "CColor") {
                 const XmlElement* colorEl = fr->findFirstChild("Color");
                 kf.color = readColor(colorEl ? *colorEl : *fr, kf.color);
-            } else {
-                continue; // Not previewed (FileData / FrameEvent / ActionValue / BlendFunc)
+            } else if (track.property == "FrameEvent") {
+                kf.eventValue = fr->getDecodedAttr("Value");
+            } else if (track.property == "FileData") {
+                const XmlElement* texEl = fr->findFirstChild("TextureFile");
+                if (texEl) kf.resource = readResource(*texEl);
+            } else if (track.property == "BlendFunc") {
+                kf.blendSrc = parseInt(fr->getDecodedAttr("Src"), 1);
+                kf.blendDst = parseInt(fr->getDecodedAttr("Dst"), 771);
+            } else if (track.property == "ActionValue") {
+                kf.eventValue = fr->getDecodedAttr("CurrentAniamtionName");
             }
             readEasingData(*fr, &kf.easing);
             track.frames.push_back(kf);
@@ -216,6 +224,12 @@ std::unique_ptr<SceneNode> buildSceneNodeRecursive(const XmlElement& el,
         else if (k == "CallBackType") node->callBackType = val;
         else if (k == "CallBackName") node->callBackName = val;
         else if (k == "CustomClassName") node->customClassName = val;
+        else if (k == "SpineAnimation") node->spineAnimation = val;
+        else if (k == "SpineSkin") node->spineSkin = val;
+        else if (k == "SpineLoop") {
+            node->spineLoop = parseBool(val, true);
+            node->spineLoopSpecified = true;
+        }
         else if (k == "Alpha") node->alpha = static_cast<uint8_t>(parseInt(val, 255));
         else if (k == "CascadeColorEnabled") node->cascadeColor = parseBool(val);
         else if (k == "CascadeOpacityEnabled") node->cascadeOpacity = parseBool(val);
@@ -597,6 +611,7 @@ void collectDescendantTagAttrs(const XmlElement& element,
 } // namespace
 
 std::string SceneNode::shortTypeName() const {
+    if (isSpineNode(*this)) return "Spine";
     if (ctype == "GameNodeObjectData") return "Node (Root)";
     if (ctype == "GameLayerObjectData") return "Layer (Root)";
     const size_t pos = ctype.find("ObjectData");
@@ -1735,6 +1750,14 @@ bool isSupportedProperty(const std::string& property) {
     return isVec2Property(property) || isIntProperty(property) || isBoolProperty(property) ||
            isColorProperty(property);
 }
+// Non-interpolated / discrete tracks (FrameEvent, FileData, BlendFunc,
+// ActionValue) can still be selected, moved and deleted in the timeline;
+// value edits and pastes stay restricted to isSupportedProperty.
+bool isMovableKeyProperty(const std::string& property) {
+    return isSupportedProperty(property) || property == "FrameEvent" ||
+           property == "FileData" || property == "BlendFunc" ||
+           property == "ActionValue";
+}
 
 const XmlElement* findTimelineEl(const XmlElement* animation,
                                  long actionTag,
@@ -2157,6 +2180,14 @@ std::unordered_map<long, NodeAnimSample> AnimationData::sample(int frame) const 
 
     for (const auto& track : tracks) {
         if (track.frames.empty()) continue;
+        // Skip tracks that carry no canvas-sampled value so the sample map stays
+        // free of empty entries.
+        const bool isSampled =
+            track.property == "Position" || track.property == "Scale" ||
+            track.property == "RotationSkew" || track.property == "Alpha" ||
+            track.property == "CColor" || track.property == "VisibleForFrame" ||
+            track.property == "FileData" || track.property == "BlendFunc";
+        if (!isSampled) continue;
 
         // Locate the pair of key frames bracketing `frame`.
         const AnimKeyFrame* a = &track.frames.front();
@@ -2218,6 +2249,13 @@ std::unordered_map<long, NodeAnimSample> AnimationData::sample(int frame) const 
         } else if (track.property == "VisibleForFrame") {
             s.hasVisible = true;
             s.visible = a->boolValue; // bool frames never interpolate
+        } else if (track.property == "FileData") {
+            s.hasFileData = true;
+            s.fileData = a->resource; // texture frames switch discretely
+        } else if (track.property == "BlendFunc") {
+            s.hasBlendFunc = true;
+            s.blendSrc = a->blendSrc;
+            s.blendDst = a->blendDst;
         }
     }
     return out;
@@ -2324,7 +2362,7 @@ bool CsdEditorSession::setAnimationKeyFrameTween(long actionTag,
                                                  const std::string& property,
                                                  int frameIndex,
                                                  bool tween) {
-    if (!isSupportedProperty(property) || frameIndex < 0) return false;
+    if (!isMovableKeyProperty(property) || frameIndex < 0) return false;
     PartialEdit edit(xmlDoc_);
     edit.step.label = "Set Key Tween";
     if (!applyTween(edit, actionTag, property, frameIndex, tween)) return false;
@@ -2336,7 +2374,7 @@ bool CsdEditorSession::setAnimationKeyFrameEasing(long actionTag,
                                                   int frameIndex,
                                                   int easingType,
                                                   const std::vector<Vec2f>& points) {
-    if (!isSupportedProperty(property) || frameIndex < 0) return false;
+    if (!isMovableKeyProperty(property) || frameIndex < 0) return false;
     if (easingType < -1 || easingType > 30) easingType = 0;
 
     PartialEdit edit(xmlDoc_);
@@ -2361,7 +2399,7 @@ bool CsdEditorSession::moveAnimationKeyFrame(long actionTag,
                                              const std::string& property,
                                              int fromFrame,
                                              int toFrame) {
-    if (!isSupportedProperty(property) || fromFrame < 0 || toFrame < 0 || fromFrame == toFrame) {
+    if (!isMovableKeyProperty(property) || fromFrame < 0 || toFrame < 0 || fromFrame == toFrame) {
         return false;
     }
 
@@ -2390,7 +2428,7 @@ bool CsdEditorSession::moveAnimationKeyFrame(long actionTag,
 bool CsdEditorSession::removeAnimationKeyFrame(long actionTag,
                                                const std::string& property,
                                                int frameIndex) {
-    if (!isSupportedProperty(property) || frameIndex < 0) return false;
+    if (!isMovableKeyProperty(property) || frameIndex < 0) return false;
 
     PartialEdit edit(xmlDoc_);
     edit.step.label = "Delete Keyframe";
@@ -2441,13 +2479,61 @@ bool CsdEditorSession::removeAnimationTrack(long actionTag, const std::string& p
     return commitAnimationEdit(std::move(edit.doc), std::move(edit.step), edit.anyChanged);
 }
 
+bool CsdEditorSession::setAnimationEventFrames(
+    long actionTag,
+    const std::vector<std::pair<int, std::string>>& events,
+    const std::string& label) {
+    std::vector<std::pair<int, std::string>> frames;
+    frames.reserve(events.size());
+    for (const auto& entry : events) {
+        if (entry.first >= 0) frames.push_back(entry);
+    }
+    std::stable_sort(frames.begin(), frames.end(),
+                     [](const std::pair<int, std::string>& a,
+                        const std::pair<int, std::string>& b) { return a.first < b.first; });
+
+    PartialEdit edit(xmlDoc_);
+    edit.step.label = label.empty() ? "Bake Spine Events" : label;
+
+    if (frames.empty()) {
+        const XmlElement* existing =
+            findTimelineEl(animElement(edit.doc), actionTag, "FrameEvent");
+        if (!existing) return false;
+        if (!edit.apply(edit.doc.makeRemoveElementPatch(*existing))) return false;
+        return commitAnimationEdit(std::move(edit.doc), std::move(edit.step), edit.anyChanged);
+    }
+
+    // Creates <Animation> when needed and extends Duration to the last marker.
+    if (!ensureAnimation(edit, frames.back().first)) return false;
+    while (const XmlElement* oldTrack =
+               findTimelineEl(animElement(edit.doc), actionTag, "FrameEvent")) {
+        if (!edit.apply(edit.doc.makeRemoveElementPatch(*oldTrack))) return false;
+    }
+
+    const XmlElement* animation = animElement(edit.doc);
+    if (!animation) return false;
+    const std::string indent = edit.doc.directChildIndent(*animation);
+    const std::string frameIndent = indent + "  ";
+    const std::string eol = edit.doc.lineEnding();
+    std::string block = indent + "<Timeline ActionTag=\"" + std::to_string(actionTag) +
+                        "\" Property=\"FrameEvent\">" + eol;
+    for (const auto& entry : frames) {
+        block += frameIndent + "<EventFrame FrameIndex=\"" + std::to_string(entry.first) +
+                 "\" Tween=\"False\" Value=\"" + AttributeCodec::encode(entry.second) + "\" />" +
+                 eol;
+    }
+    block += indent + "</Timeline>";
+    if (!edit.apply(edit.doc.makeInsertElementPatch(*animation, block))) return false;
+    return commitAnimationEdit(std::move(edit.doc), std::move(edit.step), edit.anyChanged);
+}
+
 namespace {
 
 std::vector<AnimKeyRef> normalizeKeyRefs(const std::vector<AnimKeyRef>& keys) {
     std::vector<AnimKeyRef> result;
     result.reserve(keys.size());
     for (const AnimKeyRef& ref : keys) {
-        if (!isSupportedProperty(ref.property) || ref.frame < 0) continue;
+        if (!isMovableKeyProperty(ref.property) || ref.frame < 0) continue;
         bool duplicate = false;
         for (const AnimKeyRef& existing : result) {
             if (existing == ref) {

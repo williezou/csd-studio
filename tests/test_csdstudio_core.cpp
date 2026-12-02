@@ -971,6 +971,204 @@ void testAnimationEditingAndEasing() {
     assert(session.xmlDocument().source() == originalBytes);
 }
 
+void testAnimationEventFrames() {
+    const char* fixture = R"(<GameFile>
+  <PropertyGroup Name="events" Type="Node" ID="8c387929-3fb5-4605-8805-20d9918513e5" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="Node" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="Spine" ActionTag="101" Tag="2" ctype="SingleNodeObjectData">
+            <Size X="64.0000" Y="64.0000" />
+            <Position X="0.0000" Y="0.0000" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameFile>)";
+
+    CsdEditorSession session;
+    assert(session.loadFromString(fixture));
+    const std::string originalBytes = session.xmlDocument().source();
+
+    // Nothing to remove on a document without an Animation block.
+    assert(!session.setAnimationEventFrames(101, {}));
+
+    // Baking sorts markers, extends Duration and creates <Animation>.
+    assert(session.setAnimationEventFrames(
+        101, {{18, "item_in"}, {6, "hd_in"}, {50, "vip_in"}}, "Bake Spine Events"));
+    const AnimationData& anim = session.animation();
+    assert(anim.present);
+    assert(anim.duration == 50);
+    const AnimTrack* events = anim.findTrack(101, "FrameEvent");
+    assert(events != nullptr);
+    assert(events->frames.size() == 3);
+    assert(events->frames[0].frameIndex == 6);
+    assert(events->frames[0].eventValue == "hd_in");
+    assert(events->frames[2].eventValue == "vip_in");
+    assert(anim.findKeyFrame(101, "FrameEvent", 18) != nullptr);
+    // Event markers never contribute a visual pose sample.
+    const auto eventSamples = anim.sample(18);
+    assert(eventSamples.find(101) == eventSamples.end());
+    const std::string& xml = session.xmlDocument().source();
+    assert(xml.find("<Timeline ActionTag=\"101\" Property=\"FrameEvent\">") !=
+           std::string::npos);
+    assert(xml.find("<EventFrame FrameIndex=\"18\" Tween=\"False\" Value=\"item_in\" />") !=
+           std::string::npos);
+
+    // The baked track survives csd2csb and lands in CSB as EventFrame values.
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "csdstudio_spine_events";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        const auto csdPath = dir / "events.csd";
+        const auto csbPath = dir / "events.csb";
+        {
+            std::ofstream out(csdPath, std::ios::binary);
+            assert(out.good());
+            out << session.xmlDocument().source();
+        }
+        csd2csb::CsdSerializer serializer;
+        assert(serializer.serializeFile(csdPath.u8string(), csbPath.u8string()).empty());
+        std::ifstream in(csbPath, std::ios::binary);
+        assert(in.good());
+        const std::string bytes((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+        assert(bytes.find("item_in") != std::string::npos);
+        assert(bytes.find("vip_in") != std::string::npos);
+        std::filesystem::remove_all(dir);
+    }
+
+    // Markers can be moved/deleted like keys, each as one undo step.
+    assert(session.moveAnimationKeyFrame(101, "FrameEvent", 18, 20));
+    assert(session.animation().findKeyFrame(101, "FrameEvent", 20) != nullptr);
+    assert(session.removeAnimationKeyFrames(
+        {{101, "FrameEvent", 6}, {101, "FrameEvent", 50}}));
+    assert(session.animation().findTrack(101, "FrameEvent")->frames.size() == 1);
+    assert(session.undo());
+    assert(session.animation().findTrack(101, "FrameEvent")->frames.size() == 3);
+    assert(session.undo());
+    assert(session.animation().findKeyFrame(101, "FrameEvent", 18) != nullptr);
+
+    // Rebaking replaces the whole track; an empty list removes it.
+    assert(session.setAnimationEventFrames(101, {{12, "a"}}));
+    assert(session.animation().findTrack(101, "FrameEvent")->frames.size() == 1);
+    assert(session.setAnimationEventFrames(101, {}));
+    assert(session.animation().findTrack(101, "FrameEvent") == nullptr);
+
+    while (session.undo()) {
+    }
+    assert(session.xmlDocument().source() == originalBytes);
+}
+
+void testFileDataAndBlendFuncTimelines() {
+    const std::string csdXml = R"(<GameProjectFile>
+  <PropertyGroup Type="Node" Name="FxNode" ID="22222222-3333-4444-5555-666666666666" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <Animation Duration="20" Speed="1.0000">
+        <Timeline ActionTag="201" Property="FileData">
+          <TextureFrame FrameIndex="0" Tween="False">
+            <TextureFile Type="MarkedSubImage" Path="fx/frame_01.png" Plist="fx/atlas.plist" />
+          </TextureFrame>
+          <TextureFrame FrameIndex="5" Tween="False">
+            <TextureFile Type="Normal" Path="fx/frame_02.png" Plist="" />
+          </TextureFrame>
+          <TextureFrame FrameIndex="12" Tween="False">
+            <TextureFile Type="Normal" Path="fx/frame_03.png" Plist="" />
+          </TextureFrame>
+        </Timeline>
+        <Timeline ActionTag="201" Property="BlendFunc">
+          <BlendFuncFrame FrameIndex="0" Tween="False" Src="1" Dst="771" />
+          <BlendFuncFrame FrameIndex="10" Tween="False" Src="770" Dst="1" />
+        </Timeline>
+        <Timeline ActionTag="201" Property="Position">
+          <PointFrame FrameIndex="0" X="10.0000" Y="20.0000" />
+          <PointFrame FrameIndex="20" X="50.0000" Y="60.0000" />
+        </Timeline>
+      </Animation>
+      <ObjectData Name="Node" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="FxSprite" ActionTag="201" Tag="10" ctype="SpriteObjectData">
+            <Size X="64.0000" Y="64.0000" />
+            <AnchorPoint ScaleX="0.5000" ScaleY="0.5000" />
+            <Position X="10.0000" Y="20.0000" />
+            <Scale ScaleX="1.0000" ScaleY="1.0000" />
+            <CColor A="255" R="255" G="255" B="255" />
+            <FileData Type="Normal" Path="fx/base.png" Plist="" />
+            <BlendFunc Src="1" Dst="771" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>
+)";
+
+    CsdEditorSession session;
+    assert(session.loadFromString(csdXml));
+    const std::string originalBytes = session.xmlDocument().source();
+
+    // All three timelines must be parsed and visible to the timeline model.
+    const auto* fileTrack = session.animation().findTrack(201, "FileData");
+    const auto* blendTrack = session.animation().findTrack(201, "BlendFunc");
+    const auto* posTrack = session.animation().findTrack(201, "Position");
+    assert(fileTrack != nullptr && fileTrack->frames.size() == 3);
+    assert(blendTrack != nullptr && blendTrack->frames.size() == 2);
+    assert(posTrack != nullptr && posTrack->frames.size() == 2);
+
+    assert(fileTrack->frames[0].resource.type == "MarkedSubImage");
+    assert(fileTrack->frames[0].resource.path == "fx/frame_01.png");
+    assert(fileTrack->frames[0].resource.plist == "fx/atlas.plist");
+    assert(fileTrack->frames[1].resource.path == "fx/frame_02.png");
+    assert(blendTrack->frames[1].blendSrc == 770 && blendTrack->frames[1].blendDst == 1);
+
+    // Sampling steps discretely for FileData and BlendFunc.
+    {
+        const auto s0 = session.animation().sample(0.0f);
+        assert(s0.count(201) == 1);
+        assert(s0.at(201).hasFileData);
+        assert(s0.at(201).fileData.path == "fx/frame_01.png");
+        assert(s0.at(201).hasBlendFunc);
+        assert(s0.at(201).blendSrc == 1 && s0.at(201).blendDst == 771);
+
+        const auto s8 = session.animation().sample(8.0f);
+        assert(s8.at(201).hasFileData);
+        assert(s8.at(201).fileData.path == "fx/frame_02.png");
+        assert(s8.at(201).blendSrc == 1 && s8.at(201).blendDst == 771);
+
+        const auto s15 = session.animation().sample(15.0f);
+        assert(s15.at(201).hasFileData);
+        assert(s15.at(201).fileData.path == "fx/frame_03.png");
+        assert(s15.at(201).blendSrc == 770 && s15.at(201).blendDst == 1);
+    }
+
+    // Replacing the Sprite's FileData resource via the inspector API must keep
+    // all FileData / BlendFunc / Position keyframes intact.
+    ResourceSpec replacement;
+    replacement.type = "Normal";
+    replacement.path = "fx/replaced.png";
+    assert(session.setNodeResource({0}, "FileData", replacement));
+    assert(session.nodeAt({0})->fileData.path == "fx/replaced.png");
+    assert(session.animation().findTrack(201, "FileData")->frames.size() == 3);
+    assert(session.animation().findTrack(201, "BlendFunc")->frames.size() == 2);
+    assert(session.animation().findTrack(201, "Position")->frames.size() == 2);
+
+    // Moving and deleting FileData / BlendFunc keys must work and undo cleanly.
+    assert(session.moveAnimationKeyFrame(201, "FileData", 5, 7));
+    assert(session.animation().findKeyFrame(201, "FileData", 7) != nullptr);
+    assert(session.animation().findKeyFrame(201, "FileData", 5) == nullptr);
+    assert(session.removeAnimationKeyFrames({{201, "BlendFunc", 10}}));
+    assert(session.animation().findTrack(201, "BlendFunc")->frames.size() == 1);
+
+    while (session.undo()) {
+    }
+    assert(session.xmlDocument().source() == originalBytes);
+}
+
 void testProjectNodeDropCreation() {
     CsdEditorSession session;
     assert(session.loadFromString(kFixtureCsd));
@@ -1299,6 +1497,8 @@ int main() {
     run("testMarginEditsMoveNode", testMarginEditsMoveNode);
     run("testAnimationParsingAndSampling", testAnimationParsingAndSampling);
     run("testAnimationEditingAndEasing", testAnimationEditingAndEasing);
+    run("testAnimationEventFrames", testAnimationEventFrames);
+    run("testFileDataAndBlendFuncTimelines", testFileDataAndBlendFuncTimelines);
     run("testProjectNodeDropCreation", testProjectNodeDropCreation);
     run("testCsdJsonSerializerAndBatchJson", testCsdJsonSerializerAndBatchJson);
     run("testUtf8Paths", testUtf8Paths);

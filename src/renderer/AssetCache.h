@@ -14,6 +14,7 @@
 #include "core/workspace/WorkspacePaths.h"
 #include "renderer/ParticleSystem.h"
 #include "renderer/PlistAtlas.h"
+#include "renderer/SpineSystem.h"
 
 namespace csdstudio::renderer {
 
@@ -75,6 +76,12 @@ public:
     QImage getParticleTexture(const std::string& plistRelPath);
     const ParticleSnapshot* getParticleSnapshot(const std::string& plistRelPath);
 
+    // Parses a Spine 3.x skeleton (.json + sibling .atlas + page images) and
+    // caches it. Returns null when the JSON/atlas cannot be loaded; the reason
+    // is available through spineLoadError().
+    const SpineSkeleton* getSpineSkeleton(const std::string& jsonRelPath);
+    QString spineLoadError(const std::string& jsonRelPath);
+
     // Test/diagnostic counter: how many times a plist atlas was actually
     // parsed and its texture decoded. A stable scene must only pay this once
     // per atlas, not once per sprite or per repaint.
@@ -117,8 +124,14 @@ private:
         ParticleSnapshot snapshot;
         qint64 stamp = -1;
     };
+    struct CachedSpine {
+        std::unique_ptr<SpineSkeleton> skeleton;
+        qint64 stamp = -1; // json + atlas stamp
+        QString error;
+    };
 
     const ParsedPlist* loadPlist(const std::string& plistRelPath);
+    CachedSpine& ensureSpine(const std::string& jsonRelPath);
 
     csdstudio::core::WorkspacePaths paths_;
     LiveSessionProvider liveSessionProvider_;
@@ -131,6 +144,7 @@ private:
     std::unordered_map<std::string, CachedSubCsd> subCsdCache_;
     std::unordered_map<std::string, CachedParticle> particleCache_;
     std::unordered_map<std::string, CachedParticleSnapshot> particleSnapshotCache_;
+    std::unordered_map<std::string, CachedSpine> spineCache_;
 };
 
 } // namespace csdstudio::renderer

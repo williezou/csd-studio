@@ -160,6 +160,7 @@ const CtypeEntry kCreatableTypes[] = {
     {"ParticleObjectData", "[*] Particle 粒子"},
     {"TextAtlasObjectData", "[TA] TextAtlas 数字图集"},
     {"CustomWidgetData", "[C] 自定义控件 (CustomClass)"},
+    {"SpineWidgetData", "[SP] Spine 骨骼动画"},
 };
 
 QVariant encodePath(const std::vector<int>& p) {
@@ -199,6 +200,7 @@ BadgeSpec badgeForType(const std::string& ctype) {
     if (ctype == "ProjectNodeObjectData") return {QStringLiteral("↗"), QColor(0, 180, 216)};
     if (ctype == "ParticleObjectData") return {QStringLiteral("*"), QColor(255, 190, 11)};
     if (ctype == "CustomWidgetData") return {QStringLiteral("C"), QColor(0, 150, 136)};
+    if (ctype == "SpineWidgetData") return {QStringLiteral("SP"), QColor(158, 106, 255)};
     if (ctype == "GameNodeObjectData" || ctype == "GameLayerObjectData") {
         return {QStringLiteral("R"), QColor(90, 125, 165)};
     }
@@ -601,16 +603,30 @@ QTreeWidgetItem* findItemByPath(QTreeWidget* tree, const std::vector<int>& path)
     return cur;
 }
 
+QString pathKey(const QTreeWidgetItem* item) {
+    if (!item) return {};
+    const std::vector<int> path = decodePath(item->data(0, kRoleScenePath));
+    QString key = QStringLiteral("r");
+    for (int idx : path) {
+        key += QLatin1Char('/');
+        key += QString::number(idx);
+    }
+    return key;
+}
+
 void collectExpandedPaths(QTreeWidgetItem* item, QSet<QString>& out) {
     if (!item) return;
-    if (item->isExpanded()) out.insert(item->data(0, kRoleScenePath).toString());
+    if (item->isExpanded()) out.insert(pathKey(item));
     for (int i = 0; i < item->childCount(); ++i) collectExpandedPaths(item->child(i), out);
 }
 
 void restoreExpandedPaths(QTreeWidgetItem* item, const QSet<QString>& paths) {
     if (!item) return;
-    if (paths.contains(item->data(0, kRoleScenePath).toString())) item->setExpanded(true);
+    // Restore children before setting this item's state: in Qt, expanding a
+    // descendant can auto-expand its ancestors, so applying the parent's
+    // collapsed state last keeps collapsed branches closed.
     for (int i = 0; i < item->childCount(); ++i) restoreExpandedPaths(item->child(i), paths);
+    item->setExpanded(paths.contains(pathKey(item)));
 }
 
 } // namespace
@@ -639,7 +655,9 @@ void HierarchyPanel::refreshTree() {
         if (!searchEdit_->text().isEmpty()) {
             applyFilter(searchEdit_->text());
         }
-        syncSelectionFromDocument();
+        // Preserve manually collapsed branches when rebuilding the tree after
+        // property edits; only external selection changes auto-expand ancestors.
+        syncSelectionFromDocument(false);
     }
     updatingUi_ = false;
 }
@@ -651,8 +669,11 @@ void HierarchyPanel::populateItemRecursive(QTreeWidgetItem* parentItem,
                                     ? QString::fromStdString("<" + node.shortTypeName() + ">")
                                     : QString::fromStdString(node.name);
     item->setText(0, displayName);
-    item->setIcon(0, makeTypeBadgeIcon(node.customClassName.empty() ? node.ctype
-                                                                   : std::string("CustomWidgetData")));
+    const std::string badgeCtype =
+        csdstudio::core::isSpineNode(node)
+            ? std::string("SpineWidgetData")
+            : (node.customClassName.empty() ? node.ctype : std::string("CustomWidgetData"));
+    item->setIcon(0, makeTypeBadgeIcon(badgeCtype));
     item->setData(0, kRoleScenePath, encodePath(node.scenePath));
     QString tip = QStringLiteral("%1  [%2]  Tag: %3")
                       .arg(displayName,
@@ -682,7 +703,7 @@ void HierarchyPanel::populateItemRecursive(QTreeWidgetItem* parentItem,
     }
 }
 
-void HierarchyPanel::syncSelectionFromDocument() {
+void HierarchyPanel::syncSelectionFromDocument(bool revealAncestors) {
     const bool prev = updatingUi_;
     updatingUi_ = true;
     tree_->clearSelection();
@@ -692,22 +713,35 @@ void HierarchyPanel::syncSelectionFromDocument() {
         return;
     }
 
+    auto hasCollapsedAncestor = [](QTreeWidgetItem* item) {
+        for (QTreeWidgetItem* p = item ? item->parent() : nullptr; p; p = p->parent()) {
+            if (!p->isExpanded()) return true;
+        }
+        return false;
+    };
+
     QVector<QTreeWidgetItem*> items;
     QTreeWidgetItem* primary = nullptr;
     for (const auto& path : doc_->selectionPaths()) {
         QTreeWidgetItem* item = findItemByPath(tree_, path);
         if (!item) continue;
-        // Reveal the node if its ancestors are collapsed.
-        for (QTreeWidgetItem* p = item->parent(); p; p = p->parent()) p->setExpanded(true);
+        if (revealAncestors) {
+            // Reveal the node if its ancestors are collapsed.
+            for (QTreeWidgetItem* p = item->parent(); p; p = p->parent()) p->setExpanded(true);
+        }
         items.push_back(item);
         if (path == doc_->selectedPath()) primary = item;
     }
     if (!primary && !items.isEmpty()) primary = items.back();
-    if (primary) {
+    if (primary && (revealAncestors || !hasCollapsedAncestor(primary))) {
         tree_->setCurrentItem(primary);
         tree_->scrollToItem(primary, QAbstractItemView::PositionAtCenter);
     }
-    for (QTreeWidgetItem* item : items) item->setSelected(true);
+    for (QTreeWidgetItem* item : items) {
+        if (revealAncestors || !hasCollapsedAncestor(item)) {
+            item->setSelected(true);
+        }
+    }
     updatingUi_ = prev;
 }
 

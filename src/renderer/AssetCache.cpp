@@ -50,6 +50,7 @@ void AssetCache::clear() {
     subCsdCache_.clear();
     particleCache_.clear();
     particleSnapshotCache_.clear();
+    spineCache_.clear();
     fontFamilyCache_.clear();
     plistParseCount_ = 0;
 }
@@ -338,6 +339,44 @@ QSize AssetCache::projectNodeRootSize(const QString& absoluteCsdPath) {
     const auto* root = session ? session->sceneRoot() : nullptr;
     if (!root) return {};
     return QSize(qRound(root->size.x), qRound(root->size.y));
+}
+
+AssetCache::CachedSpine& AssetCache::ensureSpine(const std::string& jsonRelPath) {
+    QString absJson;
+    if (QFileInfo(QString::fromStdString(jsonRelPath)).isAbsolute()) {
+        absJson = QString::fromStdString(jsonRelPath);
+    } else {
+        absJson = pathToQString(paths_.resolveAsset(jsonRelPath));
+    }
+    const QString atlasPath = QFileInfo(absJson).absoluteDir().filePath(
+        QFileInfo(absJson).completeBaseName() + QStringLiteral(".atlas"));
+    const qint64 stamp = fileStamp(absJson) * 1000003LL + fileStamp(atlasPath);
+
+    CachedSpine& entry = spineCache_[jsonRelPath];
+    if (entry.stamp == stamp && (entry.skeleton || !entry.error.isEmpty())) return entry;
+
+    entry.skeleton.reset();
+    entry.error.clear();
+    entry.stamp = stamp;
+    if (!QFileInfo::exists(absJson)) {
+        entry.error = QStringLiteral("资源不存在：%1").arg(absJson);
+        return entry;
+    }
+    QString error;
+    entry.skeleton = loadSpineSkeleton(absJson, &error);
+    if (!entry.skeleton) entry.error = error;
+    return entry;
+}
+
+const SpineSkeleton* AssetCache::getSpineSkeleton(const std::string& jsonRelPath) {
+    if (jsonRelPath.empty()) return nullptr;
+    CachedSpine& entry = ensureSpine(jsonRelPath);
+    return entry.skeleton.get();
+}
+
+QString AssetCache::spineLoadError(const std::string& jsonRelPath) {
+    if (jsonRelPath.empty()) return {};
+    return ensureSpine(jsonRelPath).error;
 }
 
 const ParticleSystemDesc* AssetCache::getParticleSystem(const std::string& plistRelPath) {

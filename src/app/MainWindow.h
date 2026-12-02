@@ -160,6 +160,9 @@ private:
     bool createCustomWidgetUnder(const std::vector<int>& parentScenePath,
                                  bool hasPosition,
                                  QPointF position);
+    bool createSpineWidgetUnder(const std::vector<int>& parentScenePath,
+                                bool hasPosition,
+                                QPointF position);
     void refreshAfterStructuralChange(const std::vector<int>& selection);
     std::vector<int> activeInsertionParent() const;
 

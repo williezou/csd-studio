@@ -317,7 +317,7 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     trackView_->keyDoubleClicked = [this](const core::AnimKeyRef& ref) {
         selectedKeys_ = {ref};
         updateControls();
-        editSelectedEasing();
+        if (isEditableProperty(ref.property)) editSelectedEasing();
     };
     trackView_->keyContextMenu = [this](const core::AnimKeyRef& ref, const QPoint& globalPos) {
         if (!hasKeySelection()) selectedKeys_ = {ref};
@@ -1131,6 +1131,8 @@ void TimelinePanel::copySelectedKeys() {
     clipboard_.clear();
     const auto& anim = animation();
     for (const core::AnimKeyRef& ref : selectedKeys_) {
+        // FrameEvent markers are read-only here: pasting them would create value frames.
+        if (!isEditableProperty(ref.property)) continue;
         if (const core::AnimKeyFrame* key =
                 anim.findKeyFrame(ref.actionTag, ref.property, ref.frame)) {
             core::AnimKeyFrameEdit entry;
@@ -1349,15 +1351,18 @@ void TimelinePanel::showKeyMenu(const QPoint& globalPos) {
     }
 
     QMenu menu(this);
+    const bool editable = isEditableProperty(primary->property);
     QAction* valueAction = menu.addAction(QStringLiteral("编辑关键帧值…"));
-    valueAction->setEnabled(count == 1);
+    valueAction->setEnabled(count == 1 && editable);
     QAction* curveAction = menu.addAction(QStringLiteral("编辑运动曲线…"));
+    curveAction->setEnabled(editable);
     QAction* tweenAction =
         menu.addAction(key && key->tween ? QStringLiteral("关闭补间 (Tween)")
                                          : QStringLiteral("启用补间 (Tween)"));
-    tweenAction->setEnabled(key != nullptr);
+    tweenAction->setEnabled(key != nullptr && editable);
     menu.addSeparator();
     QAction* copyAction = menu.addAction(QStringLiteral("复制关键帧"));
+    copyAction->setEnabled(editable);
     QAction* pasteAction =
         menu.addAction(QStringLiteral("粘贴到第 %1 帧").arg(currentFrame()));
     pasteAction->setEnabled(!clipboard_.empty());
