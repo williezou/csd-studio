@@ -1142,6 +1142,11 @@ void testCsdJsonSerializerAndBatchJson() {
 
 void testUtf8Paths() {
     namespace fs = std::filesystem;
+    const auto step = [](const char* name) {
+        std::fprintf(stderr, "  [utf8] %s\n", name);
+        std::fflush(stderr);
+    };
+    step("temp dir");
     const fs::path root = fs::temp_directory_path() / fs::u8path("csdstudio_路径测试");
     std::error_code ec;
     fs::remove_all(root, ec);
@@ -1149,6 +1154,7 @@ void testUtf8Paths() {
     fs::create_directories(csdRoot / fs::u8path("界面"), ec);
     assert(!ec);
 
+    step("write csd");
     const fs::path csdFile = csdRoot / fs::u8path("界面/面板.csd");
     {
         std::ofstream out(csdFile, std::ios::binary);
@@ -1156,12 +1162,14 @@ void testUtf8Paths() {
         assert(out.good());
     }
 
+    step("load utf8 csd");
     CsdEditorSession session;
     std::string err;
     assert(session.loadFromFile(csdFile.u8string(), &err));
     assert(err.empty());
 
     // Save under another non-ASCII path and read it back from disk.
+    step("save utf8 csd");
     const fs::path saved = csdRoot / fs::u8path("界面/另存.csd");
     assert(session.saveToFile(saved.u8string(), &err));
     assert(err.empty());
@@ -1172,14 +1180,17 @@ void testUtf8Paths() {
 
     // Relative asset paths in CSD files are UTF-8 with forward slashes, and must
     // resolve / round-trip against a non-ASCII workspace.
+    step("resolve asset");
     const fs::path image = csdRoot / fs::u8path("界面/图片.png");
     { std::ofstream out(image, std::ios::binary); out << "png"; }
     WorkspacePaths paths(root);
     assert(paths.csdRoot() == fs::weakly_canonical(csdRoot));
     const fs::path resolved = paths.resolveAsset("界面/图片.png");
     assert(!resolved.empty());
+    step("relative asset round-trip");
     assert(paths.toRelativeAssetPath(resolved) == "界面/图片.png");
 
+    step("cleanup");
     fs::remove_all(root, ec);
 }
 
@@ -1255,6 +1266,15 @@ int main() {
     std::cout.setf(std::ios::unitbuf);
     std::set_terminate([] {
         std::fprintf(stderr, "TERMINATE: uncaught exception\n");
+        if (std::exception_ptr current = std::current_exception()) {
+            try {
+                std::rethrow_exception(current);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "  what(): %s\n", e.what());
+            } catch (...) {
+                std::fprintf(stderr, "  non-std exception\n");
+            }
+        }
         std::fflush(stderr);
         std::abort();
     });
