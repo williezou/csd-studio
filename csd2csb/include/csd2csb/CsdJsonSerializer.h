@@ -24,7 +24,8 @@ public:
                                    std::string* outJson,
                                    const std::string& relCsdPath = {},
                                    const std::string& csdRoot = {},
-                                   const std::string& resRoot = {}) const;
+                                   const std::string& resRoot = {},
+                                   const std::string& sourceFileName = {}) const;
 };
 
 } // namespace csd2csb

@@ -1248,7 +1248,7 @@ void testProjectNodeDropCreation() {
 
 void testCsdJsonSerializerAndBatchJson() {
     const std::string csdXml = R"(<GameProjectFile>
-  <PropertyGroup Type="Layer" Name="DemoLayer" ID="11111111-2222-3333-4444-555555555555" Version="2.3.2.3" />
+  <PropertyGroup Type="Layer" Name="StaleName" ID="11111111-2222-3333-4444-555555555555" Version="3.10.0.0" />
   <Content ctype="GameProjectContent">
     <Content>
       <Animation Duration="30" Speed="0.5000" ActivedAnimationName="idle">
@@ -1321,6 +1321,10 @@ void testCsdJsonSerializerAndBatchJson() {
     // Top-level metadata and inner GameFileData wrapper
     assert(outJson.find("\"ID\": \"11111111-2222-3333-4444-555555555555\"") != std::string::npos);
     assert(outJson.find("\"Type\": \"Layer\"") != std::string::npos);
+    assert(outJson.find("\"Name\": \"DemoLayer\"") != std::string::npos);
+    assert(outJson.find("StaleName") == std::string::npos);
+    // The 3.10 editor writes the 2.3.4 JSON format version.
+    assert(outJson.find("\"Version\": \"2.3.4\"") != std::string::npos);
     assert(outJson.find("\"ctype\": \"GameFileData\"") != std::string::npos);
     assert(outJson.find("GameProjectData") == std::string::npos);
     // Root ctype mapped from GameLayerObjectData -> LayerObjectData
@@ -1385,6 +1389,12 @@ void testCsdJsonSerializerAndBatchJson() {
     assert(fieldMax != std::string::npos);
     assert(fieldFont < fieldSize && fieldSize < fieldLabel);
     assert(fieldLabel < fieldHint && fieldHint < fieldMax);
+    // 2.x CSDs keep the old inner ctype name.
+    assert(fieldJson.find("\"ctype\": \"GameProjectData\"") != std::string::npos);
+    assert(fieldJson.find("GameFileData") == std::string::npos);
+    // 2.x keeps its own version string.
+    assert(fieldJson.find("\"Version\": \"2.3.2.3\"") != std::string::npos);
+    assert(fieldJson.find("\"Name\": \"FieldNode\"") != std::string::npos);
     // ProjectNode .csd -> .json rewrite
     assert(outJson.find("\"Path\": \"ui/common/SubNode.json\"") != std::string::npos);
     // Animation / EasingData / TextureFrameData / AnimationInfoData

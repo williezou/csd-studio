@@ -1,6 +1,7 @@
 #include "csd2csb/CsdJsonSerializer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -198,7 +199,10 @@ int64_t parseInt(const char* s, int64_t fallback = 0) {
 
 double parseDouble(const char* s, double fallback = 0.0) {
     if (!s || !*s) return fallback;
-    return std::strtod(s, nullptr);
+    // Cocos Studio stores these values as 32-bit floats and prints them with four
+    // decimals; parsing through float keeps borderline values (e.g. 2136.15625)
+    // identical to the editor's own export.
+    return static_cast<double>(std::strtof(s, nullptr));
 }
 
 bool parseBool(const char* s) {
@@ -513,6 +517,14 @@ void sortNodeProperties(JsonValue& obj, const std::string& ctype) {
                      });
 }
 
+// File name without directory or extension, using either separator.
+std::string fileNameStem(const std::string& path) {
+    const auto slash = path.find_last_of("/\\");
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    const auto dot = name.find_last_of('.');
+    return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
 JsonValue convertNode(const tinyxml2::XMLElement* elem, bool isRoot) {
     std::string ctype = elem->Attribute("ctype") ? elem->Attribute("ctype") : "";
     if (isRoot) {
@@ -702,11 +714,71 @@ JsonValue convertAnimation(const tinyxml2::XMLElement* animElem) {
     return obj;
 }
 
+std::string readTextFileIfExists(const std::string& relPath, const std::string& csdRoot,
+                                const std::string& resRoot) {
+    std::error_code ec;
+    for (const std::string& root : {resRoot, csdRoot}) {
+        if (root.empty()) continue;
+        const fs::path candidate = fs::u8path(root) / fs::u8path(relPath);
+        if (fs::is_regular_file(candidate, ec)) {
+            std::ifstream ifs(candidate, std::ios::binary);
+            if (ifs) {
+                return std::string((std::istreambuf_iterator<char>(ifs)),
+                                   std::istreambuf_iterator<char>());
+            }
+        }
+    }
+    return {};
+}
+
+// Extracts <key>textureFileName</key><string>...</string> from a particle .plist.
+std::string extractParticleTexture(const std::string& relPlistPath, const std::string& csdRoot,
+                                   const std::string& resRoot) {
+    const std::string text = readTextFileIfExists(relPlistPath, csdRoot, resRoot);
+    if (text.empty()) return {};
+    const std::string keyTag = "<key>textureFileName</key>";
+    const size_t keyPos = text.find(keyTag);
+    if (keyPos == std::string::npos) return {};
+    const size_t strStart = text.find("<string>", keyPos + keyTag.size());
+    if (strStart == std::string::npos) return {};
+    const size_t contentStart = strStart + 8;
+    const size_t strEnd = text.find("</string>", contentStart);
+    if (strEnd == std::string::npos) return {};
+    const std::string texName = text.substr(contentStart, strEnd - contentStart);
+    if (texName.empty()) return {};
+    const std::string dir = dirnamePosix(relPlistPath);
+    return dir.empty() ? texName : (dir + "/" + texName);
+}
+
+// Extracts `page id=... file="..."` from a BMFont .fnt file.
+std::vector<std::string> extractFntTextures(const std::string& relFntPath,
+                                            const std::string& csdRoot,
+                                            const std::string& resRoot) {
+    std::vector<std::string> results;
+    const std::string text = readTextFileIfExists(relFntPath, csdRoot, resRoot);
+    if (text.empty()) return results;
+    const std::string dir = dirnamePosix(relFntPath);
+    std::istringstream iss(text);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind("page ", 0) != 0) continue;
+        const size_t pos = line.find("file=\"");
+        if (pos == std::string::npos) continue;
+        const size_t start = pos + 6;
+        const size_t end = line.find('"', start);
+        if (end == std::string::npos) continue;
+        const std::string tex = line.substr(start, end - start);
+        if (!tex.empty()) results.push_back(dir.empty() ? tex : (dir + "/" + tex));
+    }
+    return results;
+}
+
 void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
                                const std::string& jsonDir,
                                const std::string& csdRoot,
                                const std::string& resRoot,
-                               std::set<std::string>& out) {
+                               std::set<std::string>& out,
+                               bool includeDependencyTextures) {
     if (!elem) return;
 
     auto addPath = [&](const std::string& rawTarget) {
@@ -731,11 +803,20 @@ void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
             if (endsWith(path, ".csd")) {
                 addPath(replaceExtension(path, ".json"));
             } else {
-                // Cocos Studio lists exactly the path written in the CSD. Particle
-                // texture pages and BMFont page images are resolved by the runtime
-                // from the .plist / .fnt, so adding them here would make an
-                // unchanged CSD export differ from the editor's own output.
                 addPath(path);
+                // 2.x editors also list the page images of particle .plist and
+                // .fnt files; 3.10 stopped doing that, so only add them for the
+                // legacy content format.
+                if (includeDependencyTextures) {
+                    if (endsWith(path, ".plist")) {
+                        const std::string tex = extractParticleTexture(path, csdRoot, resRoot);
+                        if (!tex.empty()) addPath(tex);
+                    } else if (endsWith(path, ".fnt")) {
+                        for (const std::string& tex : extractFntTextures(path, csdRoot, resRoot)) {
+                            addPath(tex);
+                        }
+                    }
+                }
             }
         } else if ((type == "Default" || type == "Image") && !path.empty()) {
             addPath(path);
@@ -744,7 +825,8 @@ void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
 
     for (const tinyxml2::XMLElement* child = elem->FirstChildElement(); child;
          child = child->NextSiblingElement()) {
-        collectResourcesRecursive(child, jsonDir, csdRoot, resRoot, out);
+        collectResourcesRecursive(child, jsonDir, csdRoot, resRoot, out,
+                                  includeDependencyTextures);
     }
 }
 
@@ -754,7 +836,8 @@ std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
                                                   std::string* outJson,
                                                   const std::string& relCsdPath,
                                                   const std::string& csdRoot,
-                                                  const std::string& resRoot) const {
+                                                  const std::string& resRoot,
+                                                  const std::string& sourceFileName) const {
     if (!outJson) return "Output JSON pointer is null";
 
     tinyxml2::XMLDocument document;
@@ -773,6 +856,11 @@ std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
         (propGroup && propGroup->Attribute("Version")) ? propGroup->Attribute("Version") : "3.10.0.0";
     std::string docName =
         (propGroup && propGroup->Attribute("Name")) ? propGroup->Attribute("Name") : "";
+    // Cocos Studio names the exported JSON after the CSD file, not after the
+    // (frequently stale) PropertyGroup name left behind by "save as".
+    const std::string fileStem =
+        fileNameStem(sourceFileName.empty() ? relCsdPath : sourceFileName);
+    if (!fileStem.empty()) docName = fileStem;
     std::string docType =
         (propGroup && propGroup->Attribute("Type")) ? propGroup->Attribute("Type") : "Node";
 
@@ -819,23 +907,43 @@ std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
     }
     innerContent.set("ObjectData", convertNode(objectDataElem, true));
 
+    // Cocos Studio 3.10 writes the 2.3.4 JSON format version even though the CSD
+    // itself is 3.10.0.0; older editors keep their own version string.
+    const std::string jsonDocVersion = docVersion == "3.10.0.0" ? "2.3.4" : docVersion;
+    // 2.x also lists the page images of particle/BMFont resources.
+    const bool legacyContentFormat = !docVersion.empty() && docVersion.front() < '3';
+
     // UsedResources
     const std::string jsonDir = dirnamePosix(normalizeSlashes(relCsdPath));
     std::set<std::string> resSet;
-    collectResourcesRecursive(contentElem, jsonDir, csdRoot, resRoot, resSet);
+    collectResourcesRecursive(contentElem, jsonDir, csdRoot, resRoot, resSet,
+                              legacyContentFormat);
+    // The editor sorts UsedResources case-insensitively; a byte-wise sort would
+    // reorder mixed-case paths (e.g. building/AC130.json vs building/activity.json).
+    std::vector<std::string> sortedResources(resSet.begin(), resSet.end());
+    std::stable_sort(sortedResources.begin(), sortedResources.end(),
+                     [](const std::string& a, const std::string& b) {
+                         return std::lexicographical_compare(
+                             a.begin(), a.end(), b.begin(), b.end(),
+                             [](unsigned char x, unsigned char y) {
+                                 return std::tolower(x) < std::tolower(y);
+                             });
+                     });
     JsonValue usedResources = JsonValue::makeArray();
-    for (const std::string& r : resSet) {
+    for (const std::string& r : sortedResources) {
         usedResources.arrayVal.push_back(JsonValue::makeString(r));
     }
     innerContent.set("UsedResources", std::move(usedResources));
-    innerContent.set("ctype", JsonValue::makeString("GameFileData"));
+    // Cocos Studio 2.x writes GameProjectData here; 3.x renamed it to GameFileData.
+    innerContent.set("ctype", JsonValue::makeString(legacyContentFormat ? "GameProjectData"
+                                                                        : "GameFileData"));
 
     JsonValue outerContent = JsonValue::makeObject();
     outerContent.set("Content", std::move(innerContent));
 
     JsonValue root = JsonValue::makeObject();
     root.set("ID", JsonValue::makeString(docId));
-    root.set("Version", JsonValue::makeString(docVersion));
+    root.set("Version", JsonValue::makeString(jsonDocVersion));
     root.set("Name", JsonValue::makeString(docName));
     root.set("Content", std::move(outerContent));
     root.set("Type", JsonValue::makeString(docType));
@@ -872,7 +980,8 @@ std::string CsdJsonSerializer::serializeFile(const std::string& xmlFileName,
     }
 
     std::string jsonOut;
-    const std::string err = serializeXmlString(content, &jsonOut, relCsdPath, csdRoot, resRoot);
+    const std::string err = serializeXmlString(content, &jsonOut, relCsdPath, csdRoot, resRoot,
+                                               fs::u8path(xmlFileName).filename().u8string());
     if (!err.empty()) {
         return err + " in: " + xmlFileName;
     }
