@@ -467,13 +467,14 @@ bool parseAtlas(const QString& atlasPath, SpineSkeleton* skeleton, QString* erro
         region.rotated = rotated;
 
         if (rotated) {
-            // The packed rectangle is rotated 90 degrees clockwise and occupies
-            // (x, y, height, width) on the page; rotating it back yields an
-            // upright image of (width, height).
+            // Spine's atlas packer stores a "rotate: true" region rotated 90
+            // degrees counter-clockwise, occupying (x, y, height, width) on the
+            // page. Rotating it clockwise recovers the upright (width, height)
+            // image; the opposite direction leaves the artwork 180 degrees off.
             const QImage packed = pageImage.copy(x, y, height, width);
             region.image = packed.isNull()
                                ? QImage()
-                               : packed.transformed(QTransform().rotate(-90),
+                               : packed.transformed(QTransform().rotate(90),
                                                     Qt::FastTransformation);
         } else {
             region.image = pageImage.copy(x, y, width, height);

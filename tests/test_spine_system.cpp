@@ -32,7 +32,8 @@ QImage makePageImage() {
         p.fillRect(QRect(8, 0, 4, 2), QColor(0, 0, 255, 255));   // blue
 
         // A 4x2 image with a red left half and blue right half, packed rotated
-        // 90 degrees clockwise at (16, 0) to exercise atlas rotation recovery.
+        // 90 degrees counter-clockwise at (16, 0) to exercise atlas rotation
+        // recovery (Spine's "rotate: true" packer convention).
         QImage original(4, 2, QImage::Format_ARGB32_Premultiplied);
         original.fill(Qt::transparent);
         {
@@ -40,7 +41,7 @@ QImage makePageImage() {
             op.fillRect(QRect(0, 0, 2, 2), QColor(255, 0, 0, 255));
             op.fillRect(QRect(2, 0, 2, 2), QColor(0, 0, 255, 255));
         }
-        const QImage packed = original.transformed(QTransform().rotate(90));
+        const QImage packed = original.transformed(QTransform().rotate(-90));
         assert(packed.width() == 2 && packed.height() == 4);
         p.drawImage(QPoint(16, 0), packed);
     }
@@ -192,8 +193,8 @@ void testLoaderAndAtlas(const QString& jsonPath) {
     assert(rotred != nullptr);
     assert(rotred->rotated);
     assert(rotred->image.width() == 4 && rotred->image.height() == 2);
-    // The packed image was rotated 90 degrees clockwise; after recovery the
-    // left half must be red again and the right half blue.
+    // The packed image was rotated 90 degrees counter-clockwise; after recovery
+    // the left half must be red again and the right half blue.
     assert(rotred->image.pixelColor(0, 0) == QColor(255, 0, 0, 255));
     assert(rotred->image.pixelColor(3, 0) == QColor(0, 0, 255, 255));
 
