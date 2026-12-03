@@ -58,6 +58,10 @@ private:
     // Re-maps the mounted workspace (or an ancestor proxy index) to the view root
     // after the filter/model changed.
     void syncTreeRootIndex();
+    // Re-issues QFileSystemModel::fetchMore for the directories on the current
+    // search's match paths. Directories that were not loaded yet are retried once
+    // their parents arrive, which makes deep search work on every platform.
+    void primeSearchDirs();
     // Rebuilds the file-system model from scratch. QFileSystemModel relies on its
     // watcher to refresh folders and has no public "rescan" API, so re-creating it is
     // the only reliable way to pick up changes the watcher missed.
@@ -92,6 +96,7 @@ private:
     };
 
     QString rootPath_;
+    QStringList searchPrimeDirs_;  // directories on the current search's match paths
     QLabel* rootLabel_ = nullptr;
     QLineEdit* filterEdit_ = nullptr;
     QFileSystemModel* fsModel_ = nullptr;

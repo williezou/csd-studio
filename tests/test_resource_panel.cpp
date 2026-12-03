@@ -137,14 +137,18 @@ int main(int argc, char* argv[]) {
         // A search must also find CSDs nested in sub-folders, and clearing it must
         // put the tree back on the mounted workspace instead of the filesystem root.
         filterEdit->setText(QStringLiteral("base.csd"));
-        check(waitFor([&]() {
-                  const int subRow = rowForName(model, view->rootIndex(), QStringLiteral("sub"));
-                  if (subRow < 0) return false;
-                  const QModelIndex subIndex =
-                      model->index(subRow, 0, view->rootIndex());
-                  return rowForName(model, subIndex, QStringLiteral("base.csd")) >= 0;
-              }),
-              "text filter finds a CSD inside a sub-folder");
+        const bool foundNested = waitFor([&]() {
+            const int subRow = rowForName(model, view->rootIndex(), QStringLiteral("sub"));
+            if (subRow < 0) return false;
+            const QModelIndex subIndex = model->index(subRow, 0, view->rootIndex());
+            return rowForName(model, subIndex, QStringLiteral("base.csd")) >= 0;
+        });
+        if (!foundNested) {
+            std::fprintf(stderr, "  nested search: rootValid=%d rootRows=%d\n",
+                         view->rootIndex().isValid() ? 1 : 0,
+                         model->rowCount(view->rootIndex()));
+        }
+        check(foundNested, "text filter finds a CSD inside a sub-folder");
         filterEdit->clear();
         check(waitFor([&]() { return model->rowCount(view->rootIndex()) == 3; }),
               "clearing a nested search returns to the workspace root");

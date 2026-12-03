@@ -400,8 +400,24 @@ class ResourceSortProxyModel : public QSortFilterProxyModel {
 public:
     using QSortFilterProxyModel::QSortFilterProxyModel;
 
+    // Rows whose path is in this set stay visible regardless of the text filter.
+    // The resource search fills it with the ancestor folders of every match so the
+    // view root keeps resolving before QFileSystemModel has lazily loaded them.
+    void setForcedVisiblePaths(QSet<QString> paths) {
+        forcedVisible_ = std::move(paths);
+        invalidate();
+    }
+
 protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override {
+        auto* fsModelForced = qobject_cast<QFileSystemModel*>(sourceModel());
+        if (fsModelForced && !forcedVisible_.isEmpty()) {
+            const QModelIndex idx = fsModelForced->index(sourceRow, 0, sourceParent);
+            const QString path = idx.isValid() ? fsModelForced->filePath(idx) : QString();
+            if (!path.isEmpty() && forcedVisible_.contains(normalizedFilePath(path))) {
+                return QFileInfo::exists(path);
+            }
+        }
         if (!QSortFilterProxyModel::filterAcceptsRow(sourceRow, sourceParent)) {
             return false;
         }
@@ -432,6 +448,9 @@ protected:
         }
         return QString::compare(l, r, sortCaseSensitivity()) < 0;
     }
+
+private:
+    QSet<QString> forcedVisible_;
 };
 
 } // namespace
@@ -1052,8 +1071,10 @@ void ResourcePanel::createModels() {
         if (!proxy.isValid()) return;
         const QModelIndex viewIdx = treeModel_->mapFromSource(proxy);
         if (viewIdx.isValid()) treeView_->expand(viewIdx);
-        // The root row only becomes filter-accepted once its matching descendants
-        // are loaded, so remap it now that this directory arrived.
+        // Loading one directory makes its children fetchable; keep priming until
+        // the whole match path is loaded, then remap the (possibly newly accepted)
+        // root row.
+        primeSearchDirs();
         syncTreeRootIndex();
     });
     // The view owns a fresh selection model after setModel(), so re-wire the
@@ -1086,35 +1107,62 @@ void ResourcePanel::applyFilterText(const QString& text) {
                            QDirIterator::Subdirectories);
         while (dirIt.hasNext()) scanDirs.append(dirIt.next());
 
+        auto normalized = [](const QString& path) {
+            return QDir::cleanPath(QDir::fromNativeSeparators(path));
+        };
         QSet<QString> loadDirs;
-        const QString cleanRoot = QDir::cleanPath(rootPath_);
+        const QString cleanRoot = normalized(rootPath_);
         for (const QString& dir : scanDirs) {
+            // A folder whose own name matches keeps its whole subtree visible too.
+            bool matched =
+                QFileInfo(dir).fileName().contains(needle, Qt::CaseInsensitive);
             QDirIterator fileIt(dir, QDir::Files | QDir::NoDotAndDotDot);
-            bool matched = false;
-            while (fileIt.hasNext()) {
+            while (!matched && fileIt.hasNext()) {
                 if (QFileInfo(fileIt.next()).fileName().contains(needle, Qt::CaseInsensitive)) {
                     matched = true;
-                    break;
                 }
             }
             if (!matched) continue;
-            QString current = QDir::cleanPath(dir);
+            QString current = normalized(dir);
             while (current == cleanRoot ||
                    (!cleanRoot.isEmpty() &&
                     current.startsWith(cleanRoot + QLatin1Char('/')))) {
                 if (loadDirs.contains(current)) break;
                 loadDirs.insert(current);
                 if (current == cleanRoot) break;
-                current = QFileInfo(current).absolutePath();
+                const QString parent = normalized(QFileInfo(current).absolutePath());
+                if (parent == current) break;
+                current = parent;
             }
         }
-        for (const QString& dir : loadDirs) {
-            const QModelIndex idx = fsModel_->index(dir);
-            if (idx.isValid()) fsModel_->fetchMore(idx);
+        searchPrimeDirs_ = QStringList(loadDirs.cbegin(), loadDirs.cend());
+        if (auto* sortProxy = static_cast<ResourceSortProxyModel*>(proxyModel_)) {
+            // Keep every ancestor of a match visible even before QFileSystemModel
+            // has lazily read it; otherwise the mapped view root is rejected and
+            // QTreeView falls back to the filesystem root.
+            sortProxy->setForcedVisiblePaths(loadDirs);
         }
+        primeSearchDirs();
+        // A directory can only be fetched once its parent has been read, so retry
+        // after the model had a chance to emit directoryLoaded.
+        for (int delay : {150, 500, 1200}) {
+            QTimer::singleShot(delay, this, [this]() { primeSearchDirs(); });
+        }
+    } else {
+        searchPrimeDirs_.clear();
+        static_cast<ResourceSortProxyModel*>(proxyModel_)->setForcedVisiblePaths({});
+
     }
     proxyModel_->setFilterFixedString(text);
     syncTreeRootIndex();
+}
+
+void ResourcePanel::primeSearchDirs() {
+    if (!fsModel_ || searchPrimeDirs_.isEmpty()) return;
+    for (const QString& dir : searchPrimeDirs_) {
+        const QModelIndex idx = fsModel_->index(dir);
+        if (idx.isValid()) fsModel_->fetchMore(idx);
+    }
 }
 
 void ResourcePanel::syncTreeRootIndex() {
