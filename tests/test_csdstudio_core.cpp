@@ -205,9 +205,14 @@ void testStructuralNodeEditing() {
     assert(session.nodeAt({})->children.size() == 3);
 
     // ---- Rename ----
+    const std::string rootNameBeforeRename = session.nodeAt({})->name;
     assert(session.renameNode(buttonPath, "BtnOK"));
     assert(session.nodeAt(buttonPath)->name == "BtnOK");
-    assert(!session.renameNode({}, "RootRename"));
+    // The scene root's Name attribute is editable as well.
+    assert(session.renameNode({}, "RootRename"));
+    assert(session.nodeAt({})->name == "RootRename");
+    assert(session.undo());
+    assert(session.nodeAt({})->name == rootNameBeforeRename);
     assert(!session.renameNode(buttonPath, ""));
 
     // ---- Skew X / Y are independently editable (倾斜) ----

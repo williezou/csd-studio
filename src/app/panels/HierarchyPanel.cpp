@@ -13,6 +13,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <functional>
@@ -207,6 +208,8 @@ BadgeSpec badgeForType(const std::string& ctype) {
     return {QStringLiteral("N"), QColor(108, 117, 125)};
 }
 
+void collapseDescendants(QTreeWidgetItem* item);
+
 } // namespace
 
 HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
@@ -311,10 +314,28 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
             refreshTree();
             return;
         }
+        // A programmatic setText()/setFlags() with the unchanged label must not
+        // be treated as a rename: the deferred request would fail (same name)
+        // and refreshTree() would rebuild the tree mid-edit.
+        const auto* node = doc_->session().nodeAt(path);
+        const QString currentName =
+            node ? QString::fromStdString(node->name.empty()
+                                              ? "<" + node->shortTypeName() + ">"
+                                              : node->name)
+                 : QString();
+        if (currentName == newName) return;
         // Defer the model refresh so QTreeWidget finishes its internal edit commit first.
         QTimer::singleShot(0, this, [this, path, newName]() {
             emit renameNodeRequested(path, newName);
         });
+    });
+
+    connect(tree_, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* item) {
+        // Only user-triggered collapses: refreshTree()/restoreExpandedPaths() flip
+        // expanded states while rebuilding and must keep their own layout.
+        if (updatingUi_ || !item) return;
+        const QSignalBlocker blocker(tree_);
+        collapseDescendants(item);
     });
 
     connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this]() {
@@ -371,8 +392,16 @@ void HierarchyPanel::beginInlineRename() {
     if (!doc_ || !item) return;
     const auto path = decodePath(item->data(0, kRoleScenePath));
     const auto* node = doc_->session().nodeAt(path);
-    if (!node || node->isSceneRoot) return;
-    item->setFlags(item->flags() | Qt::ItemIsEditable);
+    if (!node) return;
+    // setFlags() emits itemChanged() even when the flags did not change. Unnamed
+    // nodes already carry ItemIsEditable from populateItemRecursive(), so only
+    // touch the flags when they are actually missing and suppress the handler.
+    if (!(item->flags() & Qt::ItemIsEditable)) {
+        updatingUi_ = true;
+        item->setFlags(item->flags() | Qt::ItemIsEditable);
+        updatingUi_ = false;
+    }
+    tree_->setFocus(Qt::OtherFocusReason);
     tree_->editItem(item, 0);
 }
 
@@ -411,10 +440,20 @@ void HierarchyPanel::showContextMenu(const QPoint& viewportPos) {
         });
     }
 
-    if (!isRoot) {
+    // Renaming is available for any node under the cursor, including the scene
+    // root. Right-clicking empty space (no item) keeps only "新建子节点".
+    if (item && node) {
         menu->addSeparator();
         connect(menu->addAction(QStringLiteral("重命名 (F2)")), &QAction::triggered,
-                this, &HierarchyPanel::beginInlineRename);
+                this, [this]() {
+                    // Start the editor after the popup has closed. Opening it while
+                    // the menu still holds the focus/popup grab lets the closing
+                    // menu steal focus and immediately dismiss the editor.
+                    QTimer::singleShot(0, this, &HierarchyPanel::beginInlineRename);
+                });
+    }
+
+    if (!isRoot) {
         connect(menu->addAction(QStringLiteral("复制节点 (%1)").arg(duplicateShortcutText())), &QAction::triggered,
                 this, [this, path]() { emit duplicateNodeRequested(path); });
         connect(menu->addAction(QStringLiteral("删除节点 (Delete)")), &QAction::triggered,
@@ -464,7 +503,8 @@ bool HierarchyPanel::handleEditShortcut(QKeyEvent* event) {
     const auto* node = doc_ ? doc_->session().nodeAt(path) : nullptr;
     const bool editable = node && !node->isSceneRoot;
 
-    if (event->key() == Qt::Key_F2 && editable) {
+    // The scene root can be renamed (Name attribute) but not deleted/duplicated.
+    if (event->key() == Qt::Key_F2 && node) {
         beginInlineRename();
         return true;
     }
@@ -629,6 +669,18 @@ void restoreExpandedPaths(QTreeWidgetItem* item, const QSet<QString>& paths) {
     item->setExpanded(paths.contains(pathKey(item)));
 }
 
+// Collapsing a parent must collapse the whole subtree, not just hide it: Qt keeps
+// each descendant's expanded flag, so re-expanding the parent would show every
+// branch still open.
+void collapseDescendants(QTreeWidgetItem* item) {
+    if (!item) return;
+    for (int i = 0; i < item->childCount(); ++i) {
+        QTreeWidgetItem* child = item->child(i);
+        child->setExpanded(false);
+        collapseDescendants(child);
+    }
+}
+
 } // namespace
 
 void HierarchyPanel::refreshTree() {
@@ -684,8 +736,10 @@ void HierarchyPanel::populateItemRecursive(QTreeWidgetItem* parentItem,
     }
     item->setToolTip(0, tip);
 
+    // The scene root can be renamed as well; only its own visibility/lock
+    // toggles are meaningless.
+    item->setFlags(item->flags() | Qt::ItemIsEditable);
     if (!node.isSceneRoot) {
-        item->setFlags(item->flags() | Qt::ItemIsEditable);
         item->setIcon(1, makeEyeIcon(node.visibleForFrame));
         item->setToolTip(1, QStringLiteral("显隐开关 (VisibleForFrame)"));
 

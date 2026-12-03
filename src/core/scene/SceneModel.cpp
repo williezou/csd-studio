@@ -1337,7 +1337,9 @@ bool CsdEditorSession::removeNode(const std::vector<int>& scenePath) {
 
 bool CsdEditorSession::renameNode(const std::vector<int>& scenePath, const std::string& newName) {
     const SceneNode* node = nodeAt(scenePath);
-    if (!node || node->isSceneRoot || newName.empty()) return false;
+    // The scene root is a real <ObjectData> element too; renaming it only patches
+    // its Name attribute, so it is allowed (delete/move/duplicate still are not).
+    if (!node || newName.empty()) return false;
     if (node->name == newName) return false;
     return setNodeAttr(scenePath, "Name", newName, "Rename Node");
 }
