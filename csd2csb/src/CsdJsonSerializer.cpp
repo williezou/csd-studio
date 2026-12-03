@@ -419,17 +419,23 @@ int nodePropertyRank(const std::string& key) {
     static const char* const kOrder[] = {
         "IsCustomSize", "FontSize", "ButtonText", "TextColor",
         "DisabledFileData", "PressedFileData", "NormalFileData",
+        "CheckedState",
         "NormalBackFileData", "PressedBackFileData", "DisableBackFileData",
         "NodeNormalFileData", "NodeDisableFileData", "BackGroundData",
         "ProgressBarData", "BallNormalData", "BallPressedData", "BallDisabledData",
         "ImageFileData",
         "FlipX", "FlipY",
+        "ScrollDirectionType",
         "ClipAble", "BackColorAlpha",
         "FileData", "BlendFunc",
         "ComboBoxIndex",
         "SingleColor", "FirstColor", "EndColor", "ColorVector",
         "Scale9Enable", "Scale9OriginX", "Scale9OriginY", "Scale9Width", "Scale9Height",
-        "CharWidth", "CharHeight", "LabelText", "FontResource", "LabelBMFontFile_CNB",
+        "DisplayState",
+        "CharWidth", "CharHeight", "LabelText",
+        "TouchScaleChangeAble", "PlaceHolderText",
+        "MaxLengthEnable", "MaxLengthText", "PasswordEnable",
+        "FontResource", "LabelBMFontFile_CNB",
         "HorizontalAlignmentType", "VerticalAlignmentType",
         "OutlineSize", "OutlineColor", "OutlineEnabled",
         "ShadowColor", "ShadowOffsetX", "ShadowOffsetY", "ShadowEnabled",
@@ -442,7 +448,11 @@ int nodePropertyRank(const std::string& key) {
         "PercentWidthEnabled", "PercentHeightEnabled",
         "PreSize", "HorizontalEdge", "VerticalEdge",
         "LeftMargin", "RightMargin", "TopMargin", "BottomMargin",
-        "Tag", "Children", "ActionTag", "Size", "VisibleForFrame", "Alpha",
+        // CallBackType/UserData follow the edge margins and precede Tag in official exports.
+        "CallBackType", "UserData",
+        "Tag",
+        "FrameEvent",
+        "Children", "ActionTag", "Size", "VisibleForFrame", "Alpha",
         "Name", "ctype",
     };
     static const std::unordered_map<std::string, int> kRanks = [] {
@@ -455,8 +465,13 @@ int nodePropertyRank(const std::string& key) {
     const auto it = kRanks.find(key);
     if (it != kRanks.end()) return it->second;
     // Widget attributes we have no canonical sample for sit with the other
-    // type-specific properties, right before the common transform block.
-    return 535;
+    // type-specific properties, right before the common transform block. Derive
+    // the rank from the table so it stays correct when the table grows.
+    static const int kUnknownRank = [] {
+        const auto anchor = kRanks.find("AnchorPoint");
+        return anchor != kRanks.end() ? anchor->second - 5 : 535;
+    }();
+    return kUnknownRank;
 }
 
 void sortNodeProperties(JsonValue& obj, const std::string& ctype) {
@@ -479,9 +494,22 @@ void sortNodeProperties(JsonValue& obj, const std::string& ctype) {
                          });
         return;
     }
+    // Two node types deviate from the shared table:
+    // - Text fields write IsCustomSize after FontSize (other text nodes write it first).
+    // - Buttons write FlipX/FlipY before FontSize (their sprite/text siblings write
+    //   the flip flags after the class-specific attributes).
+    const int fontSizeRank = nodePropertyRank("FontSize");
+    const bool textField = ctype == "TextFieldObjectData";
+    const bool button = ctype == "ButtonObjectData";
+    auto rankOf = [textField, button, fontSizeRank](const std::string& key) {
+        if (textField && key == "IsCustomSize") return fontSizeRank + 1;
+        if (button && key == "FlipX") return fontSizeRank - 2;
+        if (button && key == "FlipY") return fontSizeRank - 1;
+        return nodePropertyRank(key);
+    };
     std::stable_sort(obj.objectVal.begin(), obj.objectVal.end(),
-                     [](const auto& a, const auto& b) {
-                         return nodePropertyRank(a.first) < nodePropertyRank(b.first);
+                     [&rankOf](const auto& a, const auto& b) {
+                         return rankOf(a.first) < rankOf(b.first);
                      });
 }
 

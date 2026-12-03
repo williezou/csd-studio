@@ -1287,7 +1287,7 @@ void testCsdJsonSerializerAndBatchJson() {
             <FileData Type="PlistSubImage" Path="icon_a.png" Plist="images/Common/UI.plist" />
             <BlendFunc Src="1" Dst="771" />
           </AbstractNodeData>
-          <AbstractNodeData Name="Btn" ActionTag="102" Tag="3" IconVisible="False" FontSize="24" Scale9Enable="True" LeftEage="10" RightEage="10" TopEage="8" BottomEage="8" Scale9OriginX="10" Scale9OriginY="8" Scale9Width="20" Scale9Height="16" ctype="ButtonObjectData">
+          <AbstractNodeData Name="Btn" ActionTag="102" Tag="3" IconVisible="False" UserData="custom" FlipX="True" FontSize="24" Scale9Enable="True" LeftEage="10" RightEage="10" TopEage="8" BottomEage="8" Scale9OriginX="10" Scale9OriginY="8" Scale9Width="20" Scale9Height="16" ctype="ButtonObjectData">
             <Size X="120.0000" Y="40.0000" />
             <AnchorPoint ScaleX="0.5000" ScaleY="0.5000" />
             <Position X="0.0000" Y="0.0000" />
@@ -1343,6 +1343,48 @@ void testCsdJsonSerializerAndBatchJson() {
     assert(iconPos != std::string::npos);
     assert(tagPos != std::string::npos);
     assert(iconPos < tagPos);
+    // UserData is emitted right before Tag (after the edge margins), matching the
+    // official Cocos Studio export order.
+    const auto userDataPos = outJson.find("\"UserData\": \"custom\"");
+    assert(userDataPos != std::string::npos);
+    assert(userDataPos < tagPos);
+    // Buttons write FlipX/FlipY before FontSize.
+    const auto btnFlipPos = outJson.find("\"FlipX\": true");
+    const auto btnFontPos = outJson.find("\"FontSize\": 24");
+    assert(btnFlipPos != std::string::npos);
+    assert(btnFontPos != std::string::npos);
+    assert(btnFlipPos < btnFontPos);
+
+    // Text fields write IsCustomSize after FontSize (text nodes write it first),
+    // and place PlaceHolderText/MaxLength* after LabelText.
+    const std::string fieldXml = R"(<GameProjectFile>
+  <PropertyGroup Type="Node" Name="FieldNode" ID="22222222-3333-4444-5555-666666666666" Version="2.3.2.3" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="FieldNode" Tag="1" ctype="GameNodeObjectData">
+        <Size X="300.0000" Y="60.0000" />
+        <Children>
+          <AbstractNodeData Name="Field" ActionTag="7" Tag="2" FontSize="24" IsCustomSize="True" LabelText="" PlaceHolderText="hint" MaxLengthEnable="True" MaxLengthText="10" ctype="TextFieldObjectData">
+            <Size X="300.0000" Y="60.0000" />
+            <AnchorPoint />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>)";
+    std::string fieldJson;
+    assert(jsonSer.serializeXmlString(fieldXml, &fieldJson, "ui/FieldNode.csd").empty());
+    const auto fieldFont = fieldJson.find("\"FontSize\": 24");
+    const auto fieldSize = fieldJson.find("\"IsCustomSize\": true");
+    const auto fieldLabel = fieldJson.find("\"LabelText\": \"\"");
+    const auto fieldHint = fieldJson.find("\"PlaceHolderText\": \"hint\"");
+    const auto fieldMax = fieldJson.find("\"MaxLengthText\": 10");
+    assert(fieldFont != std::string::npos && fieldSize != std::string::npos);
+    assert(fieldLabel != std::string::npos && fieldHint != std::string::npos);
+    assert(fieldMax != std::string::npos);
+    assert(fieldFont < fieldSize && fieldSize < fieldLabel);
+    assert(fieldLabel < fieldHint && fieldHint < fieldMax);
     // ProjectNode .csd -> .json rewrite
     assert(outJson.find("\"Path\": \"ui/common/SubNode.json\"") != std::string::npos);
     // Animation / EasingData / TextureFrameData / AnimationInfoData
