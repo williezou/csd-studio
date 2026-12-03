@@ -28,6 +28,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
@@ -1587,12 +1588,38 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
         auto* btnBrowse = new QPushButton(QStringLiteral("…"), fileRow);
         btnBrowse->setFixedWidth(26);
-        connect(btnBrowse, &QPushButton::clicked, this, [this, applySpinePath]() {
+        connect(btnBrowse, &QPushButton::clicked, this, [this, applySpinePath, originalPath]() {
             if (!doc_) return;
+            // The native macOS panel spends its first open enumerating the start
+            // folder; pointing it at a big tree like res/ makes that noticeably
+            // slower. Prefer, in order: the skeleton's own folder, the folder used
+            // last time, then res/ and finally the cocosstudio source tree.
+            static const char* const kLastSpineDirKey = "ui/lastSpineSkeletonDir";
+            QString startDir;
+            if (!originalPath.isEmpty()) {
+                const auto resolved = paths_.resolveAsset(originalPath.toStdString());
+                if (!resolved.empty()) {
+                    const QString dir = pathToQString(resolved.parent_path());
+                    if (QFileInfo(dir).isDir()) startDir = dir;
+                }
+            }
+            if (startDir.isEmpty()) {
+                const QString lastDir =
+                    QSettings().value(QLatin1String(kLastSpineDirKey)).toString();
+                if (!lastDir.isEmpty() && QFileInfo(lastDir).isDir()) startDir = lastDir;
+            }
+            if (startDir.isEmpty()) startDir = pathToQString(paths_.csbRoot());
+            if (startDir.isEmpty() || !QFileInfo(startDir).isDir()) {
+                startDir = pathToQString(paths_.csdRoot());
+            }
+            // Also offer "all files": Spine exports occasionally use unusual names,
+            // and a wrongly greyed-out entry is worse than a clear load error.
             const QString chosen = QFileDialog::getOpenFileName(
-                this, QStringLiteral("选择 Spine 骨架 JSON"), pathToQString(paths_.csdRoot()),
-                QStringLiteral("Spine Skeleton (*.json)"));
+                this, QStringLiteral("选择 Spine 骨架 JSON"), startDir,
+                QStringLiteral("Spine 骨架 (*.json);;所有文件 (*)"));
             if (chosen.isEmpty()) return;
+            QSettings().setValue(QLatin1String(kLastSpineDirKey),
+                                 QFileInfo(chosen).absolutePath());
             applySpinePath(QString::fromStdString(paths_.toRelativeAssetPath(pathFromQString(chosen))));
         });
         fileLayout->addWidget(fileEdit, 1);

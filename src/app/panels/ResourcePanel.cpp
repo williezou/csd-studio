@@ -1035,6 +1035,10 @@ void ResourcePanel::createModels() {
         QStringLiteral("*.plist"),
         QStringLiteral("*.fnt"),
         QStringLiteral("*.ttf"),
+        // Spine skeletons / atlases: visible so they can be dragged onto a Spine
+        // node's skeleton field (the atlas sits next to the JSON by convention).
+        QStringLiteral("*.json"),
+        QStringLiteral("*.atlas"),
     });
     fsModel_->setNameFilterDisables(false);
 
@@ -1377,7 +1381,8 @@ void ResourcePanel::createFolder(const QString& targetDir) {
 void ResourcePanel::importResources(const QString& targetDir) {
     const QStringList files = QFileDialog::getOpenFileNames(
         this, QStringLiteral("导入资源"), targetDir,
-        QStringLiteral("支持资源 (*.png *.jpg *.jpeg *.plist *.fnt *.ttf *.csd *.csi);;所有文件 (*)"));
+        QStringLiteral("支持资源 (*.png *.jpg *.jpeg *.plist *.fnt *.ttf *.csd *.csi "
+                       "*.json *.atlas);;所有文件 (*)"));
     if (files.isEmpty()) return;
 
     int imported = 0;
