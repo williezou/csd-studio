@@ -10,7 +10,7 @@ class CsdJsonSerializer {
 public:
     // Serializes `xmlFileName` (.csd) to `jsonFileName` (.json).
     // `csdRoot` and `resRoot` are optional workspace directories used to compute
-    // relative paths in `UsedResources` and inspect particle .plist / .fnt textures.
+    // the relative paths listed in `UsedResources`.
     // Returns empty string on success, or an error description on failure.
     std::string serializeFile(const std::string& xmlFileName,
                               const std::string& jsonFileName,

@@ -40,6 +40,10 @@ public:
 
     bool openCsdFile(const QString& filePath);
 
+    // Reopens the CSD tabs that were open when the editor last quit (and their
+    // active tab). Files that no longer exist are skipped.
+    void restoreSessionDocuments();
+
     // Debug/automation helpers (used by --smoke-select / --smoke-create)
     bool selectNodeByName(const QString& nodeName);
     bool createNodeForSmoke(const QString& ctype);

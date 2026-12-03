@@ -1318,10 +1318,11 @@ void testCsdJsonSerializerAndBatchJson() {
     const std::string err = jsonSer.serializeXmlString(csdXml, &outJson, "ui/dialog/DemoLayer.csd");
     assert(err.empty());
 
-    // Top-level metadata and inner GameProjectData wrapper
+    // Top-level metadata and inner GameFileData wrapper
     assert(outJson.find("\"ID\": \"11111111-2222-3333-4444-555555555555\"") != std::string::npos);
     assert(outJson.find("\"Type\": \"Layer\"") != std::string::npos);
-    assert(outJson.find("\"ctype\": \"GameProjectData\"") != std::string::npos);
+    assert(outJson.find("\"ctype\": \"GameFileData\"") != std::string::npos);
+    assert(outJson.find("GameProjectData") == std::string::npos);
     // Root ctype mapped from GameLayerObjectData -> LayerObjectData
     assert(outJson.find("\"ctype\": \"LayerObjectData\"") != std::string::npos);
     assert(outJson.find("GameLayerObjectData") == std::string::npos);
@@ -1335,6 +1336,13 @@ void testCsdJsonSerializerAndBatchJson() {
     assert(outJson.find("\"Src\": 1") != std::string::npos);
     assert(outJson.find("\"Dst\": 771") != std::string::npos);
     assert(outJson.find("\"ButtonText\": \"\"") != std::string::npos);
+    // Properties are emitted in Cocos Studio's canonical order (IconVisible comes
+    // before Tag), so re-exporting an untouched CSD does not reorder git diffs.
+    const auto iconPos = outJson.find("\"IconVisible\": false");
+    const auto tagPos = outJson.find("\"Tag\": 3");
+    assert(iconPos != std::string::npos);
+    assert(tagPos != std::string::npos);
+    assert(iconPos < tagPos);
     // ProjectNode .csd -> .json rewrite
     assert(outJson.find("\"Path\": \"ui/common/SubNode.json\"") != std::string::npos);
     // Animation / EasingData / TextureFrameData / AnimationInfoData

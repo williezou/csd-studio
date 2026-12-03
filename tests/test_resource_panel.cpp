@@ -100,6 +100,7 @@ int main(int argc, char* argv[]) {
     check(writeFile(root.filePath(QStringLiteral("b.csd"))), "write b.csd");
     check(writeFile(root.filePath(QStringLiteral("b.txt"))), "write b.txt");
     check(writeFile(root.filePath(QStringLiteral("sub/x.png"))), "write sub/x.png");
+    check(writeFile(root.filePath(QStringLiteral("sub/base.csd"))), "write sub/base.csd");
 
     csdstudio::app::ResourcePanel panel;
     panel.resize(360, 640);
@@ -132,6 +133,21 @@ int main(int argc, char* argv[]) {
         filterEdit->clear();
         check(waitFor([&]() { return model->rowCount(view->rootIndex()) == 3; }),
               "clearing the filter restores all rows");
+
+        // A search must also find CSDs nested in sub-folders, and clearing it must
+        // put the tree back on the mounted workspace instead of the filesystem root.
+        filterEdit->setText(QStringLiteral("base.csd"));
+        check(waitFor([&]() {
+                  const int subRow = rowForName(model, view->rootIndex(), QStringLiteral("sub"));
+                  if (subRow < 0) return false;
+                  const QModelIndex subIndex =
+                      model->index(subRow, 0, view->rootIndex());
+                  return rowForName(model, subIndex, QStringLiteral("base.csd")) >= 0;
+              }),
+              "text filter finds a CSD inside a sub-folder");
+        filterEdit->clear();
+        check(waitFor([&]() { return model->rowCount(view->rootIndex()) == 3; }),
+              "clearing a nested search returns to the workspace root");
     }
     check(view->selectionMode() == QAbstractItemView::ExtendedSelection,
           "resource tree supports multi-selection");

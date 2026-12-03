@@ -51,6 +51,13 @@ protected:
 
 private:
     void createModels();
+    // Applies the search box text and keeps the tree rooted at the mounted
+    // workspace. Filtering can invalidate the view's proxy root index, which used
+    // to make the panel jump to the filesystem root when the text was cleared.
+    void applyFilterText(const QString& text);
+    // Re-maps the mounted workspace (or an ancestor proxy index) to the view root
+    // after the filter/model changed.
+    void syncTreeRootIndex();
     // Rebuilds the file-system model from scratch. QFileSystemModel relies on its
     // watcher to refresh folders and has no public "rescan" API, so re-creating it is
     // the only reliable way to pick up changes the watcher missed.

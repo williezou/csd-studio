@@ -11,6 +11,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -273,69 +274,6 @@ std::string replaceExtension(const std::string& p, const std::string& newExt) {
     return p.substr(0, dot) + newExt;
 }
 
-std::string readTextFileIfExists(const std::string& relPath,
-                                 const std::string& csdRoot,
-                                 const std::string& resRoot) {
-    std::error_code ec;
-    for (const std::string& root : {resRoot, csdRoot}) {
-        if (root.empty()) continue;
-        const fs::path candidate = fs::u8path(root) / fs::u8path(relPath);
-        if (fs::is_regular_file(candidate, ec)) {
-            std::ifstream ifs(candidate, std::ios::binary);
-            if (ifs) {
-                return std::string((std::istreambuf_iterator<char>(ifs)),
-                                   std::istreambuf_iterator<char>());
-            }
-        }
-    }
-    return {};
-}
-
-// Extracts <key>textureFileName</key><string>...</string> from a particle .plist.
-std::string extractParticleTexture(const std::string& relPlistPath,
-                                   const std::string& csdRoot,
-                                   const std::string& resRoot) {
-    const std::string text = readTextFileIfExists(relPlistPath, csdRoot, resRoot);
-    if (text.empty()) return {};
-    const std::string keyTag = "<key>textureFileName</key>";
-    const size_t keyPos = text.find(keyTag);
-    if (keyPos == std::string::npos) return {};
-    const size_t strStart = text.find("<string>", keyPos + keyTag.size());
-    if (strStart == std::string::npos) return {};
-    const size_t contentStart = strStart + 8;
-    const size_t strEnd = text.find("</string>", contentStart);
-    if (strEnd == std::string::npos) return {};
-    std::string texName = text.substr(contentStart, strEnd - contentStart);
-    if (texName.empty()) return {};
-    const std::string dir = dirnamePosix(relPlistPath);
-    return dir.empty() ? texName : (dir + "/" + texName);
-}
-
-// Extracts `page id=... file="..."` from a BMFont .fnt file.
-std::vector<std::string> extractFntTextures(const std::string& relFntPath,
-                                            const std::string& csdRoot,
-                                            const std::string& resRoot) {
-    std::vector<std::string> results;
-    const std::string text = readTextFileIfExists(relFntPath, csdRoot, resRoot);
-    if (text.empty()) return results;
-    const std::string dir = dirnamePosix(relFntPath);
-    std::istringstream iss(text);
-    std::string line;
-    while (std::getline(iss, line)) {
-        if (line.rfind("page ", 0) != 0) continue;
-        const size_t pos = line.find("file=\"");
-        if (pos == std::string::npos) continue;
-        const size_t start = pos + 6;
-        const size_t end = line.find('"', start);
-        if (end == std::string::npos) continue;
-        std::string tex = line.substr(start, end - start);
-        if (!tex.empty()) {
-            results.push_back(dir.empty() ? tex : (dir + "/" + tex));
-        }
-    }
-    return results;
-}
-
 const std::unordered_set<std::string>& droppedNodeAttrs() {
     static const std::unordered_set<std::string> s = {
         "CanEdit", "Visible", "ColorAngle",
@@ -347,6 +285,7 @@ const std::unordered_set<std::string>& droppedNodeAttrs() {
 const std::unordered_set<std::string>& intNodeAttrs() {
     static const std::unordered_set<std::string> s = {
         "ActionTag", "Tag", "Alpha", "FontSize", "MaxLengthText",
+        "CharWidth", "CharHeight", "ZOrder",
         "Scale9Width", "Scale9Height", "Scale9OriginX", "Scale9OriginY",
         "BackColorAlpha", "ComboBoxIndex", "ScrollDirectionType",
         "Percent", "ProgressInfo", "DirectionType", "HorizontalType", "VerticalType",
@@ -375,7 +314,7 @@ const std::unordered_set<std::string>& floatNodeAttrs() {
         "LeftMargin", "RightMargin", "TopMargin", "BottomMargin",
         "RotationSkewX", "RotationSkewY",
         "ShadowOffsetX", "ShadowOffsetY",
-        "InnerActionSpeed", "Volume",
+        "InnerActionSpeed", "Volume", "Length",
     };
     return s;
 }
@@ -471,6 +410,81 @@ JsonValue convertFileDataElem(const tinyxml2::XMLElement* elem, bool rewriteCsdT
     return obj;
 }
 
+// Cocos Studio writes node properties in a fixed order, not in CSD attribute
+// order. Emitting the canonical order keeps "export JSON" byte-identical to the
+// editor's own output, so exporting an untouched CSD leaves the file unchanged.
+// Derived from the official 3.10 JSON exports (all observed key sequences are
+// consistent with this total order).
+int nodePropertyRank(const std::string& key) {
+    static const char* const kOrder[] = {
+        "IsCustomSize", "FontSize", "ButtonText", "TextColor",
+        "DisabledFileData", "PressedFileData", "NormalFileData",
+        "NormalBackFileData", "PressedBackFileData", "DisableBackFileData",
+        "NodeNormalFileData", "NodeDisableFileData", "BackGroundData",
+        "ProgressBarData", "BallNormalData", "BallPressedData", "BallDisabledData",
+        "ImageFileData",
+        "FlipX", "FlipY",
+        "ClipAble", "BackColorAlpha",
+        "FileData", "BlendFunc",
+        "ComboBoxIndex",
+        "SingleColor", "FirstColor", "EndColor", "ColorVector",
+        "Scale9Enable", "Scale9OriginX", "Scale9OriginY", "Scale9Width", "Scale9Height",
+        "CharWidth", "CharHeight", "LabelText", "FontResource", "LabelBMFontFile_CNB",
+        "HorizontalAlignmentType", "VerticalAlignmentType",
+        "OutlineSize", "OutlineColor", "OutlineEnabled",
+        "ShadowColor", "ShadowOffsetX", "ShadowOffsetY", "ShadowEnabled",
+        "TouchEnable", "StartChar", "LabelAtlasFileImage_CNB",
+        "StretchWidthEnable", "StretchHeightEnable", "InnerActionSpeed",
+        "AnchorPoint", "Position", "Scale", "RotationSkewX", "RotationSkewY",
+        "CColor", "IconVisible",
+        "PositionPercentXEnabled", "PositionPercentYEnabled", "PrePosition",
+        "PercentWidthEnable", "PercentHeightEnable",
+        "PercentWidthEnabled", "PercentHeightEnabled",
+        "PreSize", "HorizontalEdge", "VerticalEdge",
+        "LeftMargin", "RightMargin", "TopMargin", "BottomMargin",
+        "Tag", "Children", "ActionTag", "Size", "VisibleForFrame", "Alpha",
+        "Name", "ctype",
+    };
+    static const std::unordered_map<std::string, int> kRanks = [] {
+        std::unordered_map<std::string, int> ranks;
+        for (int i = 0; i < static_cast<int>(sizeof(kOrder) / sizeof(kOrder[0])); ++i) {
+            ranks.emplace(kOrder[i], i * 10);
+        }
+        return ranks;
+    }();
+    const auto it = kRanks.find(key);
+    if (it != kRanks.end()) return it->second;
+    // Widget attributes we have no canonical sample for sit with the other
+    // type-specific properties, right before the common transform block.
+    return 535;
+}
+
+void sortNodeProperties(JsonValue& obj, const std::string& ctype) {
+    if (ctype == "SkeletonNodeObjectData" || ctype == "BoneNodeObjectData") {
+        // Legacy Cocos Studio 1.x particle/skeleton node: its editor wrote a
+        // different property order from the 3.10 node writer.
+        static const std::unordered_map<std::string, int> kLegacyRanks = {
+            {"Length", 0}, {"Position", 1}, {"Scale", 2},
+            {"RotationSkewX", 3}, {"RotationSkewY", 4}, {"CColor", 5},
+            {"BlendFunc", 6}, {"Tag", 7}, {"Children", 8}, {"ActionTag", 9},
+            {"ZOrder", 10}, {"Size", 11}, {"Name", 12}, {"ctype", 13},
+        };
+        auto rank = [](const std::string& key) {
+            const auto it = kLegacyRanks.find(key);
+            return it == kLegacyRanks.end() ? 100 : it->second;
+        };
+        std::stable_sort(obj.objectVal.begin(), obj.objectVal.end(),
+                         [&rank](const auto& a, const auto& b) {
+                             return rank(a.first) < rank(b.first);
+                         });
+        return;
+    }
+    std::stable_sort(obj.objectVal.begin(), obj.objectVal.end(),
+                     [](const auto& a, const auto& b) {
+                         return nodePropertyRank(a.first) < nodePropertyRank(b.first);
+                     });
+}
+
 JsonValue convertNode(const tinyxml2::XMLElement* elem, bool isRoot) {
     std::string ctype = elem->Attribute("ctype") ? elem->Attribute("ctype") : "";
     if (isRoot) {
@@ -549,6 +563,7 @@ JsonValue convertNode(const tinyxml2::XMLElement* elem, bool isRoot) {
 
     obj.set("Name", JsonValue::makeString(elem->Attribute("Name") ? elem->Attribute("Name") : ""));
     obj.set("ctype", JsonValue::makeString(ctype));
+    sortNodeProperties(obj, ctype);
     return obj;
 }
 
@@ -688,15 +703,11 @@ void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
             if (endsWith(path, ".csd")) {
                 addPath(replaceExtension(path, ".json"));
             } else {
+                // Cocos Studio lists exactly the path written in the CSD. Particle
+                // texture pages and BMFont page images are resolved by the runtime
+                // from the .plist / .fnt, so adding them here would make an
+                // unchanged CSD export differ from the editor's own output.
                 addPath(path);
-                if (endsWith(path, ".plist")) {
-                    const std::string tex = extractParticleTexture(path, csdRoot, resRoot);
-                    if (!tex.empty()) addPath(tex);
-                } else if (endsWith(path, ".fnt")) {
-                    for (const std::string& tex : extractFntTextures(path, csdRoot, resRoot)) {
-                        addPath(tex);
-                    }
-                }
             }
         } else if ((type == "Default" || type == "Image") && !path.empty()) {
             addPath(path);
@@ -789,7 +800,7 @@ std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
         usedResources.arrayVal.push_back(JsonValue::makeString(r));
     }
     innerContent.set("UsedResources", std::move(usedResources));
-    innerContent.set("ctype", JsonValue::makeString("GameProjectData"));
+    innerContent.set("ctype", JsonValue::makeString("GameFileData"));
 
     JsonValue outerContent = JsonValue::makeObject();
     outerContent.set("Content", std::move(innerContent));
@@ -804,7 +815,8 @@ std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
     std::string rendered;
     rendered.reserve(xmlContent.size() * 2);
     writeJsonValue(root, rendered, 0);
-    rendered.push_back('\n');
+    // Cocos Studio writes no newline after the closing brace; matching that keeps
+    // exports of unchanged CSD files byte-identical.
     *outJson = std::move(rendered);
     return {};
 }

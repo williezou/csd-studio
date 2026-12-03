@@ -4,6 +4,7 @@
 #include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -1036,10 +1037,25 @@ void ResourcePanel::createModels() {
     }
 
     if (filterEdit_) {
-        connect(filterEdit_, &QLineEdit::textChanged, proxyModel_,
-                &QSortFilterProxyModel::setFilterFixedString);
-        proxyModel_->setFilterFixedString(filterEdit_->text());
+        connect(filterEdit_, &QLineEdit::textChanged, this,
+                [this](const QString& text) { applyFilterText(text); });
+        applyFilterText(filterEdit_->text());
     }
+    // Directories primed by applyFilterText load asynchronously; expand them as they
+    // arrive so matching rows deep in the workspace become visible.
+    connect(fsModel_, &QFileSystemModel::directoryLoaded, this, [this](const QString& dir) {
+        if (!filterEdit_ || filterEdit_->text().trimmed().isEmpty()) return;
+        if (!treeView_ || !proxyModel_ || !treeModel_ || !fsModel_) return;
+        const QModelIndex src = fsModel_->index(dir);
+        if (!src.isValid()) return;
+        const QModelIndex proxy = proxyModel_->mapFromSource(src);
+        if (!proxy.isValid()) return;
+        const QModelIndex viewIdx = treeModel_->mapFromSource(proxy);
+        if (viewIdx.isValid()) treeView_->expand(viewIdx);
+        // The root row only becomes filter-accepted once its matching descendants
+        // are loaded, so remap it now that this directory arrived.
+        syncTreeRootIndex();
+    });
     // The view owns a fresh selection model after setModel(), so re-wire the
     // preview to it every time the models are re-created.
     connect(treeView_->selectionModel(), &QItemSelectionModel::currentChanged, this,
@@ -1056,6 +1072,67 @@ void ResourcePanel::createModels() {
                 const QString path = treeModel_->filePathForIndex(current);
                 if (!path.isEmpty()) updatePreviewForPath(path);
             });
+}
+
+void ResourcePanel::applyFilterText(const QString& text) {
+    if (!treeView_ || !proxyModel_ || !fsModel_ || !treeModel_) return;
+    const QString needle = text.trimmed();
+    if (!needle.isEmpty() && !rootPath_.isEmpty()) {
+        // QFileSystemModel loads directories lazily, and the recursive proxy filter
+        // can only inspect rows that were already read. Prime the ancestors of every
+        // match so a search also reaches CSDs in folders the user never expanded.
+        QStringList scanDirs{rootPath_};
+        QDirIterator dirIt(rootPath_, QDir::Dirs | QDir::NoDotAndDotDot,
+                           QDirIterator::Subdirectories);
+        while (dirIt.hasNext()) scanDirs.append(dirIt.next());
+
+        QSet<QString> loadDirs;
+        const QString cleanRoot = QDir::cleanPath(rootPath_);
+        for (const QString& dir : scanDirs) {
+            QDirIterator fileIt(dir, QDir::Files | QDir::NoDotAndDotDot);
+            bool matched = false;
+            while (fileIt.hasNext()) {
+                if (QFileInfo(fileIt.next()).fileName().contains(needle, Qt::CaseInsensitive)) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) continue;
+            QString current = QDir::cleanPath(dir);
+            while (current == cleanRoot ||
+                   (!cleanRoot.isEmpty() &&
+                    current.startsWith(cleanRoot + QLatin1Char('/')))) {
+                if (loadDirs.contains(current)) break;
+                loadDirs.insert(current);
+                if (current == cleanRoot) break;
+                current = QFileInfo(current).absolutePath();
+            }
+        }
+        for (const QString& dir : loadDirs) {
+            const QModelIndex idx = fsModel_->index(dir);
+            if (idx.isValid()) fsModel_->fetchMore(idx);
+        }
+    }
+    proxyModel_->setFilterFixedString(text);
+    syncTreeRootIndex();
+}
+
+void ResourcePanel::syncTreeRootIndex() {
+    if (!treeView_ || !proxyModel_ || !fsModel_ || !treeModel_) return;
+    // Recompute the root index after every filter change: QSortFilterProxyModel
+    // invalidates the mapped root when the root row itself stops matching, and an
+    // invalid root makes QTreeView show the whole filesystem ("/" on macOS).
+    const QModelIndex srcRoot = fsModel_->index(rootPath_);
+    const QModelIndex proxyRoot =
+        srcRoot.isValid() ? proxyModel_->mapFromSource(srcRoot) : QModelIndex();
+    const QModelIndex viewRoot =
+        proxyRoot.isValid() ? treeModel_->mapFromSource(proxyRoot) : QModelIndex();
+    treeView_->setRootIndex(viewRoot);
+    const QString needle = filterEdit_ ? filterEdit_->text().trimmed() : QString();
+    // Reveal matches nested deep in the workspace while a filter is active.
+    if (viewRoot.isValid() && !needle.isEmpty()) {
+        treeView_->expandRecursively(viewRoot);
+    }
 }
 
 QString ResourcePanel::selectedFilePath() const {
@@ -1140,8 +1217,8 @@ void ResourcePanel::rebuildModel() {
     fsModel_ = nullptr;
     createModels();
 
-    const QModelIndex srcRoot = fsModel_->setRootPath(rootPath_);
-    treeView_->setRootIndex(treeModel_->mapFromSource(proxyModel_->mapFromSource(srcRoot)));
+    fsModel_->setRootPath(rootPath_);
+    syncTreeRootIndex();
     restoreViewState(expandedPaths, currentPath);
 
     // A fresh model populates directories asynchronously, so saved indexes may not

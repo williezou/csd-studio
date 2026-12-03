@@ -4,6 +4,7 @@
 #include <QFileInfo>
 #include <QIcon>
 #include <QMouseEvent>
+#include <QSettings>
 #include <QStringList>
 #include <QTimer>
 #include <cstdio>
@@ -40,6 +41,16 @@ int main(int argc, char* argv[]) {
         repoRoot = csdstudio::core::WorkspacePaths::detectProjectRoot(std::filesystem::current_path());
     }
     csdstudio::core::WorkspacePaths paths(repoRoot);
+
+    // No project detected next to the executable: fall back to the directory the
+    // user mounted last time instead of asking again on every launch.
+    if (paths.csdRoot().empty()) {
+        const QString lastDir =
+            QSettings().value(QStringLiteral("workspace/lastCocosStudioDir")).toString();
+        if (!lastDir.isEmpty() && QDir(lastDir).exists()) {
+            paths.setCsdRoot(csdstudio::pathFromQString(lastDir));
+        }
+    }
 
     // Terminal-only workspace audit: prints every missing resource reference and exits.
     for (int i = 1; i < argc; ++i) {
@@ -93,6 +104,7 @@ int main(int argc, char* argv[]) {
     double smokeSkewY = 0.0;
     int smokeAtlasClickRow = -1;
     QString smokeImageViewer;  // --smoke-image-viewer <path>: open an image and verify
+    bool openedFromCommandLine = false;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == QLatin1String("--smoke-screenshot") && i + 1 < argc) {
@@ -147,6 +159,7 @@ int main(int argc, char* argv[]) {
                     arg.endsWith(QLatin1String(".csi"), Qt::CaseInsensitive)) &&
                    QFileInfo::exists(arg)) {
             win.openCsdFile(arg);
+            openedFromCommandLine = true;
         }
     }
 
@@ -179,6 +192,10 @@ int main(int argc, char* argv[]) {
         !smokePreviewDevice.isEmpty() || !smokeExportCsbDir.isEmpty()) {
         app.setProperty("csdstudioSmoke", true);
     }
+
+    // Reopen the CSD tabs from the previous session unless this launch already
+    // opened files from the command line (or is an automated smoke run).
+    if (!openedFromCommandLine) win.restoreSessionDocuments();
 
     if (!smokePreviewDevice.isEmpty()) {
         QTimer::singleShot(250, &win, [&win, smokePreviewDevice]() {

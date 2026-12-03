@@ -93,8 +93,15 @@ public:
         swatch_->setToolTip(QStringLiteral("点击打开取色器"));
         connect(swatch_, &QPushButton::clicked, this, [this]() {
             if (!hexEdit_ || !swatch_) return;
-            const QColor picked = QColorDialog::getColor(
-                QColor(current_.r, current_.g, current_.b), this, QStringLiteral("选择颜色"));
+            // Use Qt's own dialog rather than the platform picker: the macOS native
+            // panel has no numeric R/G/B fields, and artists often need to type a
+            // value copied from a design document.
+            QColorDialog dialog(QColor(current_.r, current_.g, current_.b), this);
+            dialog.setWindowTitle(QStringLiteral("选择颜色"));
+            dialog.setOption(QColorDialog::DontUseNativeDialog, true);
+            dialog.setOption(QColorDialog::ShowAlphaChannel, false);
+            if (dialog.exec() != QDialog::Accepted) return;
+            const QColor picked = dialog.selectedColor();
             if (!picked.isValid()) return;
             setColor({static_cast<uint8_t>(picked.red()),
                       static_cast<uint8_t>(picked.green()),

@@ -55,6 +55,9 @@ namespace {
 constexpr int kDockLayoutVersion = 1;
 const char* const kSettingsGeometryKey = "ui/windowGeometry";
 const char* const kSettingsLayoutKey = "ui/windowLayout";
+const char* const kSettingsWorkspaceKey = "workspace/lastCocosStudioDir";
+const char* const kSettingsOpenFilesKey = "session/openFiles";
+const char* const kSettingsActiveFileKey = "session/activeFile";
 
 } // namespace
 
@@ -862,6 +865,30 @@ bool MainWindow::openCsdFile(const QString& filePath) {
 
     outputPanel_->setLintIssues(QFileInfo(cleanPath).fileName(), issues);
     return true;
+}
+
+void MainWindow::restoreSessionDocuments() {
+    if (QCoreApplication::instance() &&
+        QCoreApplication::instance()->property("csdstudioSmoke").toBool()) {
+        return; // --smoke-* runs must not reopen files from the user's last session
+    }
+    QSettings settings;
+    const QStringList files = settings.value(QLatin1String(kSettingsOpenFilesKey)).toStringList();
+    const QString activePath = settings.value(QLatin1String(kSettingsActiveFileKey)).toString();
+    const QString activeCanonical = QFileInfo(activePath).canonicalFilePath();
+    for (const QString& filePath : files) {
+        if (filePath.isEmpty() || !QFileInfo::exists(filePath)) continue;
+        openCsdFile(filePath);
+    }
+    // Select the remembered tab last: every openCsdFile() call above switches to
+    // the tab it just created.
+    if (activeCanonical.isEmpty()) return;
+    for (size_t i = 0; i < documents_.size(); ++i) {
+        if (QFileInfo(documents_[i]->filePath()).canonicalFilePath() == activeCanonical) {
+            docTabBar_->setCurrentIndex(static_cast<int>(i));
+            break;
+        }
+    }
 }
 
 bool MainWindow::openCsiFile(const QString& filePath) {
@@ -1781,6 +1808,7 @@ void MainWindow::onChangeWorkspaceDir() {
         pathToQString(paths_.csdRoot()));
     if (dir.isEmpty()) return;
     paths_.setCsdRoot(pathFromQString(dir));
+    QSettings().setValue(QLatin1String(kSettingsWorkspaceKey), dir);
     assetCache_->setWorkspacePaths(paths_);
     inspectorPanel_->setWorkspacePaths(paths_);
     if (timelinePanel_) timelinePanel_->setWorkspacePaths(paths_);
@@ -2813,6 +2841,27 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
     event->accept();
     saveLayoutToSettings(); // remember the user's customised dock layout for the next session
+    if (!(QCoreApplication::instance() &&
+          QCoreApplication::instance()->property("csdstudioSmoke").toBool())) {
+        // Remember the mounted project and the open CSD tabs for the next launch.
+        QSettings settings;
+        QStringList openFiles;
+        for (const auto& doc : documents_) {
+            const QString path = QFileInfo(doc->filePath()).absoluteFilePath();
+            if (!path.isEmpty()) openFiles.append(path);
+        }
+        settings.setValue(QLatin1String(kSettingsOpenFilesKey), openFiles);
+        if (EditorDocument* active = activeDocument()) {
+            settings.setValue(QLatin1String(kSettingsActiveFileKey),
+                              QFileInfo(active->filePath()).absoluteFilePath());
+        } else {
+            settings.remove(QLatin1String(kSettingsActiveFileKey));
+        }
+        if (!paths_.csdRoot().empty()) {
+            settings.setValue(QLatin1String(kSettingsWorkspaceKey),
+                              pathToQString(paths_.csdRoot()));
+        }
+    }
 }
 
 } // namespace csdstudio::app
