@@ -378,14 +378,20 @@ JsonValue convertXyElem(const tinyxml2::XMLElement* elem) {
     return obj;
 }
 
-JsonValue convertScaleElem(const tinyxml2::XMLElement* elem) {
+JsonValue convertScaleElem(const tinyxml2::XMLElement* elem, bool omitZero = false) {
     JsonValue obj = JsonValue::makeObject();
-    if (const char* sx = elem->Attribute("ScaleX")) {
-        obj.set("ScaleX", JsonValue::makeDouble(parseDouble(sx, 0.0)));
-    }
-    if (const char* sy = elem->Attribute("ScaleY")) {
-        obj.set("ScaleY", JsonValue::makeDouble(parseDouble(sy, 0.0)));
-    }
+    const auto addComponent = [&](const char* name) {
+        const char* raw = elem->Attribute(name);
+        if (!raw) return;
+        const double value = parseDouble(raw, 0.0);
+        // Cocos Studio omits zero-valued <ColorVector> components. Emitting
+        // "ScaleY": 0.0 would also change the runtime color transform (a zero
+        // factor blanks the vector), so preserve the editor's omission.
+        if (omitZero && value == 0.0) return;
+        obj.set(name, JsonValue::makeDouble(value));
+    };
+    addComponent("ScaleX");
+    addComponent("ScaleY");
     return obj;
 }
 
@@ -581,7 +587,7 @@ JsonValue convertNode(const tinyxml2::XMLElement* elem, bool isRoot) {
         } else if (xys.count(tag)) {
             obj.set(tag, convertXyElem(child));
         } else if (scales.count(tag)) {
-            obj.set(tag, convertScaleElem(child));
+            obj.set(tag, convertScaleElem(child, tag == "ColorVector"));
         } else if (tag == "BlendFunc") {
             obj.set(tag, convertBlendFuncElem(child));
         } else if (files.count(tag)) {
@@ -736,6 +742,23 @@ std::string extractParticleTexture(const std::string& relPlistPath, const std::s
                                    const std::string& resRoot) {
     const std::string text = readTextFileIfExists(relPlistPath, csdRoot, resRoot);
     if (text.empty()) return {};
+    // A plist that embeds its texture (non-empty textureImageData) does not need
+    // the external textureFileName, and Cocos Studio leaves it out of
+    // UsedResources. Listing it anyway introduces a phantom resource diff.
+    const std::string imageKey = "<key>textureImageData</key>";
+    const size_t imageKeyPos = text.find(imageKey);
+    if (imageKeyPos != std::string::npos) {
+        const size_t imageStart = text.find("<string>", imageKeyPos + imageKey.size());
+        if (imageStart != std::string::npos) {
+            const size_t dataStart = imageStart + 8;
+            const size_t dataEnd = text.find("</string>", dataStart);
+            if (dataEnd != std::string::npos &&
+                text.substr(dataStart, dataEnd - dataStart).find_first_not_of(" \t\r\n") !=
+                    std::string::npos) {
+                return {};
+            }
+        }
+    }
     const std::string keyTag = "<key>textureFileName</key>";
     const size_t keyPos = text.find(keyTag);
     if (keyPos == std::string::npos) return {};
@@ -830,6 +853,34 @@ void collectResourcesRecursive(const tinyxml2::XMLElement* elem,
     }
 }
 
+// Cocos Studio orders UsedResources case-insensitively, but sorts punctuation
+// (notably '_') before digits: "Buildings_feijizhizaochang.plist" comes before
+// "Buildings1.plist". A plain case-insensitive byte sort does the opposite and
+// reorders the whole array every time a CSD is re-exported, so match the
+// editor's symbol < digit < letter ranking (verified against the WW3 project's
+// 3000+ existing exports).
+int resourcePathCharClass(unsigned char c) {
+    if (c >= '0' && c <= '9') return 1;
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return 2;
+    if (c >= 0x80) return 2; // UTF-8 continuation/lead bytes sort with letters
+    return 0;
+}
+
+bool resourcePathLess(const std::string& a, const std::string& b) {
+    const size_t common = std::min(a.size(), b.size());
+    for (size_t i = 0; i < common; ++i) {
+        const unsigned char ca = static_cast<unsigned char>(a[i]);
+        const unsigned char cb = static_cast<unsigned char>(b[i]);
+        const int classA = resourcePathCharClass(ca);
+        const int classB = resourcePathCharClass(cb);
+        if (classA != classB) return classA < classB;
+        const unsigned char la = static_cast<unsigned char>(std::tolower(ca));
+        const unsigned char lb = static_cast<unsigned char>(std::tolower(cb));
+        if (la != lb) return la < lb;
+    }
+    return a.size() < b.size();
+}
+
 } // namespace
 
 std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
@@ -918,17 +969,11 @@ std::string CsdJsonSerializer::serializeXmlString(const std::string& xmlContent,
     std::set<std::string> resSet;
     collectResourcesRecursive(contentElem, jsonDir, csdRoot, resRoot, resSet,
                               legacyContentFormat);
-    // The editor sorts UsedResources case-insensitively; a byte-wise sort would
-    // reorder mixed-case paths (e.g. building/AC130.json vs building/activity.json).
+    // The editor sorts UsedResources case-insensitively with punctuation before
+    // digits; a byte-wise sort would reorder mixed-case paths and such names as
+    // "Buildings_feijizhizaochang" vs "Buildings1".
     std::vector<std::string> sortedResources(resSet.begin(), resSet.end());
-    std::stable_sort(sortedResources.begin(), sortedResources.end(),
-                     [](const std::string& a, const std::string& b) {
-                         return std::lexicographical_compare(
-                             a.begin(), a.end(), b.begin(), b.end(),
-                             [](unsigned char x, unsigned char y) {
-                                 return std::tolower(x) < std::tolower(y);
-                             });
-                     });
+    std::stable_sort(sortedResources.begin(), sortedResources.end(), resourcePathLess);
     JsonValue usedResources = JsonValue::makeArray();
     for (const std::string& r : sortedResources) {
         usedResources.arrayVal.push_back(JsonValue::makeString(r));
@@ -984,6 +1029,26 @@ std::string CsdJsonSerializer::serializeFile(const std::string& xmlFileName,
                                                fs::u8path(xmlFileName).filename().u8string());
     if (!err.empty()) {
         return err + " in: " + xmlFileName;
+    }
+
+    // Preserve the line endings of an existing export: Cocos Studio 2.x wrote
+    // JSON with CRLF, 3.x uses LF. New files keep LF, but re-exporting a 2.x
+    // file must not rewrite every line (which floods git diffs with <0x0D>).
+    {
+        std::ifstream existingJson(fs::u8path(jsonFileName), std::ios::binary);
+        if (existingJson) {
+            const std::string previous((std::istreambuf_iterator<char>(existingJson)),
+                                       std::istreambuf_iterator<char>());
+            if (previous.find("\r\n") != std::string::npos) {
+                std::string crlf;
+                crlf.reserve(jsonOut.size() + jsonOut.size() / 16);
+                for (const char ch : jsonOut) {
+                    if (ch == '\n') crlf.push_back('\r');
+                    crlf.push_back(ch);
+                }
+                jsonOut.swap(crlf);
+            }
+        }
     }
 
     std::ofstream ofs(fs::u8path(jsonFileName), std::ios::binary | std::ios::trunc);

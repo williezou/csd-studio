@@ -1285,6 +1285,7 @@ void testCsdJsonSerializerAndBatchJson() {
             <PrePosition />
             <PreSize X="0.0000" Y="0.0000" />
             <FileData Type="PlistSubImage" Path="icon_a.png" Plist="images/Common/UI.plist" />
+            <ColorVector ScaleX="1.0000" ScaleY="0.0000" />
             <BlendFunc Src="1" Dst="771" />
           </AbstractNodeData>
           <AbstractNodeData Name="Btn" ActionTag="102" Tag="3" IconVisible="False" UserData="custom" FlipX="True" FontSize="24" Scale9Enable="True" LeftEage="10" RightEage="10" TopEage="8" BottomEage="8" Scale9OriginX="10" Scale9OriginY="8" Scale9Width="20" Scale9Height="16" ctype="ButtonObjectData">
@@ -1339,6 +1340,14 @@ void testCsdJsonSerializerAndBatchJson() {
     assert(outJson.find("\"G\": 128") != std::string::npos);
     assert(outJson.find("\"Src\": 1") != std::string::npos);
     assert(outJson.find("\"Dst\": 771") != std::string::npos);
+    // Cocos Studio omits zero-valued ColorVector components; keep ScaleX only.
+    const auto colorVectorPos = outJson.find("\"ColorVector\": {");
+    assert(colorVectorPos != std::string::npos);
+    const auto colorVectorEnd = outJson.find('}', colorVectorPos);
+    assert(colorVectorEnd != std::string::npos);
+    const std::string colorVector = outJson.substr(colorVectorPos, colorVectorEnd - colorVectorPos);
+    assert(colorVector.find("\"ScaleX\": 1.0") != std::string::npos);
+    assert(colorVector.find("ScaleY") == std::string::npos);
     assert(outJson.find("\"ButtonText\": \"\"") != std::string::npos);
     // Properties are emitted in Cocos Studio's canonical order (IconVisible comes
     // before Tag), so re-exporting an untouched CSD does not reorder git diffs.
@@ -1407,6 +1416,39 @@ void testCsdJsonSerializerAndBatchJson() {
     assert(outJson.find("\"../../images/Common/UI.png\"") != std::string::npos);
     assert(outJson.find("\"../common/SubNode.json\"") != std::string::npos);
 
+    // UsedResources order matches Cocos Studio: punctuation (here '_') sorts
+    // before digits, so Buildings_feijizhizaochang precedes Buildings1.
+    const std::string orderXml = R"(<GameProjectFile>
+  <PropertyGroup Type="Node" Name="OrderNode" ID="33333333-4444-5555-6666-777777777777" Version="3.10.0.0" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="OrderNode" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="One" Tag="2" ctype="SpriteObjectData">
+            <Size X="0.0000" Y="0.0000" />
+            <FileData Type="PlistSubImage" Path="a.png" Plist="images/MainCity/Buildings1.plist" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="Fei" Tag="3" ctype="SpriteObjectData">
+            <Size X="0.0000" Y="0.0000" />
+            <FileData Type="PlistSubImage" Path="b.png" Plist="images/MainCity/Buildings_feijizhizaochang.plist" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>)";
+    std::string orderJson;
+    assert(jsonSer.serializeXmlString(orderXml, &orderJson, "ui/building/Build.csd").empty());
+    const auto usedPos = orderJson.find("\"UsedResources\": [");
+    const auto usedEnd = orderJson.find(']', usedPos);
+    assert(usedPos != std::string::npos && usedEnd != std::string::npos);
+    const std::string usedResources = orderJson.substr(usedPos, usedEnd - usedPos);
+    const auto orderFei = usedResources.find("Buildings_feijizhizaochang.plist");
+    const auto orderOne = usedResources.find("Buildings1.plist");
+    assert(orderFei != std::string::npos && orderOne != std::string::npos);
+    assert(orderFei < orderOne);
+
     // BatchRunner JSON export mode
     const auto tempRoot = std::filesystem::temp_directory_path() / "csdstudio_json_batch_test";
     std::error_code ec;
@@ -1430,6 +1472,80 @@ void testCsdJsonSerializerAndBatchJson() {
     assert(summary.failed == 0);
     const auto exportedJson = tempRoot / "res" / "ui" / "dialog" / "DemoLayer.json";
     assert(std::filesystem::is_regular_file(exportedJson));
+
+    // A particle plist with embedded textureImageData does not contribute its
+    // external textureFileName to UsedResources; an empty textureImageData does.
+    {
+        std::filesystem::create_directories(tempRoot / "res" / "particle");
+        std::ofstream embedded(tempRoot / "res" / "particle" / "Embedded.plist",
+                               std::ios::binary);
+        embedded << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<plist version=\"1.0\"><dict>\n"
+                    "<key>textureFileName</key><string>Embedded1.png</string>\n"
+                    "<key>textureImageData</key><string>AAAA</string>\n"
+                    "</dict></plist>\n";
+        std::ofstream external(tempRoot / "res" / "particle" / "External.plist",
+                               std::ios::binary);
+        external << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<plist version=\"1.0\"><dict>\n"
+                    "<key>textureFileName</key><string>External2.png</string>\n"
+                    "<key>textureImageData</key><string></string>\n"
+                    "</dict></plist>\n";
+    }
+    const std::string particleXml = R"(<GameProjectFile>
+  <PropertyGroup Type="Node" Name="ParticleNode" ID="44444444-5555-6666-7777-888888888888" Version="2.3.2.3" />
+  <Content ctype="GameProjectContent">
+    <Content>
+      <ObjectData Name="ParticleNode" Tag="1" ctype="GameNodeObjectData">
+        <Size X="0.0000" Y="0.0000" />
+        <Children>
+          <AbstractNodeData Name="P1" Tag="2" ctype="ParticleObjectData">
+            <Size X="0.0000" Y="0.0000" />
+            <FileData Type="Normal" Path="particle/Embedded.plist" Plist="" />
+          </AbstractNodeData>
+          <AbstractNodeData Name="P2" Tag="3" ctype="ParticleObjectData">
+            <Size X="0.0000" Y="0.0000" />
+            <FileData Type="Normal" Path="particle/External.plist" Plist="" />
+          </AbstractNodeData>
+        </Children>
+      </ObjectData>
+    </Content>
+  </Content>
+</GameProjectFile>)";
+    std::string particleJson;
+    assert(jsonSer.serializeXmlString(particleXml, &particleJson, "ui/Particle.csd",
+                                      (tempRoot / "cocosstudio").u8string(),
+                                      (tempRoot / "res").u8string())
+               .empty());
+    assert(particleJson.find("particle/External2.png") != std::string::npos);
+    assert(particleJson.find("particle/Embedded1.png") == std::string::npos);
+
+    // Re-exporting an existing 2.x CRLF JSON must keep CRLF; a fresh/LF target
+    // stays LF so git does not show every line as changed.
+    const auto csdPath = tempRoot / "cocosstudio" / "ui" / "dialog" / "DemoLayer.csd";
+    const auto crlfTarget = tempRoot / "res" / "ui" / "dialog" / "Crlf.json";
+    const auto lfTarget = tempRoot / "res" / "ui" / "dialog" / "Lf.json";
+    {
+        std::ofstream ofs(crlfTarget, std::ios::binary);
+        ofs << "{\r\n}\r\n";
+    }
+    {
+        std::ofstream ofs(lfTarget, std::ios::binary);
+        ofs << "{\n}\n";
+    }
+    assert(jsonSer.serializeFile(csdPath.u8string(), crlfTarget.u8string()).empty());
+    assert(jsonSer.serializeFile(csdPath.u8string(), lfTarget.u8string()).empty());
+    const auto readAll = [](const std::filesystem::path& path) {
+        std::ifstream ifs(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(ifs)),
+                           std::istreambuf_iterator<char>());
+    };
+    const std::string crlfJson = readAll(crlfTarget);
+    const std::string lfJson = readAll(lfTarget);
+    assert(crlfJson.find("\r\n") != std::string::npos);
+    for (size_t i = 0; i < crlfJson.size(); ++i) {
+        if (crlfJson[i] == '\n') assert(i > 0 && crlfJson[i - 1] == '\r');
+    }
+    assert(lfJson.find('\r') == std::string::npos);
+
     std::filesystem::remove_all(tempRoot, ec);
 }
 
