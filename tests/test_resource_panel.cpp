@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHelpEvent>
 #include <QIcon>
@@ -59,6 +60,15 @@ int rowForName(const QAbstractItemModel* model, const QModelIndex& parent, const
 QString currentName(QTreeView* view) {
     const QModelIndex current = view->currentIndex();
     return current.isValid() ? view->model()->data(current).toString() : QString();
+}
+
+// The tree shows the mounted workspace folder as its single top-level row, so the
+// workspace contents live under that row rather than directly under view->rootIndex().
+QModelIndex workspaceRootRow(const QTreeView* view, const QString& folderName) {
+    const QAbstractItemModel* model = view->model();
+    if (!model) return {};
+    const int row = rowForName(model, view->rootIndex(), folderName);
+    return row >= 0 ? model->index(row, 0, view->rootIndex()) : QModelIndex();
 }
 
 QString csiXml(const QString& imagePath) {
@@ -115,10 +125,22 @@ int main(int argc, char* argv[]) {
     check(model != nullptr, "resource tree has a model");
     if (!model) return 1;
 
+    const QString workspaceName = QFileInfo(temp.path()).fileName();
+    auto ws = [&]() { return workspaceRootRow(view, workspaceName); };
+
+    // The mounted folder itself must be listed as the tree's root row (not hidden by
+    // rooting the view directly at its contents), and it starts expanded.
+    check(waitFor([&]() { return ws().isValid(); }),
+          "workspace folder is shown as the tree root row");
+    check(model->rowCount(view->rootIndex()) == 1,
+          "sibling folders outside the workspace stay hidden");
+    check(waitFor([&]() { return view->isExpanded(ws()); }),
+          "workspace folder row starts expanded");
+
     // .txt must be filtered, the other three entries must show up.
-    check(waitFor([&]() { return model->rowCount(view->rootIndex()) == 3; }),
+    check(waitFor([&]() { return model->rowCount(ws()) == 3; }),
           "initial tree lists three visible entries");
-    check(rowForName(model, view->rootIndex(), QStringLiteral("b.txt")) < 0,
+    check(rowForName(model, ws(), QStringLiteral("b.txt")) < 0,
           "unfiltered extension stays hidden");
     check(view->isColumnHidden(1) && view->isColumnHidden(2) && view->isColumnHidden(3),
           "size/type/date columns stay hidden");
@@ -128,29 +150,24 @@ int main(int argc, char* argv[]) {
     check(filterEdit != nullptr, "resource filter edit exists");
     if (filterEdit) {
         filterEdit->setText(QStringLiteral("b.csd"));
-        check(waitFor([&]() { return model->rowCount(view->rootIndex()) == 1; }),
+        check(waitFor([&]() { return model->rowCount(ws()) == 1; }),
               "text filter narrows the tree");
         filterEdit->clear();
-        check(waitFor([&]() { return model->rowCount(view->rootIndex()) == 3; }),
+        check(waitFor([&]() { return model->rowCount(ws()) == 3; }),
               "clearing the filter restores all rows");
 
         // A search must also find CSDs nested in sub-folders, and clearing it must
         // put the tree back on the mounted workspace instead of the filesystem root.
         filterEdit->setText(QStringLiteral("base.csd"));
         const bool foundNested = waitFor([&]() {
-            const int subRow = rowForName(model, view->rootIndex(), QStringLiteral("sub"));
+            const int subRow = rowForName(model, ws(), QStringLiteral("sub"));
             if (subRow < 0) return false;
-            const QModelIndex subIndex = model->index(subRow, 0, view->rootIndex());
+            const QModelIndex subIndex = model->index(subRow, 0, ws());
             return rowForName(model, subIndex, QStringLiteral("base.csd")) >= 0;
         });
-        if (!foundNested) {
-            std::fprintf(stderr, "  nested search: rootValid=%d rootRows=%d\n",
-                         view->rootIndex().isValid() ? 1 : 0,
-                         model->rowCount(view->rootIndex()));
-        }
         check(foundNested, "text filter finds a CSD inside a sub-folder");
         filterEdit->clear();
-        check(waitFor([&]() { return model->rowCount(view->rootIndex()) == 3; }),
+        check(waitFor([&]() { return model->rowCount(ws()) == 3; }),
               "clearing a nested search returns to the workspace root");
     }
     check(view->selectionMode() == QAbstractItemView::ExtendedSelection,
@@ -158,12 +175,12 @@ int main(int argc, char* argv[]) {
 
     // A multi-selection drag must expose every file through text/uri-list while the
     // single-path custom format keeps the first item for one-resource drop targets.
-    const int aRow = rowForName(model, view->rootIndex(), QStringLiteral("a.png"));
-    const int csdRow = rowForName(model, view->rootIndex(), QStringLiteral("b.csd"));
+    const int aRow = rowForName(model, ws(), QStringLiteral("a.png"));
+    const int csdRow = rowForName(model, ws(), QStringLiteral("b.csd"));
     check(aRow >= 0 && csdRow >= 0, "drag fixture files are listed");
     if (aRow >= 0 && csdRow >= 0) {
-        const QModelIndex aIndex = model->index(aRow, 0, view->rootIndex());
-        const QModelIndex csdIndex = model->index(csdRow, 0, view->rootIndex());
+        const QModelIndex aIndex = model->index(aRow, 0, ws());
+        const QModelIndex csdIndex = model->index(csdRow, 0, ws());
         view->selectionModel()->select(aIndex, QItemSelectionModel::ClearAndSelect |
                                                    QItemSelectionModel::Rows);
         view->selectionModel()->select(csdIndex, QItemSelectionModel::Select |
@@ -190,15 +207,15 @@ int main(int argc, char* argv[]) {
         view->setCurrentIndex(csdIndex);
     }
 
-    const int subRow = rowForName(model, view->rootIndex(), QStringLiteral("sub"));
+    const int subRow = rowForName(model, ws(), QStringLiteral("sub"));
     check(subRow >= 0, "sub folder is listed");
     if (subRow < 0) return 1;
-    QModelIndex subIndex = model->index(subRow, 0, view->rootIndex());
+    QModelIndex subIndex = model->index(subRow, 0, ws());
     view->expand(subIndex);
     check(view->isExpanded(subIndex), "expanded folder is tracked");
 
-    const int bRow = rowForName(model, view->rootIndex(), QStringLiteral("b.csd"));
-    if (bRow >= 0) view->setCurrentIndex(model->index(bRow, 0, view->rootIndex()));
+    const int bRow = rowForName(model, ws(), QStringLiteral("b.csd"));
+    if (bRow >= 0) view->setCurrentIndex(model->index(bRow, 0, ws()));
     check(currentName(view) == QStringLiteral("b.csd"), "selection is tracked");
 
     // Simulate changes the watcher may or may not deliver, then refresh immediately.
@@ -207,32 +224,32 @@ int main(int argc, char* argv[]) {
     panel.refresh();
 
     check(waitFor([&]() {
-        const QModelIndex rootIdx = view->rootIndex();
-        return view->model()->rowCount(rootIdx) == 3 &&
+        const QModelIndex rootIdx = ws();
+        return rootIdx.isValid() && view->model()->rowCount(rootIdx) == 3 &&
                rowForName(view->model(), rootIdx, QStringLiteral("c.png")) >= 0;
     }), "refresh picks up the added file");
-    check(rowForName(view->model(), view->rootIndex(), QStringLiteral("a.png")) < 0,
+    check(rowForName(view->model(), ws(), QStringLiteral("a.png")) < 0,
           "refresh drops the deleted file");
     check(view->isColumnHidden(1) && view->isColumnHidden(2) && view->isColumnHidden(3),
           "size/type/date columns stay hidden after refresh");
 
-    const int newSubRow = rowForName(view->model(), view->rootIndex(), QStringLiteral("sub"));
+    const int newSubRow = rowForName(view->model(), ws(), QStringLiteral("sub"));
     check(newSubRow >= 0, "sub folder still listed after refresh");
     check(waitFor([&]() {
         QAbstractItemModel* current = view->model();
-        const int row = rowForName(current, view->rootIndex(), QStringLiteral("sub"));
+        const int row = rowForName(current, ws(), QStringLiteral("sub"));
         if (row < 0) return false;
-        return view->isExpanded(current->index(row, 0, view->rootIndex()));
+        return view->isExpanded(current->index(row, 0, ws()));
     }), "expanded folder keeps its expanded state after refresh");
     check(waitFor([&]() { return currentName(view) == QStringLiteral("b.csd"); }),
           "selection survives refresh");
 
     // Deleting the currently selected file inside an expanded folder must also
     // disappear after refresh (this exercises the restore path with a dead index).
-    const int subRowAfter = rowForName(view->model(), view->rootIndex(), QStringLiteral("sub"));
+    const int subRowAfter = rowForName(view->model(), ws(), QStringLiteral("sub"));
     check(subRowAfter >= 0, "sub folder available for nested delete test");
     if (subRowAfter >= 0) {
-        const QModelIndex subIdx = view->model()->index(subRowAfter, 0, view->rootIndex());
+        const QModelIndex subIdx = view->model()->index(subRowAfter, 0, ws());
         check(waitFor([&]() { return view->model()->rowCount(subIdx) > 0; }),
               "expanded folder loads its children");
         const int xRow = rowForName(view->model(), subIdx, QStringLiteral("x.png"));
@@ -244,9 +261,9 @@ int main(int argc, char* argv[]) {
             panel.refresh();
             check(waitFor([&]() {
                 QAbstractItemModel* m = view->model();
-                const int row = rowForName(m, view->rootIndex(), QStringLiteral("sub"));
+                const int row = rowForName(m, ws(), QStringLiteral("sub"));
                 if (row < 0) return false;
-                const QModelIndex sub = m->index(row, 0, view->rootIndex());
+                const QModelIndex sub = m->index(row, 0, ws());
                 return rowForName(m, sub, QStringLiteral("x.png")) < 0;
             }), "refresh drops a deleted selected file inside an expanded folder");
         }
@@ -257,7 +274,7 @@ int main(int argc, char* argv[]) {
           "delete expanded sub folder");
     panel.refresh();
     check(waitFor([&]() {
-        return rowForName(view->model(), view->rootIndex(), QStringLiteral("sub")) < 0;
+        return rowForName(view->model(), ws(), QStringLiteral("sub")) < 0;
     }), "refresh drops a deleted expanded folder");
 
     // Atlas-source badge: it must stay legible over a bright, saturated texture corner.
@@ -285,18 +302,20 @@ int main(int argc, char* argv[]) {
         QTreeView* badgeView = badgePanel.findChild<QTreeView*>();
         check(badgeView != nullptr, "badge tree view exists");
         if (badgeView) {
+            const QString badgeRootName = QFileInfo(badgeDir.path()).fileName();
+            auto badgeRoot = [&]() { return workspaceRootRow(badgeView, badgeRootName); };
             check(waitFor([&]() {
                 QAbstractItemModel* m = badgeView->model();
-                return m && rowForName(m, badgeView->rootIndex(),
-                                       QStringLiteral("a.png")) >= 0;
+                return m && badgeRoot().isValid() &&
+                       rowForName(m, badgeRoot(), QStringLiteral("a.png")) >= 0;
             }), "badge source row is listed");
             const int row =
-                rowForName(badgeView->model(), badgeView->rootIndex(), QStringLiteral("a.png"));
+                rowForName(badgeView->model(), badgeRoot(), QStringLiteral("a.png"));
             const QString shotPath =
                 qEnvironmentVariable("CSDSTUDIO_ATLAS_BADGE_SHOT");
             if (row >= 0) {
                 const QModelIndex idx =
-                    badgeView->model()->index(row, 0, badgeView->rootIndex());
+                    badgeView->model()->index(row, 0, badgeRoot());
                 const QIcon icon =
                     badgeView->model()->data(idx, Qt::DecorationRole).value<QIcon>();
                 const QPixmap pm = icon.pixmap(QSize(64, 64));
@@ -413,24 +432,24 @@ int main(int argc, char* argv[]) {
         QTreeView* refreshView = refreshPanel.findChild<QTreeView*>();
         check(refreshView != nullptr, "refresh tree view exists");
         if (refreshView) {
+            const QString refreshRootName = QFileInfo(rootPath).fileName();
+            auto refreshRoot = [&]() { return workspaceRootRow(refreshView, refreshRootName); };
             auto rowOf = [&](const QString& name) {
-                return rowForName(refreshView->model(), refreshView->rootIndex(), name);
+                return rowForName(refreshView->model(), refreshRoot(), name);
             };
             check(waitFor([&]() {
                 QAbstractItemModel* m = refreshView->model();
-                return m && rowForName(m, refreshView->rootIndex(),
-                                       QStringLiteral("a.png")) >= 0 &&
-                       rowForName(m, refreshView->rootIndex(),
-                                  QStringLiteral("d.png")) >= 0 &&
-                       rowForName(m, refreshView->rootIndex(),
-                                  QStringLiteral("atlas.csi")) >= 0;
+                return m && refreshRoot().isValid() &&
+                       rowForName(m, refreshRoot(), QStringLiteral("a.png")) >= 0 &&
+                       rowForName(m, refreshRoot(), QStringLiteral("d.png")) >= 0 &&
+                       rowForName(m, refreshRoot(), QStringLiteral("atlas.csi")) >= 0;
             }), "initial refresh fixture is listed");
 
             auto iconFor = [&](const QString& name) {
                 const int row = rowOf(name);
                 if (row < 0) return QIcon();
                 return refreshView->model()
-                    ->data(refreshView->model()->index(row, 0, refreshView->rootIndex()),
+                    ->data(refreshView->model()->index(row, 0, refreshRoot()),
                            Qt::DecorationRole)
                     .value<QIcon>();
             };
@@ -438,7 +457,7 @@ int main(int argc, char* argv[]) {
                 const int row = rowOf(name);
                 if (row < 0) return QString();
                 return refreshView->model()
-                    ->data(refreshView->model()->index(row, 0, refreshView->rootIndex()),
+                    ->data(refreshView->model()->index(row, 0, refreshRoot()),
                            Qt::ToolTipRole)
                     .toString();
             };
@@ -465,10 +484,9 @@ int main(int argc, char* argv[]) {
 
             check(waitFor([&]() {
                 QAbstractItemModel* m = refreshView->model();
-                return m && rowForName(m, refreshView->rootIndex(),
-                                       QStringLiteral("a.png")) >= 0 &&
-                       rowForName(m, refreshView->rootIndex(),
-                                  QStringLiteral("c.png")) >= 0;
+                return m && refreshRoot().isValid() &&
+                       rowForName(m, refreshRoot(), QStringLiteral("a.png")) >= 0 &&
+                       rowForName(m, refreshRoot(), QStringLiteral("c.png")) >= 0;
             }), "refresh keeps the tree populated");
             check(tooltipFor(QStringLiteral("b.csd")).contains(QStringLiteral("图层")),
                   "refresh re-reads the csd type");
@@ -546,15 +564,17 @@ int main(int argc, char* argv[]) {
         QTreeView* plistView = plistPanel.findChild<QTreeView*>();
         check(plistView != nullptr, "plist tree view exists");
         if (plistView) {
+            const QString plistRootName = QFileInfo(plistDir.path()).fileName();
+            auto plistRoot = [&]() { return workspaceRootRow(plistView, plistRootName); };
             check(waitFor([&]() {
                 QAbstractItemModel* m = plistView->model();
-                return m && rowForName(m, plistView->rootIndex(),
-                                       QStringLiteral("images")) >= 0;
+                return m && plistRoot().isValid() &&
+                       rowForName(m, plistRoot(), QStringLiteral("images")) >= 0;
             }), "images folder listed for plist test");
             QAbstractItemModel* m = plistView->model();
             auto currentImagesIdx = [&]() {
-                const int row = rowForName(m, plistView->rootIndex(), QStringLiteral("images"));
-                return row >= 0 ? m->index(row, 0, plistView->rootIndex()) : QModelIndex();
+                const int row = rowForName(m, plistRoot(), QStringLiteral("images"));
+                return row >= 0 ? m->index(row, 0, plistRoot()) : QModelIndex();
             };
             {
                 const QModelIndex imgIdx = currentImagesIdx();

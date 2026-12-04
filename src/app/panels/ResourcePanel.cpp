@@ -24,6 +24,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScreen>
@@ -301,12 +302,11 @@ public:
 
     Qt::ItemFlags flags(const QModelIndex& index) const override {
         Qt::ItemFlags result = QFileSystemModel::flags(index);
-        result &= ~(Qt::ItemIsEditable | Qt::ItemIsDropEnabled);
-        if (QFileInfo(filePath(index)).isFile()) {
-            result |= Qt::ItemIsDragEnabled;
-        } else {
-            result &= ~Qt::ItemIsDragEnabled;
-        }
+        result &= ~(Qt::ItemIsEditable | Qt::ItemIsDropEnabled | Qt::ItemIsDragEnabled);
+        // Only files are draggable; folders are drop/create targets. Ask the model
+        // instead of QFileInfo: flags() is called for every row on layout, and a
+        // stat per call made expanding/filtering a large tree crawl.
+        if (index.isValid() && !isDir(index)) result |= Qt::ItemIsDragEnabled;
         return result;
     }
 
@@ -403,9 +403,10 @@ public:
     // Rows whose path is in this set stay visible regardless of the text filter.
     // The resource search fills it with the ancestor folders of every match so the
     // view root keeps resolving before QFileSystemModel has lazily loaded them.
+    // Callers always follow this with setFilterFixedString(), which re-filters the
+    // model; invalidating here too would walk every loaded row twice.
     void setForcedVisiblePaths(QSet<QString> paths) {
         forcedVisible_ = std::move(paths);
-        invalidate();
     }
 
 protected:
@@ -418,12 +419,19 @@ protected:
                 return QFileInfo::exists(path);
             }
         }
+        const bool filtering = !filterRegularExpression().pattern().isEmpty();
         if (!QSortFilterProxyModel::filterAcceptsRow(sourceRow, sourceParent)) {
             return false;
         }
         // QFileSystemModel can keep a node alive after the file was removed behind
         // its watcher's back (external delete, unmounted volume, watcher limit).
         // Never render an entry whose path no longer exists on disk.
+        //
+        // With no filter text every row passes the base check, so this sanity check
+        // would stat every loaded file whenever the proxy re-filters; clearing the
+        // search box that way stalled for hundreds of milliseconds on big projects.
+        // The tree is rebuilt on refresh, so an unfiltered view can trust the model.
+        if (!filtering) return true;
         auto* fsModel = qobject_cast<QFileSystemModel*>(sourceModel());
         if (!fsModel) return true;
         const QModelIndex idx = fsModel->index(sourceRow, 0, sourceParent);
@@ -473,18 +481,70 @@ public:
         setSourceModel(sortedProxy);
     }
 
+    // Source (sort-proxy) index of the mounted workspace folder. Used to synthesize
+    // the workspace row at the tree's top level as well as to recognize it while
+    // mapping, so it is hit once per visible row; resolving the path through
+    // QFileSystemModel::index() each time dominated big filter updates. Cache it as
+    // a persistent index so QSortFilterProxyModel keeps it in sync across remaps.
+    QModelIndex rootSourceIndex() const {
+        if (!fsModel_ || !sortProxy_) return {};
+        if (!rootSourcePersistent_.isValid()) {
+            const QModelIndex fsIndex = fsModel_->index(rootPath_);
+            if (!fsIndex.isValid()) return {};
+            const QModelIndex sourceIndex = sortProxy_->mapFromSource(fsIndex);
+            if (!sourceIndex.isValid()) return {};
+            rootSourcePersistent_ = QPersistentModelIndex(sourceIndex);
+        }
+        return rootSourcePersistent_;
+    }
+
+    bool isRootRow(const QModelIndex& index) const {
+        return index.isValid() && index.model() == this &&
+               index.internalPointer() ==
+                   static_cast<void*>(const_cast<char*>(&rootRowSentinel_));
+    }
+
+    QModelIndex rootRowIndex(int column = 0) const {
+        if (!rootSourceIndex().isValid()) return {};
+        return createIndex(0, column,
+                           static_cast<void*>(const_cast<char*>(&rootRowSentinel_)));
+    }
+
     QModelIndex mapToSource(const QModelIndex& proxyIndex) const override {
         if (!proxyIndex.isValid() || isAtlasFrameIndex(proxyIndex)) {
             return {};
         }
+        if (isRootRow(proxyIndex)) {
+            // Keep the column: the header stores its hidden sections as persistent
+            // indexes of (row 0, column), and dropping the column here collapsed
+            // every saved section onto column 0, hiding the name column after a
+            // model layout change.
+            const QModelIndex rootSrc = rootSourceIndex();
+            if (!rootSrc.isValid()) return {};
+            return rootSrc.sibling(rootSrc.row(), proxyIndex.column());
+        }
         return QIdentityProxyModel::mapToSource(proxyIndex);
+    }
+
+    QModelIndex mapFromSource(const QModelIndex& sourceIndex) const override {
+        if (!sourceIndex.isValid() || !sourceModel()) return {};
+        // The workspace folder row is synthesized so the tree can show the mounted
+        // folder itself as its top-level node even though the filesystem model is
+        // rooted at "/".
+        const QModelIndex rootSrc = rootSourceIndex();
+        if (rootSrc.isValid() &&
+            sourceIndex.internalPointer() == rootSrc.internalPointer()) {
+            return rootRowIndex(sourceIndex.column());
+        }
+        return QIdentityProxyModel::mapFromSource(sourceIndex);
     }
 
     QModelIndex index(int row, int column,
                       const QModelIndex& parent = QModelIndex()) const override {
         if (row < 0 || column < 0 || !sourceModel()) return {};
+        if (!parent.isValid()) return row == 0 ? rootRowIndex(column) : QModelIndex();
         if (isAtlasFrameIndex(parent)) return {};
-        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+        if (isAtlasPlistPath(sourceFilePath(parent))) {
             if (column >= columnCount(parent)) return {};
             const CachedAtlas* atlas = atlasForPath(sourceFilePath(parent));
             if (atlas && row < atlas->nodes.size()) {
@@ -496,6 +556,7 @@ public:
     }
 
     QModelIndex sibling(int row, int column, const QModelIndex& idx) const override {
+        if (isRootRow(idx)) return index(row, column, QModelIndex());
         if (isAtlasFrameIndex(idx)) {
             return index(row, column, parent(idx));
         }
@@ -504,6 +565,7 @@ public:
 
     QModelIndex parent(const QModelIndex& child) const override {
         if (!child.isValid() || !sourceModel()) return {};
+        if (isRootRow(child)) return {};
         if (isAtlasFrameIndex(child)) {
             const auto* node = static_cast<const AtlasFrameNode*>(child.internalPointer());
             const QModelIndex fsIndex = fsModel_ ? fsModel_->index(node->plistAbsPath)
@@ -516,8 +578,10 @@ public:
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override {
         if (!sourceModel()) return 0;
+        // Only the synthesized workspace folder row lives at the top level.
+        if (!parent.isValid()) return rootSourceIndex().isValid() ? 1 : 0;
         if (isAtlasFrameIndex(parent)) return 0;
-        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+        if (isAtlasPlistPath(sourceFilePath(parent))) {
             const CachedAtlas* atlas = atlasForPath(sourceFilePath(parent));
             return atlas ? atlas->frames.size() : 0;
         }
@@ -534,8 +598,10 @@ public:
     }
 
     bool hasChildren(const QModelIndex& parent = QModelIndex()) const override {
+        if (!sourceModel()) return false;
+        if (!parent.isValid()) return rootSourceIndex().isValid();
         if (isAtlasFrameIndex(parent)) return false;
-        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+        if (isAtlasPlistPath(sourceFilePath(parent))) {
             return plistHasExpandableFrames(sourceFilePath(parent));
         }
         return QIdentityProxyModel::hasChildren(parent);
@@ -543,8 +609,12 @@ public:
 
     bool canFetchMore(const QModelIndex& parent) const override {
         if (!sourceModel()) return false;
+        if (!parent.isValid()) {
+            const QModelIndex rootSrc = rootSourceIndex();
+            return rootSrc.isValid() && sourceModel()->canFetchMore(rootSrc);
+        }
         if (isAtlasFrameIndex(parent)) return false;
-        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) {
+        if (isAtlasPlistPath(sourceFilePath(parent))) {
             // Frames are parsed synchronously into the model.
             return false;
         }
@@ -553,8 +623,13 @@ public:
 
     void fetchMore(const QModelIndex& parent) override {
         if (!sourceModel()) return;
+        if (!parent.isValid()) {
+            const QModelIndex rootSrc = rootSourceIndex();
+            if (rootSrc.isValid()) sourceModel()->fetchMore(rootSrc);
+            return;
+        }
         if (isAtlasFrameIndex(parent)) return;
-        if (parent.isValid() && isAtlasPlistPath(sourceFilePath(parent))) return;
+        if (isAtlasPlistPath(sourceFilePath(parent))) return;
         sourceModel()->fetchMore(mapToSource(parent));
     }
 
@@ -873,6 +948,11 @@ private:
     mutable QHash<QString, QPair<qint64, bool>> hasFramesCache_;
     mutable std::vector<std::unique_ptr<AtlasFrameNode>> frameNodeStore_;
     mutable QSet<AtlasFrameNode*> frameNodeSet_;
+    // Identity for the synthesized top-level workspace row (never dereferenced).
+    char rootRowSentinel_ = 0;
+    // Cached sort-proxy index of the workspace folder; invalidated/remapped by the
+    // proxy itself whenever the mapping changes.
+    mutable QPersistentModelIndex rootSourcePersistent_;
 };
 
 ResourcePanel::ResourcePanel(QWidget* parent)
@@ -900,6 +980,16 @@ ResourcePanel::ResourcePanel(QWidget* parent)
     filterEdit_->setClearButtonEnabled(true);
     layout->addWidget(filterEdit_);
 
+    // Wired once here (not in createModels(), which runs on every refresh) so a
+    // burst of typing schedules a single debounced search rather than one per key.
+    filterDebounceTimer_ = new QTimer(this);
+    filterDebounceTimer_->setSingleShot(true);
+    filterDebounceTimer_->setInterval(180);
+    connect(filterDebounceTimer_, &QTimer::timeout, this,
+            [this]() { applyFilterTextNow(filterEdit_ ? filterEdit_->text() : QString()); });
+    connect(filterEdit_, &QLineEdit::textChanged, this,
+            [this](const QString& text) { applyFilterText(text); });
+
     treeView_ = new QTreeView(this);
     treeView_->setHeaderHidden(true);
     treeView_->setSortingEnabled(true);
@@ -915,6 +1005,14 @@ ResourcePanel::ResourcePanel(QWidget* parent)
     treeView_->setDragEnabled(true);
     treeView_->setDragDropMode(QAbstractItemView::DragOnly);
     treeView_->setDefaultDropAction(Qt::CopyAction);
+    // Match the object-structure panel: collapsing a folder folds everything under it,
+    // so re-expanding never re-opens branches the user had closed.
+    connect(treeView_, &QTreeView::collapsed, this, [this](const QModelIndex& index) {
+        if (collapsingDescendants_ || !index.isValid()) return;
+        collapsingDescendants_ = true;
+        collapseDescendants(index);
+        collapsingDescendants_ = false;
+    });
     createModels();
     layout->addWidget(treeView_, 1);
 
@@ -1054,21 +1152,34 @@ void ResourcePanel::createModels() {
     treeView_->setModel(treeModel_);
     treeView_->sortByColumn(0, Qt::AscendingOrder);
     // setModel() re-creates the header's sections, so hide the Size / Type / Date
-    // columns again; only the name column is wanted here.
-    for (int col = 1; col < 4; ++col) {
-        treeView_->setColumnHidden(col, true);
-    }
+    // columns again; only the name column is wanted here. QFileSystemModel emits
+    // layoutChanged (delayed sort / fetchMore), which makes QHeaderView drop its
+    // hidden sections, so keep re-applying the hiding.
+    connect(treeModel_, &QAbstractItemModel::layoutChanged, this,
+            [this] { hideExtraColumns(); });
+    hideExtraColumns();
 
     if (filterEdit_) {
-        connect(filterEdit_, &QLineEdit::textChanged, this,
-                [this](const QString& text) { applyFilterText(text); });
-        applyFilterText(filterEdit_->text());
+        // createModels() re-runs on every refresh, so wiring here would stack a new
+        // handler per rebuild (each keystroke then filtered N times). The connection
+        // lives in the constructor; re-apply the current text to the fresh models.
+        applyFilterTextNow(filterEdit_->text());
     }
     // Directories primed by applyFilterText load asynchronously; expand them as they
     // arrive so matching rows deep in the workspace become visible.
     connect(fsModel_, &QFileSystemModel::directoryLoaded, this, [this](const QString& dir) {
-        if (!filterEdit_ || filterEdit_->text().trimmed().isEmpty()) return;
         if (!treeView_ || !proxyModel_ || !treeModel_ || !fsModel_) return;
+        // The synthetic workspace row only maps once the filesystem model knows the
+        // folder, so re-sync the view as soon as that directory is read.
+        const QString loaded = normalizedFilePath(dir);
+        const QString rootAbs = normalizedFilePath(rootPath_);
+        if (loaded == rootAbs) {
+            syncTreeRootIndex();
+            // The workspace row appears as soon as its directory is read; retry the
+            // first-mount expansion now if it could not resolve before.
+            if (pendingInitialExpand_) expandWorkspaceRootRow();
+        }
+        if (!filterEdit_ || filterEdit_->text().trimmed().isEmpty()) return;
         const QModelIndex src = fsModel_->index(dir);
         if (!src.isValid()) return;
         const QModelIndex proxy = proxyModel_->mapFromSource(src);
@@ -1101,33 +1212,88 @@ void ResourcePanel::createModels() {
 
 void ResourcePanel::applyFilterText(const QString& text) {
     if (!treeView_ || !proxyModel_ || !fsModel_ || !treeModel_) return;
+    // Debounce: rebuilding the match-path list walks the whole workspace, so a fast
+    // typist would otherwise pay that cost once per character. Clearing the box is
+    // applied immediately (rows must come back without a visible delay); that path
+    // no longer stats every loaded file, so it stays a single cheap re-filter.
+    if (text.trimmed().isEmpty()) {
+        if (filterDebounceTimer_) filterDebounceTimer_->stop();
+        applyFilterTextNow(text);
+        return;
+    }
+    if (filterDebounceTimer_) {
+        filterDebounceTimer_->start();
+    } else {
+        applyFilterTextNow(text);
+    }
+}
+
+void ResourcePanel::ensureDirIndex() {
+    if (dirIndexValid_) return;
+    dirIndex_.clear();
+    dirIndexValid_ = true;
+    if (rootPath_.isEmpty()) return;
+
+    // One traversal fills both the directory list and each directory's file names.
+    // Re-opening every folder on the first search costs N directory reads; a single
+    // subdirectory walk is noticeably cheaper. QDirIterator emits a directory before
+    // descending into it, so a child's parent is always indexed already.
+    QHash<QString, int> indexByPath;
+    dirIndex_.append(DirIndexEntry{rootPath_, QFileInfo(rootPath_).fileName().toLower(), {}});
+    indexByPath.insert(QDir::cleanPath(QDir::fromNativeSeparators(rootPath_)), 0);
+
+    QDirIterator it(rootPath_, QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        const QFileInfo info = it.fileInfo();
+        const QString name = it.fileName().toLower();
+        if (info.isDir()) {
+            const QString cleanPath = QDir::cleanPath(QDir::fromNativeSeparators(path));
+            indexByPath.insert(cleanPath, dirIndex_.size());
+            dirIndex_.append(DirIndexEntry{path, name, {}});
+            continue;
+        }
+        const auto parentIt = indexByPath.constFind(
+            QDir::cleanPath(QDir::fromNativeSeparators(info.absolutePath())));
+        if (parentIt != indexByPath.constEnd()) {
+            dirIndex_[parentIt.value()].fileNames.append(name);
+        }
+    }
+}
+
+void ResourcePanel::invalidateDirIndex() {
+    dirIndexValid_ = false;
+    dirIndex_.clear();
+}
+
+void ResourcePanel::applyFilterTextNow(const QString& text) {
+    if (!treeView_ || !proxyModel_ || !fsModel_ || !treeModel_) return;
     const QString needle = text.trimmed();
     if (!needle.isEmpty() && !rootPath_.isEmpty()) {
-        // QFileSystemModel loads directories lazily, and the recursive proxy filter
-        // can only inspect rows that were already read. Prime the ancestors of every
-        // match so a search also reaches CSDs in folders the user never expanded.
-        QStringList scanDirs{rootPath_};
-        QDirIterator dirIt(rootPath_, QDir::Dirs | QDir::NoDotAndDotDot,
-                           QDirIterator::Subdirectories);
-        while (dirIt.hasNext()) scanDirs.append(dirIt.next());
+        // Search against a cached, lowercased index of directory and file names so
+        // each keystroke is pure string matching instead of a full workspace walk.
+        ensureDirIndex();
+        const QString lowerNeedle = needle.toLower();
 
         auto normalized = [](const QString& path) {
             return QDir::cleanPath(QDir::fromNativeSeparators(path));
         };
-        QSet<QString> loadDirs;
         const QString cleanRoot = normalized(rootPath_);
-        for (const QString& dir : scanDirs) {
-            // A folder whose own name matches keeps its whole subtree visible too.
-            bool matched =
-                QFileInfo(dir).fileName().contains(needle, Qt::CaseInsensitive);
-            QDirIterator fileIt(dir, QDir::Files | QDir::NoDotAndDotDot);
-            while (!matched && fileIt.hasNext()) {
-                if (QFileInfo(fileIt.next()).fileName().contains(needle, Qt::CaseInsensitive)) {
-                    matched = true;
+        QSet<QString> loadDirs;
+        for (const DirIndexEntry& entry : dirIndex_) {
+            bool matched = entry.name.contains(lowerNeedle);
+            if (!matched) {
+                for (const QString& fileName : entry.fileNames) {
+                    if (fileName.contains(lowerNeedle)) {
+                        matched = true;
+                        break;
+                    }
                 }
             }
             if (!matched) continue;
-            QString current = normalized(dir);
+            // A folder whose own name matches keeps its whole subtree visible too.
+            QString current = normalized(entry.path);
             while (current == cleanRoot ||
                    (!cleanRoot.isEmpty() &&
                     current.startsWith(cleanRoot + QLatin1Char('/')))) {
@@ -1171,19 +1337,62 @@ void ResourcePanel::primeSearchDirs() {
 
 void ResourcePanel::syncTreeRootIndex() {
     if (!treeView_ || !proxyModel_ || !fsModel_ || !treeModel_) return;
-    // Recompute the root index after every filter change: QSortFilterProxyModel
-    // invalidates the mapped root when the root row itself stops matching, and an
-    // invalid root makes QTreeView show the whole filesystem ("/" on macOS).
-    const QModelIndex srcRoot = fsModel_->index(rootPath_);
-    const QModelIndex proxyRoot =
-        srcRoot.isValid() ? proxyModel_->mapFromSource(srcRoot) : QModelIndex();
-    const QModelIndex viewRoot =
-        proxyRoot.isValid() ? treeModel_->mapFromSource(proxyRoot) : QModelIndex();
-    treeView_->setRootIndex(viewRoot);
+    // ResourceTreeModel exposes the mounted workspace folder as its single top-level
+    // row, so the view is rooted at the invisible root. This also removes the old
+    // failure mode where a filtered-away root made QTreeView fall back to "/".
+    treeView_->setRootIndex(QModelIndex());
+    const QModelIndex rootFs = fsModel_->index(rootPath_);
+    if (rootFs.isValid() && fsModel_->canFetchMore(rootFs)) fsModel_->fetchMore(rootFs);
     const QString needle = filterEdit_ ? filterEdit_->text().trimmed() : QString();
-    // Reveal matches nested deep in the workspace while a filter is active.
-    if (viewRoot.isValid() && !needle.isEmpty()) {
-        treeView_->expandRecursively(viewRoot);
+    // Reveal matches deep in the workspace while a filter is active. Expanding only
+    // the match ancestors (instead of expandRecursively over the whole model) keeps
+    // the view's expanded-index set small; a fully expanded tree made every later
+    // filter change remap thousands of persistent proxy indexes.
+    if (!needle.isEmpty()) {
+        const QModelIndex rootRow = viewIndexForPath(rootPath_);
+        if (rootRow.isValid()) treeView_->expand(rootRow);
+        for (const QString& dir : searchPrimeDirs_) {
+            const QModelIndex dirIdx = viewIndexForPath(dir);
+            if (dirIdx.isValid()) treeView_->expand(dirIdx);
+        }
+    }
+    if (pendingInitialExpand_) expandWorkspaceRootRow();
+}
+
+void ResourcePanel::hideExtraColumns() {
+    if (!treeView_) return;
+    for (int col = 1; col < 4; ++col) {
+        if (!treeView_->isColumnHidden(col)) treeView_->setColumnHidden(col, true);
+    }
+}
+
+QModelIndex ResourcePanel::viewIndexForPath(const QString& path) const {
+    if (!fsModel_ || !proxyModel_ || !treeModel_) return {};
+    const QModelIndex srcIdx = fsModel_->index(path);
+    if (!srcIdx.isValid()) return {};
+    const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
+    if (!proxyIdx.isValid()) return {};
+    return treeModel_->mapFromSource(proxyIdx);
+}
+
+void ResourcePanel::expandWorkspaceRootRow() {
+    if (!treeView_ || !treeModel_) return;
+    const QModelIndex rootRow = viewIndexForPath(rootPath_);
+    if (!rootRow.isValid()) return;
+    treeView_->expand(rootRow);
+    if (treeModel_->canFetchMore(rootRow)) treeModel_->fetchMore(rootRow);
+    pendingInitialExpand_ = false;
+}
+
+void ResourcePanel::collapseDescendants(const QModelIndex& index) {
+    if (!treeView_ || !treeModel_ || !index.isValid()) return;
+    const int rows = treeModel_->rowCount(index);
+    for (int row = 0; row < rows; ++row) {
+        const QModelIndex child = treeModel_->index(row, 0, index);
+        if (!child.isValid()) continue;
+        // Recurse before collapsing so deeper expanded branches are folded too.
+        collapseDescendants(child);
+        treeView_->collapse(child);
     }
 }
 
@@ -1214,17 +1423,10 @@ QStringList ResourcePanel::expandedFilePaths() const {
 void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
                                      const QString& currentPath) {
     if (!treeView_ || !proxyModel_ || !fsModel_ || !treeModel_) return;
-    auto modelIndexForPath = [this](const QString& path) {
-        const QModelIndex srcIdx = fsModel_->index(path);
-        if (!srcIdx.isValid()) return QModelIndex();
-        const QModelIndex proxyIdx = proxyModel_->mapFromSource(srcIdx);
-        if (!proxyIdx.isValid()) return QModelIndex();
-        return treeModel_->mapFromSource(proxyIdx);
-    };
     for (const QString& path : expandedPaths) {
         // A folder may have been deleted since the previous model was snapshot.
         if (!QFileInfo::exists(path)) continue;
-        const QModelIndex modelIdx = modelIndexForPath(path);
+        const QModelIndex modelIdx = viewIndexForPath(path);
         if (modelIdx.isValid()) {
             treeView_->expand(modelIdx);
             // Expanding only schedules a layout; ask for the children explicitly so a
@@ -1233,7 +1435,7 @@ void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
         }
     }
     if (currentPath.isEmpty() || !QFileInfo::exists(currentPath)) return;
-    const QModelIndex modelIdx = modelIndexForPath(currentPath);
+    const QModelIndex modelIdx = viewIndexForPath(currentPath);
     if (!modelIdx.isValid()) return;
     treeView_->setCurrentIndex(modelIdx);
     treeView_->scrollTo(modelIdx);
@@ -1256,6 +1458,10 @@ void ResourcePanel::rebuildModel() {
     }
     const QString currentPath = selectedFilePath();
     const QStringList expandedPaths = expandedFilePaths();
+    // First mount reveals the workspace contents; later reloads restore what the
+    // user had open (including a deliberately collapsed workspace row).
+    const bool initialBuild = !hasBuiltTree_;
+    pendingInitialExpand_ = initialBuild;
 
     // QFileSystemModel only refreshes directories its watcher still covers; when a
     // change slips past it (too many watches, an unmounted/remounted volume, ...)
@@ -1272,22 +1478,28 @@ void ResourcePanel::rebuildModel() {
     fsModel_->setRootPath(rootPath_);
     syncTreeRootIndex();
     restoreViewState(expandedPaths, currentPath);
+    if (initialBuild) expandWorkspaceRootRow();
+    // setRootPath's delayed sort emits layoutChanged, which drops the header's
+    // hidden sections; restore the single-column look after the dust settles.
+    hideExtraColumns();
 
     // A fresh model populates directories asynchronously, so saved indexes may not
     // resolve yet. Restore once more as soon as the root directory has been read.
-    const QString rootAbs = QFileInfo(rootPath_).absoluteFilePath();
+    const QString rootAbs = normalizedFilePath(rootPath_);
     auto connection = std::make_shared<QMetaObject::Connection>();
     *connection = connect(fsModel_, &QFileSystemModel::directoryLoaded, this,
                           [this, connection, expandedPaths, currentPath, rootAbs](
                               const QString& loadedPath) {
                               if (!fsModel_ ||
-                                  QFileInfo(loadedPath).absoluteFilePath() != rootAbs) {
+                                  normalizedFilePath(loadedPath) != rootAbs) {
                                   return;
                               }
                               disconnect(*connection);
                               restoreViewState(expandedPaths, currentPath);
+                              if (pendingInitialExpand_) expandWorkspaceRootRow();
                           });
 
+    hasBuiltTree_ = true;
     refreshAtlasMarkers();
 }
 
@@ -1425,6 +1637,8 @@ void ResourcePanel::revealInFinder(const QString& path) {
 void ResourcePanel::refresh() {
     if (rootPath_.isEmpty()) return;
     const QString root = rootPath_;
+    // Files/folders may have changed on disk, so the cached search index is stale.
+    invalidateDirIndex();
     rebuildModel();
     emit statusMessage(QStringLiteral("已刷新资源目录：%1").arg(QDir::toNativeSeparators(root)));
 }
@@ -1716,6 +1930,9 @@ bool ResourcePanel::eventFilter(QObject* watched, QEvent* event) {
 
 void ResourcePanel::setRootPath(const QString& rootDir) {
     rootPath_ = rootDir;
+    invalidateDirIndex();
+    // A different workspace starts a fresh tree: show its folder row expanded again.
+    hasBuiltTree_ = false;
     QDir dir(rootDir);
     if (!dir.exists()) {
         rootLabel_->setText(QStringLiteral("未找到目录: %1").arg(rootDir));

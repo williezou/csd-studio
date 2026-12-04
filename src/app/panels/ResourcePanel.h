@@ -9,6 +9,7 @@
 #include <QSize>
 #include <QSortFilterProxyModel>
 #include <QTreeView>
+#include <QVector>
 #include <QWidget>
 
 class QFrame;
@@ -51,13 +52,33 @@ protected:
 
 private:
     void createModels();
-    // Applies the search box text and keeps the tree rooted at the mounted
-    // workspace. Filtering can invalidate the view's proxy root index, which used
-    // to make the panel jump to the filesystem root when the text was cleared.
+    // Applies the search box text. Cheap path: restarts a short debounce so a burst
+    // of keystrokes triggers only one expensive workspace scan instead of one per
+    // character.
     void applyFilterText(const QString& text);
-    // Re-maps the mounted workspace (or an ancestor proxy index) to the view root
-    // after the filter/model changed.
+    // Runs the actual (debounced) filter: walks the cached directory index, primes
+    // the match paths and applies the proxy filter.
+    void applyFilterTextNow(const QString& text);
+    // Builds/refreshes the in-memory directory + file-name index used by search, so
+    // typing only does string comparisons instead of re-walking the workspace.
+    void ensureDirIndex();
+    void invalidateDirIndex();
+    // Keeps the tree on the mounted workspace row after the filter/model changed.
+    // ResourceTreeModel exposes that folder as the view's single top-level row, so
+    // the view itself stays rooted at the invisible root.
     void syncTreeRootIndex();
+    // Keeps the Size / Type / Date columns out of the tree. The header forgets its
+    // hidden sections whenever the model emits layoutChanged (QFileSystemModel does
+    // that after setRootPath's delayed sort), so this is re-applied on every layout.
+    void hideExtraColumns();
+    // Maps an absolute path to the tree model's view index.
+    QModelIndex viewIndexForPath(const QString& path) const;
+    // Expands the workspace folder row so its contents are visible on first mount.
+    void expandWorkspaceRootRow();
+    // Collapsing a folder collapses its whole subtree too, matching the object
+    // structure panel: Qt otherwise keeps descendant expanded flags, so re-expanding
+    // the folder would reveal every branch still open.
+    void collapseDescendants(const QModelIndex& index);
     // Re-issues QFileSystemModel::fetchMore for the directories on the current
     // search's match paths. Directories that were not loaded yet are retried once
     // their parents arrive, which makes deep search work on every platform.
@@ -97,6 +118,23 @@ private:
 
     QString rootPath_;
     QStringList searchPrimeDirs_;  // directories on the current search's match paths
+    // Debounces the search so per-keystroke input does not rescan the workspace.
+    QTimer* filterDebounceTimer_ = nullptr;
+    // Cached workspace directory + file-name index backing the search box.
+    struct DirIndexEntry {
+        QString path;
+        QString name;            // lowercased directory name
+        QStringList fileNames;   // lowercased file names directly inside
+    };
+    QVector<DirIndexEntry> dirIndex_;
+    bool dirIndexValid_ = false;
+    // First mount expands the workspace folder row; later reloads restore the
+    // user's expansion state instead.
+    bool hasBuiltTree_ = false;
+    // Set while a first-mount expansion is still waiting for the model to load.
+    bool pendingInitialExpand_ = false;
+    // Guards the recursive collapse so programmatic collapses do not re-enter it.
+    bool collapsingDescendants_ = false;
     QLabel* rootLabel_ = nullptr;
     QLineEdit* filterEdit_ = nullptr;
     QFileSystemModel* fsModel_ = nullptr;
