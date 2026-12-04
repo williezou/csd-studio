@@ -69,6 +69,8 @@ private:
     // Unit mode for the Transform section's Position/Size rows: 0 = px, 1 = %.
     int posUnitMode_ = 0;
     int sizeUnitMode_ = 0;
+    // When true, editing Scale X or Scale Y proportionally updates the other axis.
+    bool scaleLinked_ = false;
 };
 
 } // namespace csdstudio::app

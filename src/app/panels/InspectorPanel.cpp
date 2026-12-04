@@ -13,29 +13,37 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFocusEvent>
+#include <QFontMetricsF>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
-#include <QKeyEvent>
+#include <QIcon>
 #include <QImage>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QSlider>
 #include <QSpinBox>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <utility>
 
 #include "app/DragDrop.h"
@@ -254,6 +262,63 @@ protected:
     }
 };
 
+QIcon makeChainLinkIcon(bool linked) {
+    QPixmap pm(32, 24);
+    pm.fill(Qt::transparent);
+    pm.setDevicePixelRatio(2.0);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QColor col = linked ? QColor(235, 242, 255) : QColor(150, 155, 165);
+    p.setPen(QPen(col, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(QRectF(1.5, 3.5, 6.0, 5.0), 2.0, 2.0);
+    p.drawRoundedRect(QRectF(8.5, 3.5, 6.0, 5.0), 2.0, 2.0);
+    if (linked) {
+        p.drawLine(QPointF(5.5, 6.0), QPointF(10.5, 6.0));
+    } else {
+        p.setPen(QPen(QColor(46, 49, 56), 2.2));
+        p.drawLine(QPointF(7.2, 2.0), QPointF(8.8, 10.0));
+    }
+    return QIcon(pm);
+}
+
+QToolButton* makeScaleLinkButton(bool checked, QWidget* parent) {
+    auto* btn = new QToolButton(parent);
+    btn->setObjectName(QStringLiteral("btn_scale_link"));
+    btn->setCheckable(true);
+    btn->setChecked(checked);
+    btn->setFixedSize(24, 22);
+    btn->setIconSize(QSize(16, 12));
+    btn->setIcon(makeChainLinkIcon(checked));
+    btn->setToolTip(QStringLiteral("等比缩放锁定（开启后修改 X 或 Y 会按比例同步另一轴）"));
+    btn->setStyleSheet(QStringLiteral(
+        "QToolButton { background: #2b2e36; border: 1px solid #454952; border-radius: 3px; padding: 0; }"
+        "QToolButton:hover { border-color: #6b7280; }"
+        "QToolButton:checked { background: #3b6fd8; border-color: #5b8ef0; }"));
+    QObject::connect(btn, &QToolButton::toggled, btn, [btn](bool on) {
+        btn->setIcon(makeChainLinkIcon(on));
+    });
+    return btn;
+}
+
+QSlider* makeProgressSlider(int minVal, int maxVal, int value, QWidget* parent) {
+    auto* slider = new QSlider(Qt::Horizontal, parent);
+    slider->setRange(minVal, maxVal);
+    slider->setValue(std::clamp(value, minVal, maxVal));
+    slider->setFixedHeight(20);
+    slider->setStyleSheet(QStringLiteral(
+        "QSlider::groove:horizontal { height: 4px; background: #262930; border-radius: 2px; }"
+        "QSlider::sub-page:horizontal { background: #3b82f6; border-radius: 2px; }"
+        "QSlider::handle:horizontal { background: #4a4f5c; border: 1px solid #788092;"
+        "  width: 10px; height: 12px; margin: -5px 0; border-radius: 2px; }"
+        "QSlider::handle:horizontal:hover { background: #5e6576; border-color: #9aa4b8; }"));
+    return slider;
+}
+
+QSlider* makeOpacitySlider(int value, QWidget* parent) {
+    return makeProgressSlider(0, 255, value, parent);
+}
+
 } // namespace
 
 InspectorPanel::InspectorPanel(const csdstudio::core::WorkspacePaths& paths,
@@ -285,11 +350,17 @@ void InspectorPanel::scheduleInspectorRebuild() {
 bool InspectorPanel::syncNodeSizeToTexture(const std::vector<int>& scenePath,
                                            const std::string& xmlTag,
                                            const csdstudio::core::ResourceSpec& spec) {
-    if (!doc_ || !assetCache_) return false;
-    if (xmlTag != "FileData" || spec.path.empty()) return false;
+    if (!doc_ || !assetCache_ || spec.path.empty()) return false;
     const csdstudio::core::SceneNode* node = doc_->session().nodeAt(scenePath);
     if (!node) return false;
-    if (node->ctype != "SpriteObjectData" && node->ctype != "ImageViewObjectData") {
+    const bool matchesPrimaryTexture =
+        ((node->ctype == "SpriteObjectData" || node->ctype == "ImageViewObjectData") &&
+         xmlTag == "FileData") ||
+        (node->ctype == "ButtonObjectData" && xmlTag == "NormalFileData") ||
+        (node->ctype == "CheckBoxObjectData" && xmlTag == "NormalBackFileData") ||
+        (node->ctype == "SliderObjectData" && xmlTag == "BackGroundData") ||
+        (node->ctype == "LoadingBarObjectData" && xmlTag == "ImageFileData");
+    if (!matchesPrimaryTexture) {
         return false;
     }
     // getSpriteImage handles loose files and plist sub-frames (returning the
@@ -590,16 +661,42 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         auto scalePair = makeRow(QStringLiteral("缩放 X/Y"));
         auto* scaleX = makeFloatSpin(0.01, 100, 0.1, 3, node.scale.x, scalePair.first);
         auto* scaleY = makeFloatSpin(0.01, 100, 0.1, 3, node.scale.y, scalePair.first);
-        auto applyScale = [this, selection, scaleX, scaleY]() {
+        auto* btnBatchScaleLink = makeScaleLinkButton(scaleLinked_, scalePair.first);
+        auto batchLastScale = std::make_shared<std::pair<double, double>>(scaleX->value(), scaleY->value());
+        connect(btnBatchScaleLink, &QToolButton::toggled, this, [this](bool on) { scaleLinked_ = on; });
+        auto applyScale = [this, selection, scaleX, scaleY, batchLastScale]() {
+            batchLastScale->first = scaleX->value();
+            batchLastScale->second = scaleY->value();
             if (doc_ && doc_->session().setNodesScale(
                            selection, static_cast<float>(scaleX->value()),
                            static_cast<float>(scaleY->value()), "batch-scale")) {
                 emit propertyEdited();
             }
         };
-        connect(scaleX, &QDoubleSpinBox::valueChanged, this, [applyScale](double) { applyScale(); });
-        connect(scaleY, &QDoubleSpinBox::valueChanged, this, [applyScale](double) { applyScale(); });
+        connect(scaleX, &QDoubleSpinBox::valueChanged, this,
+                [this, scaleY, batchLastScale, applyScale](double newX) {
+                    if (scaleLinked_) {
+                        const double oldX = batchLastScale->first;
+                        const double oldY = batchLastScale->second;
+                        const double newY = std::abs(oldX) > 1e-6 ? oldY * (newX / oldX) : newX;
+                        const QSignalBlocker b(scaleY);
+                        scaleY->setValue(std::clamp(newY, scaleY->minimum(), scaleY->maximum()));
+                    }
+                    applyScale();
+                });
+        connect(scaleY, &QDoubleSpinBox::valueChanged, this,
+                [this, scaleX, batchLastScale, applyScale](double newY) {
+                    if (scaleLinked_) {
+                        const double oldX = batchLastScale->first;
+                        const double oldY = batchLastScale->second;
+                        const double newX = std::abs(oldY) > 1e-6 ? oldX * (newY / oldY) : newY;
+                        const QSignalBlocker b(scaleX);
+                        scaleX->setValue(std::clamp(newX, scaleX->minimum(), scaleX->maximum()));
+                    }
+                    applyScale();
+                });
         scalePair.second->addWidget(scaleX, 1);
+        scalePair.second->addWidget(btnBatchScaleLink);
         scalePair.second->addWidget(scaleY, 1);
         batchLayout->addWidget(scalePair.first);
 
@@ -608,12 +705,28 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         alphaLayout->setContentsMargins(0, 0, 0, 0);
         alphaLayout->setSpacing(4);
         alphaLayout->addWidget(new QLabel(QStringLiteral("不透明度"), alphaRow));
+        auto* alphaSlider = makeOpacitySlider(node.alpha, alphaRow);
         auto* alphaSpin = makeIntSpin(0, 255, node.alpha, alphaRow);
-        connect(alphaSpin, &QSpinBox::valueChanged, this, [this, selection](int v) {
+        alphaSpin->setFixedWidth(54);
+        auto applyBatchAlpha = [this, selection](int v) {
             if (doc_ && doc_->session().setNodesAttr(
                            selection, "Alpha", std::to_string(v), "Change Alpha", "batch-alpha")) {
                 emit propertyEdited();
             }
+        };
+        connect(alphaSlider, &QSlider::valueChanged, this, [alphaSpin, applyBatchAlpha](int v) {
+            {
+                const QSignalBlocker b(alphaSpin);
+                alphaSpin->setValue(v);
+            }
+            applyBatchAlpha(v);
+        });
+        connect(alphaSpin, &QSpinBox::valueChanged, this, [alphaSlider, applyBatchAlpha](int v) {
+            {
+                const QSignalBlocker b(alphaSlider);
+                alphaSlider->setValue(v);
+            }
+            applyBatchAlpha(v);
         });
         auto* zSpin = makeIntSpin(-99999, 99999, node.zOrder, alphaRow);
         connect(zSpin, &QSpinBox::valueChanged, this, [this, selection](int v) {
@@ -622,9 +735,10 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 emit propertyEdited();
             }
         });
-        alphaLayout->addWidget(alphaSpin, 1);
+        alphaLayout->addWidget(alphaSlider, 1);
+        alphaLayout->addWidget(alphaSpin);
         alphaLayout->addWidget(new QLabel(QStringLiteral("层级Z"), alphaRow));
-        alphaLayout->addWidget(zSpin, 1);
+        alphaLayout->addWidget(zSpin);
         batchLayout->addWidget(alphaRow);
 
         auto* flagsRow = new QWidget(batchBox);
@@ -897,27 +1011,72 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
 
     // Size W / H
     {
-        const bool sizePercent = sizeUnitMode_ == 1;
+        const bool isSprite = (ct == "SpriteObjectData");
+        const bool isTextBMFont = (ct == "TextBMFontObjectData");
+        const bool isTextAtlas = (ct == "TextAtlasObjectData");
+        const bool isReadOnlySize = isSprite || isTextBMFont || isTextAtlas;
+        const bool isTextLikeReset = (ct == "TextObjectData" || ct == "TextFieldObjectData");
+        const bool isTextureReset = (ct == "ImageViewObjectData" || ct == "ButtonObjectData" ||
+                                     ct == "CheckBoxObjectData" || ct == "SliderObjectData" ||
+                                     ct == "LoadingBarObjectData");
+        const bool sizePercent = !isReadOnlySize && sizeUnitMode_ == 1;
         double sizeWValue = node.size.x;
         double sizeHValue = node.size.y;
-        if (sizePercent) {
+        if (isSprite && assetCache_ && !node.fileData.path.empty()) {
+            const QImage tex = assetCache_->getSpriteImage(node.fileData);
+            if (!tex.isNull()) {
+                sizeWValue = tex.width();
+                sizeHValue = tex.height();
+            }
+        } else if (isTextBMFont && assetCache_ && !node.bmFontFileData.path.empty()) {
+            if (const auto* bm = assetCache_->getBmFont(node.bmFontFileData)) {
+                const QString text = QString::fromStdString(node.labelText);
+                double maxW = 0.0;
+                double curW = 0.0;
+                int lines = 1;
+                for (const QChar ch : text) {
+                    if (ch == QLatin1Char('\n')) {
+                        maxW = std::max(maxW, curW);
+                        curW = 0.0;
+                        ++lines;
+                        continue;
+                    }
+                    auto it = bm->glyphs.find(ch.unicode());
+                    if (it != bm->glyphs.end()) {
+                        curW += it->second.xadvance;
+                    }
+                }
+                maxW = std::max(maxW, curW);
+                if (maxW > 0.0 && bm->lineHeight > 0) {
+                    sizeWValue = maxW;
+                    sizeHValue = static_cast<double>(lines * bm->lineHeight);
+                }
+            }
+        } else if (isTextAtlas && node.charWidth > 0 && node.charHeight > 0) {
+            const QString text = QString::fromStdString(node.labelText);
+            if (!text.isEmpty()) {
+                sizeWValue = static_cast<double>(text.size() * node.charWidth);
+                sizeHValue = static_cast<double>(node.charHeight);
+            }
+        } else if (sizePercent) {
             if (const auto* parent = doc_->session().parentOf(path)) {
                 if (parent->size.x > 0.0f) sizeWValue = node.size.x / parent->size.x * 100.0;
                 if (parent->size.y > 0.0f) sizeHValue = node.size.y / parent->size.y * 100.0;
             }
         }
 
-        auto* szRow = new QWidget(xfBox);
+        auto* szWrapper = new QWidget(xfBox);
+        auto* szVLayout = new QVBoxLayout(szWrapper);
+        szVLayout->setContentsMargins(0, 0, 0, 0);
+        szVLayout->setSpacing(4);
+
+        auto* szRow = new QWidget(szWrapper);
         auto* szLayout = new QHBoxLayout(szRow);
         szLayout->setContentsMargins(0, 0, 0, 0);
         szLayout->setSpacing(4);
-        auto* spW = makeFloatSpin(sizePercent ? 0.0 : 0.0,
-                                  sizePercent ? 99999.0 : 99999.0,
-                                  1.0, 2, sizeWValue, szRow);
+        auto* spW = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeWValue, szRow);
         spW->setObjectName(QStringLiteral("spin_size_w"));
-        auto* spH = makeFloatSpin(sizePercent ? 0.0 : 0.0,
-                                  sizePercent ? 99999.0 : 99999.0,
-                                  1.0, 2, sizeHValue, szRow);
+        auto* spH = makeFloatSpin(0.0, 99999.0, 1.0, 2, sizeHValue, szRow);
         spH->setObjectName(QStringLiteral("spin_size_h"));
         if (sizePercent) {
             spW->setDecimals(2);
@@ -964,19 +1123,98 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         connect(spW, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
         connect(spH, &QDoubleSpinBox::valueChanged, this, [applySz](double) { applySz(); });
 
-        auto* unitSz = makeUnitCombo(sizeUnitMode_, szRow);
+        auto* unitSz = makeUnitCombo(isReadOnlySize ? 0 : sizeUnitMode_, szRow);
         connect(unitSz, qOverload<int>(&QComboBox::currentIndexChanged), this,
                 [this, rebuildTransformForm](int idx) {
                     sizeUnitMode_ = idx == 0 ? 0 : 1;
                     rebuildTransformForm();
                 });
 
+        if (isReadOnlySize) {
+            spW->setEnabled(false);
+            spH->setEnabled(false);
+            unitSz->setEnabled(false);
+            const QString tip = isSprite
+                                    ? QStringLiteral("Sprite 尺寸自动与当前贴图原始尺寸保持一致")
+                                    : QStringLiteral("该控件尺寸由字体与文本内容自动计算");
+            spW->setToolTip(tip);
+            spH->setToolTip(tip);
+        }
+
         szLayout->addWidget(new QLabel(QStringLiteral("W"), szRow));
         szLayout->addWidget(spW, 1);
         szLayout->addWidget(new QLabel(QStringLiteral("H"), szRow));
         szLayout->addWidget(spH, 1);
         szLayout->addWidget(unitSz);
-        xfForm->addRow(QStringLiteral("尺寸 (Size)"), szRow);
+        szVLayout->addWidget(szRow);
+
+        if (isTextureReset || isTextLikeReset) {
+            auto* resetRow = new QWidget(szWrapper);
+            auto* resetLayout = new QHBoxLayout(resetRow);
+            resetLayout->setContentsMargins(0, 0, 0, 0);
+            resetLayout->setSpacing(4);
+            auto* btnResetSize = new QPushButton(QStringLiteral("重置尺寸"), resetRow);
+            btnResetSize->setObjectName(QStringLiteral("btn_reset_size"));
+            if (isTextureReset) {
+                auto primaryTextureOf = [](const csdstudio::core::SceneNode& n)
+                    -> std::pair<std::string, const csdstudio::core::ResourceSpec*> {
+                    if (n.ctype == "ImageViewObjectData") return {"FileData", &n.fileData};
+                    if (n.ctype == "ButtonObjectData") return {"NormalFileData", &n.normalFileData};
+                    if (n.ctype == "CheckBoxObjectData") return {"NormalBackFileData", &n.normalBackFileData};
+                    if (n.ctype == "SliderObjectData") return {"BackGroundData", &n.barFileData};
+                    if (n.ctype == "LoadingBarObjectData") return {"ImageFileData", &n.imageFileData};
+                    return {"", nullptr};
+                };
+                const auto [tag, specPtr] = primaryTextureOf(node);
+                const bool hasTexture = assetCache_ && specPtr && !specPtr->path.empty() &&
+                                        !assetCache_->getSpriteImage(*specPtr).isNull();
+                btnResetSize->setEnabled(hasTexture);
+                btnResetSize->setToolTip(hasTexture
+                                             ? QStringLiteral("将尺寸重置为当前贴图的原始像素尺寸")
+                                             : QStringLiteral("当前未设置有效贴图资源"));
+                connect(btnResetSize, &QPushButton::clicked, this, [this, path, primaryTextureOf]() {
+                    if (!doc_) return;
+                    const auto* cur = doc_->session().nodeAt(path);
+                    if (!cur) return;
+                    const auto [curTag, curSpec] = primaryTextureOf(*cur);
+                    if (curSpec && syncNodeSizeToTexture(path, curTag, *curSpec)) {
+                        emit propertyEdited();
+                        scheduleInspectorRebuild();
+                    }
+                });
+            } else {
+                btnResetSize->setToolTip(QStringLiteral("将尺寸重置为当前文字的自然宽高"));
+                connect(btnResetSize, &QPushButton::clicked, this, [this, path]() {
+                    if (!doc_ || !assetCache_) return;
+                    const auto* cur = doc_->session().nodeAt(path);
+                    if (!cur) return;
+                    QString sample = QString::fromStdString(cur->labelText);
+                    if (sample.isEmpty() && cur->ctype == "TextFieldObjectData") {
+                        sample = QString::fromStdString(cur->placeHolderText);
+                    }
+                    const QFont font = assetCache_->getFont(cur->fontResource, cur->fontName, cur->fontSize);
+                    const QFontMetricsF fm(font);
+                    const QStringList lines = sample.split(QLatin1Char('\n'));
+                    double w = 0.0;
+                    for (const QString& ln : lines) {
+                        w = std::max(w, static_cast<double>(fm.horizontalAdvance(ln)));
+                    }
+                    const double h = std::max(1, static_cast<int>(lines.size())) *
+                                     std::max(1.0, static_cast<double>(fm.height()));
+                    const float targetW = static_cast<float>(std::ceil(std::max(w, 10.0)));
+                    const float targetH = static_cast<float>(std::ceil(h));
+                    if (doc_->session().setNodeSize(path, targetW, targetH, "insp-reset-size")) {
+                        emit propertyEdited();
+                        scheduleInspectorRebuild();
+                    }
+                });
+            }
+            resetLayout->addWidget(btnResetSize);
+            resetLayout->addStretch(1);
+            szVLayout->addWidget(resetRow);
+        }
+
+        xfForm->addRow(QStringLiteral("尺寸 (Size)"), szWrapper);
     }
 
     if (!node.isSceneRoot) {
@@ -1076,8 +1314,15 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         scLayout->setContentsMargins(0, 0, 0, 0);
         scLayout->setSpacing(4);
         auto* spSx = makeFloatSpin(-100.0, 100.0, 0.05, 4, node.scale.x, scRow);
+        spSx->setObjectName(QStringLiteral("spin_scale_x"));
         auto* spSy = makeFloatSpin(-100.0, 100.0, 0.05, 4, node.scale.y, scRow);
-        auto applyScale = [this, path, spSx, spSy]() {
+        spSy->setObjectName(QStringLiteral("spin_scale_y"));
+        auto* btnScaleLink = makeScaleLinkButton(scaleLinked_, scRow);
+        auto lastScale = std::make_shared<std::pair<double, double>>(spSx->value(), spSy->value());
+        connect(btnScaleLink, &QToolButton::toggled, this, [this](bool on) { scaleLinked_ = on; });
+        auto applyScale = [this, path, spSx, spSy, lastScale]() {
+            lastScale->first = spSx->value();
+            lastScale->second = spSy->value();
             if (doc_ && doc_->session().setNodeScale(path,
                                                      static_cast<float>(spSx->value()),
                                                      static_cast<float>(spSy->value()),
@@ -1085,10 +1330,31 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                 emit propertyEdited();
             }
         };
-        connect(spSx, &QDoubleSpinBox::valueChanged, this, [applyScale](double) { applyScale(); });
-        connect(spSy, &QDoubleSpinBox::valueChanged, this, [applyScale](double) { applyScale(); });
+        connect(spSx, &QDoubleSpinBox::valueChanged, this,
+                [this, spSy, lastScale, applyScale](double newX) {
+                    if (scaleLinked_) {
+                        const double oldX = lastScale->first;
+                        const double oldY = lastScale->second;
+                        const double newY = std::abs(oldX) > 1e-6 ? oldY * (newX / oldX) : newX;
+                        const QSignalBlocker b(spSy);
+                        spSy->setValue(std::clamp(newY, spSy->minimum(), spSy->maximum()));
+                    }
+                    applyScale();
+                });
+        connect(spSy, &QDoubleSpinBox::valueChanged, this,
+                [this, spSx, lastScale, applyScale](double newY) {
+                    if (scaleLinked_) {
+                        const double oldX = lastScale->first;
+                        const double oldY = lastScale->second;
+                        const double newX = std::abs(oldY) > 1e-6 ? oldX * (newY / oldY) : newY;
+                        const QSignalBlocker b(spSx);
+                        spSx->setValue(std::clamp(newX, spSx->minimum(), spSx->maximum()));
+                    }
+                    applyScale();
+                });
         scLayout->addWidget(new QLabel(QStringLiteral("X"), scRow));
         scLayout->addWidget(spSx, 1);
+        scLayout->addWidget(btnScaleLink);
         scLayout->addWidget(new QLabel(QStringLiteral("Y"), scRow));
         scLayout->addWidget(spSy, 1);
         xfForm->addRow(QStringLiteral("缩放 (Scale)"), scRow);
@@ -1330,30 +1596,48 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         QFormLayout* colForm = nullptr;
         auto* colBox = makeSectionBox(QStringLiteral("颜色与透明度 (Appearance)"), colForm, container);
 
-        auto* colRow = new QWidget(colBox);
-        auto* colLayout = new QHBoxLayout(colRow);
-        colLayout->setContentsMargins(0, 0, 0, 0);
-        colLayout->setSpacing(6);
+        auto* opRow = new QWidget(colBox);
+        auto* opLayout = new QHBoxLayout(opRow);
+        opLayout->setContentsMargins(0, 0, 0, 0);
+        opLayout->setSpacing(6);
 
-        auto* colorEdit = new ColorEditWidget(node.color, colRow);
+        auto* opacitySlider = makeOpacitySlider(node.alpha, opRow);
+        opacitySlider->setObjectName(QStringLiteral("slider_opacity"));
+        auto* spAlpha = makeIntSpin(0, 255, node.alpha, opRow);
+        spAlpha->setObjectName(QStringLiteral("spin_opacity"));
+        spAlpha->setFixedWidth(58);
+        auto applyAlpha = [this, path](int a) {
+            if (doc_ && doc_->session().setNodeAttr(path, "Alpha", std::to_string(a), "Change Alpha", "insp-alpha")) {
+                emit propertyEdited();
+            }
+        };
+        connect(opacitySlider, &QSlider::valueChanged, this, [spAlpha, applyAlpha](int a) {
+            {
+                const QSignalBlocker b(spAlpha);
+                spAlpha->setValue(a);
+            }
+            applyAlpha(a);
+        });
+        connect(spAlpha, &QSpinBox::valueChanged, this, [opacitySlider, applyAlpha](int a) {
+            {
+                const QSignalBlocker b(opacitySlider);
+                opacitySlider->setValue(a);
+            }
+            applyAlpha(a);
+        });
+
+        opLayout->addWidget(opacitySlider, 1);
+        opLayout->addWidget(spAlpha);
+        colForm->addRow(QStringLiteral("不透明度 (Opacity)"), opRow);
+
+        auto* colorEdit = new ColorEditWidget(node.color, colBox);
         colorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
             if (doc_ && doc_->session().setNodeColor(path, "CColor", next, true)) {
                 emit propertyEdited();
                 scheduleInspectorRebuild();
             }
         };
-
-        auto* spAlpha = makeIntSpin(0, 255, node.alpha, colRow);
-        connect(spAlpha, &QSpinBox::valueChanged, this, [this, path](int a) {
-            if (doc_ && doc_->session().setNodeAttr(path, "Alpha", std::to_string(a), "Change Alpha", "insp-alpha")) {
-                emit propertyEdited();
-            }
-        });
-
-        colLayout->addWidget(colorEdit, 1);
-        colLayout->addWidget(new QLabel(QStringLiteral("Alpha:"), colRow));
-        colLayout->addWidget(spAlpha);
-        colForm->addRow(QStringLiteral("颜色 / 透明度"), colRow);
+        colForm->addRow(QStringLiteral("颜色 (Color)"), colorEdit);
         mainLayout->addWidget(colBox);
     }
 
@@ -1364,7 +1648,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                                              const csdstudio::core::ResourceSpec& spec,
                                              const QString& fileFilter,
                                              QWidget* parent,
-                                             bool allowAtlasPicker = false) {
+                                             bool allowAtlasPicker = false,
+                                             bool allowClear = false) {
         auto* row = new QWidget(parent);
         auto* h = new QHBoxLayout(row);
         h->setContentsMargins(0, 0, 0, 0);
@@ -1462,8 +1747,132 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                     });
             h->addWidget(btnAtlas);
         }
+        if (allowClear) {
+            auto* btnClear = new QPushButton(QStringLiteral("重置"), row);
+            btnClear->setEnabled(!spec.path.empty());
+            btnClear->setToolTip(QStringLiteral("清除当前自定义资源，恢复默认"));
+            connect(btnClear, &QPushButton::clicked, this, [this, path, xmlTag]() {
+                if (!doc_) return;
+                csdstudio::core::ResourceSpec empty;
+                empty.type = "Default";
+                if (doc_->session().setNodeResource(path, xmlTag, empty)) {
+                    emit propertyEdited();
+                    scheduleInspectorRebuild();
+                }
+            });
+            h->addWidget(btnClear);
+        }
         h->addWidget(btnBrowse);
         form->addRow(label, row);
+    };
+
+    auto addDisplayStateRow = [this, path](QFormLayout* form, QWidget* parent, bool displayState) {
+        auto* row = new QWidget(parent);
+        auto* h = new QHBoxLayout(row);
+        h->setContentsMargins(0, 0, 0, 0);
+        h->setSpacing(12);
+        auto* rbNormal = new QRadioButton(QStringLiteral("正常 (Normal)"), row);
+        rbNormal->setObjectName(QStringLiteral("radio_display_normal"));
+        auto* rbDisabled = new QRadioButton(QStringLiteral("禁用 (Disabled)"), row);
+        rbDisabled->setObjectName(QStringLiteral("radio_display_disabled"));
+        rbNormal->setChecked(displayState);
+        rbDisabled->setChecked(!displayState);
+        connect(rbNormal, &QRadioButton::toggled, this, [this, path](bool checked) {
+            if (!doc_) return;
+            if (doc_->session().setNodeAttr(
+                    path, "DisplayState",
+                    csdstudio::core::CsdEditorSession::formatBool(checked),
+                    "Toggle DisplayState")) {
+                emit propertyEdited();
+            }
+        });
+        h->addWidget(rbNormal);
+        h->addWidget(rbDisabled);
+        h->addStretch(1);
+        form->addRow(QStringLiteral("显示状态 (Display State)"), row);
+    };
+
+    auto addBlendFuncRows = [this, path](QFormLayout* form, QWidget* parent, int blendSrc, int blendDst) {
+        auto makeBlendCombo = [parent](int current) {
+            auto* combo = new QComboBox(parent);
+            int selIndex = -1;
+            for (const auto& factor : csdstudio::core::kBlendFactors) {
+                combo->addItem(QStringLiteral("%1 (%2)")
+                                   .arg(QString::fromLatin1(factor.name))
+                                   .arg(factor.value),
+                               factor.value);
+                if (factor.value == current) selIndex = combo->count() - 1;
+            }
+            if (selIndex < 0) {
+                combo->addItem(QStringLiteral("自定义 (%1)").arg(current), current);
+                selIndex = combo->count() - 1;
+            }
+            combo->setCurrentIndex(selIndex);
+            combo->setToolTip(QStringLiteral(
+                "对应 CSD <BlendFunc>，Src 与 Dst 共用引擎的 GL_* 因子枚举；"
+                "画布按所选组合立即预览（非标准组合为近似效果）"));
+            return combo;
+        };
+
+        auto* blendSrcCombo = makeBlendCombo(blendSrc);
+        auto* blendDstCombo = makeBlendCombo(blendDst);
+
+        connect(blendSrcCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, path, blendSrcCombo](int) {
+                    if (!doc_) return;
+                    const int value = blendSrcCombo->currentData().toInt();
+                    if (doc_->session().setNodeChildAttr(
+                            path, "BlendFunc", "Src", std::to_string(value),
+                            "Change BlendFunc Src", "blend-src")) {
+                        emit propertyEdited();
+                    }
+                });
+        connect(blendDstCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [this, path, blendDstCombo](int) {
+                    if (!doc_) return;
+                    const int value = blendDstCombo->currentData().toInt();
+                    if (doc_->session().setNodeChildAttr(
+                            path, "BlendFunc", "Dst", std::to_string(value),
+                            "Change BlendFunc Dst", "blend-dst")) {
+                        emit propertyEdited();
+                    }
+                });
+
+        form->addRow(QStringLiteral("Blend Src"), blendSrcCombo);
+        form->addRow(QStringLiteral("Blend Dst"), blendDstCombo);
+
+        auto* blendPresetRow = new QWidget(parent);
+        auto* blendPresetLayout = new QHBoxLayout(blendPresetRow);
+        blendPresetLayout->setContentsMargins(0, 0, 0, 0);
+        blendPresetLayout->setSpacing(6);
+        auto applyBlendPreset = [this, path, blendSrcCombo, blendDstCombo](int src, int dst) {
+            if (!doc_) return;
+            const bool ok1 = doc_->session().setNodeChildAttr(
+                path, "BlendFunc", "Src", std::to_string(src), "Change BlendFunc", "blend-preset");
+            const bool ok2 = doc_->session().setNodeChildAttr(
+                path, "BlendFunc", "Dst", std::to_string(dst), "Change BlendFunc", "blend-preset");
+            if (ok1 || ok2) {
+                const QSignalBlocker b1(blendSrcCombo), b2(blendDstCombo);
+                const int iSrc = blendSrcCombo->findData(src);
+                const int iDst = blendDstCombo->findData(dst);
+                if (iSrc >= 0) blendSrcCombo->setCurrentIndex(iSrc);
+                if (iDst >= 0) blendDstCombo->setCurrentIndex(iDst);
+                emit propertyEdited();
+            }
+        };
+        auto* btnNormal = new QPushButton(QStringLiteral("NORMAL"), blendPresetRow);
+        btnNormal->setToolTip(QStringLiteral("GL_ONE / GL_ONE_MINUS_SRC_ALPHA"));
+        connect(btnNormal, &QPushButton::clicked, this, [applyBlendPreset]() {
+            applyBlendPreset(1, 771);
+        });
+        auto* btnAdditive = new QPushButton(QStringLiteral("ADDITIVE"), blendPresetRow);
+        btnAdditive->setToolTip(QStringLiteral("GL_SRC_ALPHA / GL_ONE"));
+        connect(btnAdditive, &QPushButton::clicked, this, [applyBlendPreset]() {
+            applyBlendPreset(770, 1);
+        });
+        blendPresetLayout->addWidget(btnNormal, 1);
+        blendPresetLayout->addWidget(btnAdditive, 1);
+        form->addRow(QString(), blendPresetRow);
     };
 
     // ==================== 4. 九宫格 (Scale9) ====================
@@ -1914,54 +2323,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         // GL 枚举（与引擎同一套参数）。写入 CSD 后视口会立即按所选因子做近似合成，
         // 导出 CSB 后由 cocos2d-x 精确执行。
         if (isSprite) {
-            auto makeBlendCombo = [spBox](int current) {
-                auto* combo = new QComboBox(spBox);
-                int selIndex = -1;
-                for (const auto& factor : csdstudio::core::kBlendFactors) {
-                    combo->addItem(QStringLiteral("%1 (%2)")
-                                       .arg(QString::fromLatin1(factor.name))
-                                       .arg(factor.value),
-                                   factor.value);
-                    if (factor.value == current) selIndex = combo->count() - 1;
-                }
-                if (selIndex < 0) {
-                    // 非枚举值：追加并选中，避免下拉框回退到第一项。
-                    combo->addItem(QStringLiteral("自定义 (%1)").arg(current), current);
-                    selIndex = combo->count() - 1;
-                }
-                combo->setCurrentIndex(selIndex);
-                combo->setToolTip(QStringLiteral(
-                    "对应 CSD <BlendFunc>，Src 与 Dst 共用引擎的 GL_* 因子枚举；"
-                    "画布按所选组合立即预览（非标准组合为近似效果）"));
-                return combo;
-            };
-
-            auto* blendSrcCombo = makeBlendCombo(node.blendSrc);
-            auto* blendDstCombo = makeBlendCombo(node.blendDst);
-
-            connect(blendSrcCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                    [this, path, blendSrcCombo](int) {
-                        if (!doc_) return;
-                        const int value = blendSrcCombo->currentData().toInt();
-                        if (doc_->session().setNodeChildAttr(
-                                path, "BlendFunc", "Src", std::to_string(value),
-                                "Change BlendFunc Src", "blend-src")) {
-                            emit propertyEdited();
-                        }
-                    });
-            connect(blendDstCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
-                    [this, path, blendDstCombo](int) {
-                        if (!doc_) return;
-                        const int value = blendDstCombo->currentData().toInt();
-                        if (doc_->session().setNodeChildAttr(
-                                path, "BlendFunc", "Dst", std::to_string(value),
-                                "Change BlendFunc Dst", "blend-dst")) {
-                            emit propertyEdited();
-                        }
-                    });
-
-            spForm->addRow(QStringLiteral("Blend Src"), blendSrcCombo);
-            spForm->addRow(QStringLiteral("Blend Dst"), blendDstCombo);
+            addBlendFuncRows(spForm, spBox, node.blendSrc, node.blendDst);
         }
         mainLayout->addWidget(spBox);
     } else if (ct == "ButtonObjectData") {
@@ -1970,6 +2332,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         addResourcePickerRow(btnForm, QStringLiteral("正常态图片"), "NormalFileData", node.normalFileData, imgFilter, btnBox, true);
         addResourcePickerRow(btnForm, QStringLiteral("按下态图片"), "PressedFileData", node.pressedFileData, imgFilter, btnBox, true);
         addResourcePickerRow(btnForm, QStringLiteral("禁用态图片"), "DisabledFileData", node.disabledFileData, imgFilter, btnBox, true);
+        addDisplayStateRow(btnForm, btnBox, node.displayState);
 
         auto* txtEdit = new QLineEdit(QString::fromStdString(node.buttonText), btnBox);
         connect(txtEdit, &QLineEdit::editingFinished, this, [this, path, txtEdit]() {
@@ -1994,7 +2357,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         fsh->addWidget(spFs, 1);
         fsh->addWidget(txtColorEdit, 1);
         btnForm->addRow(QStringLiteral("字号 / 字色"), fsRow);
-        addResourcePickerRow(btnForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, btnBox);
+        addResourcePickerRow(btnForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, btnBox, false, true);
         mainLayout->addWidget(btnBox);
     } else if (ct == "TextObjectData") {
         QFormLayout* txForm = nullptr;
@@ -2009,7 +2372,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         txForm->addRow(QStringLiteral("文本内容"), textEdit);
 
-        addResourcePickerRow(txForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, txBox);
+        addResourcePickerRow(txForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, txBox, false, true);
 
         auto* spFs = makeIntSpin(4, 250, node.fontSize, txBox);
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
@@ -2127,17 +2490,117 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         connect(spFs, &QSpinBox::valueChanged, this, [this, path](int v) {
             if (doc_ && doc_->session().setNodeAttr(path, "FontSize", std::to_string(v), "", "tf-fs")) emit propertyEdited();
         });
-        tfForm->addRow(QStringLiteral("字号"), spFs);
+        tfForm->addRow(QStringLiteral("字号 (FontSize)"), spFs);
+        addResourcePickerRow(tfForm, QStringLiteral("字体文件"), "FontResource", node.fontResource, fontFilter, tfBox, false, true);
+
+        auto* pwdRow = new QWidget(tfBox);
+        auto* pwdH = new QHBoxLayout(pwdRow);
+        pwdH->setContentsMargins(0, 0, 0, 0);
+        pwdH->setSpacing(6);
+        auto* chkPwd = new QCheckBox(QStringLiteral("启用"), pwdRow);
+        chkPwd->setObjectName(QStringLiteral("chk_tf_password"));
+        chkPwd->setChecked(node.passwordEnable);
+        auto* pwdCharEdit = new QLineEdit(QString::fromStdString(node.passwordStyleText.empty() ? "*" : node.passwordStyleText), pwdRow);
+        pwdCharEdit->setObjectName(QStringLiteral("edit_tf_password_char"));
+        pwdCharEdit->setMaxLength(1);
+        pwdCharEdit->setEnabled(node.passwordEnable);
+        connect(chkPwd, &QCheckBox::toggled, this, [this, path, pwdCharEdit](bool checked) {
+            pwdCharEdit->setEnabled(checked);
+            if (doc_ && doc_->session().setNodeAttr(
+                           path, "PasswordEnable",
+                           csdstudio::core::CsdEditorSession::formatBool(checked),
+                           "Toggle PasswordEnable")) {
+                emit propertyEdited();
+            }
+        });
+        connect(pwdCharEdit, &QLineEdit::editingFinished, this, [this, path, pwdCharEdit]() {
+            const std::string mask = pwdCharEdit->text().isEmpty() ? "*" : pwdCharEdit->text().toStdString();
+            if (doc_ && doc_->session().setNodeAttr(path, "PasswordStyleText", mask, "Change PasswordStyleText")) {
+                emit propertyEdited();
+            }
+        });
+        pwdH->addWidget(chkPwd);
+        pwdH->addWidget(pwdCharEdit, 1);
+        tfForm->addRow(QStringLiteral("密码模式 (Password)"), pwdRow);
+
+        auto* lenRow = new QWidget(tfBox);
+        auto* lenH = new QHBoxLayout(lenRow);
+        lenH->setContentsMargins(0, 0, 0, 0);
+        lenH->setSpacing(6);
+        auto* chkLen = new QCheckBox(QStringLiteral("启用"), lenRow);
+        chkLen->setObjectName(QStringLiteral("chk_tf_max_length"));
+        chkLen->setChecked(node.maxLengthEnable);
+        auto* spMaxLen = makeIntSpin(1, 9999, std::max(1, node.maxLengthText), lenRow);
+        spMaxLen->setObjectName(QStringLiteral("spin_tf_max_length"));
+        spMaxLen->setEnabled(node.maxLengthEnable);
+        connect(chkLen, &QCheckBox::toggled, this, [this, path, spMaxLen](bool checked) {
+            spMaxLen->setEnabled(checked);
+            if (doc_ && doc_->session().setNodeAttr(
+                           path, "MaxLengthEnable",
+                           csdstudio::core::CsdEditorSession::formatBool(checked),
+                           "Toggle MaxLengthEnable")) {
+                emit propertyEdited();
+            }
+        });
+        connect(spMaxLen, &QSpinBox::valueChanged, this, [this, path](int v) {
+            if (doc_ && doc_->session().setNodeAttr(path, "MaxLengthText", std::to_string(v),
+                                                    "Change MaxLengthText", "tf-maxlen")) {
+                emit propertyEdited();
+            }
+        });
+        lenH->addWidget(chkLen);
+        lenH->addWidget(spMaxLen, 1);
+        tfForm->addRow(QStringLiteral("字数限制 (Max Length)"), lenRow);
+
         mainLayout->addWidget(tfBox);
     } else if (ct == "LoadingBarObjectData") {
         QFormLayout* lbForm = nullptr;
         auto* lbBox = makeSectionBox(QStringLiteral("进度条特性 (LoadingBar)"), lbForm, container);
         addResourcePickerRow(lbForm, QStringLiteral("进度图片"), "ImageFileData", node.imageFileData, imgFilter, lbBox, true);
-        auto* spProg = makeIntSpin(0, 100, node.progressInfo, lbBox);
-        connect(spProg, &QSpinBox::valueChanged, this, [this, path](int v) {
-            if (doc_ && doc_->session().setNodeAttr(path, "ProgressInfo", std::to_string(v), "", "lb-prog")) emit propertyEdited();
+
+        auto* progRow = new QWidget(lbBox);
+        auto* progH = new QHBoxLayout(progRow);
+        progH->setContentsMargins(0, 0, 0, 0);
+        progH->setSpacing(6);
+        auto* progSlider = makeProgressSlider(0, 100, node.progressInfo, progRow);
+        progSlider->setObjectName(QStringLiteral("slider_progress"));
+        auto* spProg = makeIntSpin(0, 100, node.progressInfo, progRow);
+        spProg->setObjectName(QStringLiteral("spin_progress"));
+        spProg->setSuffix(QStringLiteral(" %"));
+        spProg->setFixedWidth(64);
+        auto applyProg = [this, path](int v) {
+            if (doc_ && doc_->session().setNodeAttr(path, "ProgressInfo", std::to_string(v), "", "lb-prog")) {
+                emit propertyEdited();
+            }
+        };
+        connect(progSlider, &QSlider::valueChanged, this, [spProg, applyProg](int v) {
+            { const QSignalBlocker b(spProg); spProg->setValue(v); }
+            applyProg(v);
         });
-        lbForm->addRow(QStringLiteral("当前进度 (%)"), spProg);
+        connect(spProg, &QSpinBox::valueChanged, this, [progSlider, applyProg](int v) {
+            { const QSignalBlocker b(progSlider); progSlider->setValue(v); }
+            applyProg(v);
+        });
+        progH->addWidget(progSlider, 1);
+        progH->addWidget(spProg);
+        lbForm->addRow(QStringLiteral("当前进度 (Progress)"), progRow);
+
+        auto* cbProgDir = new QComboBox(lbBox);
+        cbProgDir->setObjectName(QStringLiteral("combo_progress_type"));
+        cbProgDir->addItem(QStringLiteral("从左到右 (Left to Right)"), QStringLiteral("Left_To_Right"));
+        cbProgDir->addItem(QStringLiteral("从右到左 (Right to Left)"), QStringLiteral("Right_To_Left"));
+        const int dirIdx = cbProgDir->findData(QString::fromStdString(node.loadingBarDirection));
+        cbProgDir->setCurrentIndex(std::max(0, dirIdx));
+        connect(cbProgDir, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, path, cbProgDir](int) {
+            if (doc_ && doc_->session().setNodeAttr(
+                           path, "ProgressType",
+                           cbProgDir->currentData().toString().toStdString(),
+                           "Change ProgressType")) {
+                emit propertyEdited();
+            }
+        });
+        lbForm->addRow(QStringLiteral("进度方向 (Progress Type)"), cbProgDir);
+
         mainLayout->addWidget(lbBox);
     } else if (ct == "CheckBoxObjectData") {
         QFormLayout* cbForm = nullptr;
@@ -2152,6 +2615,7 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                              node.nodeNormalFileData, imgFilter, cbBox, true);
         addResourcePickerRow(cbForm, QStringLiteral("禁用态前景"), "NodeDisableFileData",
                              node.nodeDisableFileData, imgFilter, cbBox, true);
+        addDisplayStateRow(cbForm, cbBox, node.displayState);
 
         auto* chkChecked = new QCheckBox(QStringLiteral("默认选中 (CheckedState)"), cbBox);
         chkChecked->setChecked(node.checkedState);
@@ -2178,20 +2642,45 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                              node.ballPressedData, imgFilter, slBox, true);
         addResourcePickerRow(slForm, QStringLiteral("滑块禁用态"), "BallDisabledData",
                              node.ballDisabledData, imgFilter, slBox, true);
+        addDisplayStateRow(slForm, slBox, node.displayState);
 
-        auto* spPercent = makeIntSpin(0, 100, node.percentInfo, slBox);
-        connect(spPercent, &QSpinBox::valueChanged, this, [this, path](int v) {
+        auto* pctRow = new QWidget(slBox);
+        auto* pctH = new QHBoxLayout(pctRow);
+        pctH->setContentsMargins(0, 0, 0, 0);
+        pctH->setSpacing(6);
+        auto* pctSlider = makeProgressSlider(0, 100, node.percentInfo, pctRow);
+        pctSlider->setObjectName(QStringLiteral("slider_percent"));
+        auto* spPercent = makeIntSpin(0, 100, node.percentInfo, pctRow);
+        spPercent->setObjectName(QStringLiteral("spin_percent"));
+        spPercent->setSuffix(QStringLiteral(" %"));
+        spPercent->setFixedWidth(64);
+        auto applyPct = [this, path](int v) {
             if (doc_ && doc_->session().setNodeAttr(path, "PercentInfo", std::to_string(v),
                                                     "Change PercentInfo", "sl-percent")) {
                 emit propertyEdited();
             }
+        };
+        connect(pctSlider, &QSlider::valueChanged, this, [spPercent, applyPct](int v) {
+            { const QSignalBlocker b(spPercent); spPercent->setValue(v); }
+            applyPct(v);
         });
-        slForm->addRow(QStringLiteral("当前百分比 (%)"), spPercent);
+        connect(spPercent, &QSpinBox::valueChanged, this, [pctSlider, applyPct](int v) {
+            { const QSignalBlocker b(pctSlider); pctSlider->setValue(v); }
+            applyPct(v);
+        });
+        pctH->addWidget(pctSlider, 1);
+        pctH->addWidget(spPercent);
+        slForm->addRow(QStringLiteral("当前进度 (Slider Progress)"), pctRow);
         mainLayout->addWidget(slBox);
     } else if (ct == "PanelObjectData" || ct == "ScrollViewObjectData" ||
                ct == "ListViewObjectData" || ct == "PageViewObjectData") {
         QFormLayout* pnForm = nullptr;
-        auto* pnBox = makeSectionBox(QStringLiteral("容器特性 (Panel / Scroll)"), pnForm, container);
+        const QString sectionTitle =
+            (ct == "ScrollViewObjectData") ? QStringLiteral("滚动视图特性 (ScrollView)") :
+            (ct == "ListViewObjectData")   ? QStringLiteral("列表视图特性 (ListView)") :
+            (ct == "PageViewObjectData")   ? QStringLiteral("分页视图特性 (PageView)") :
+                                             QStringLiteral("容器特性 (Panel)");
+        auto* pnBox = makeSectionBox(sectionTitle, pnForm, container);
 
         auto* chkClip = new QCheckBox(QStringLiteral("裁剪超出边界内容 (ClipAble)"), pnBox);
         chkClip->setChecked(node.clipAble);
@@ -2213,12 +2702,72 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         });
         pnForm->addRow(QStringLiteral("背景填充"), cbBgType);
 
-        if (node.comboBoxIndex > 0) {
-            auto* spBgAlpha = makeIntSpin(0, 255, node.backColorAlpha, pnBox);
-            connect(spBgAlpha, &QSpinBox::valueChanged, this, [this, path](int v) {
-                if (doc_ && doc_->session().setNodeAttr(path, "BackColorAlpha", std::to_string(v), "", "bg-alpha")) emit propertyEdited();
+        if (node.comboBoxIndex == 1) {
+            auto* bgColorEdit = new ColorEditWidget(node.singleColor, pnBox);
+            bgColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+                if (doc_ && doc_->session().setNodeColor(path, "SingleColor", next, false)) {
+                    emit propertyEdited();
+                    scheduleInspectorRebuild();
+                }
+            };
+            pnForm->addRow(QStringLiteral("背景颜色 (Color)"), bgColorEdit);
+        } else if (node.comboBoxIndex == 2) {
+            auto* firstColorEdit = new ColorEditWidget(node.firstColor, pnBox);
+            firstColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+                if (doc_ && doc_->session().setNodeColor(path, "FirstColor", next, false)) {
+                    emit propertyEdited();
+                    scheduleInspectorRebuild();
+                }
+            };
+            pnForm->addRow(QStringLiteral("起始颜色 (First)"), firstColorEdit);
+
+            auto* endColorEdit = new ColorEditWidget(node.endColor, pnBox);
+            endColorEdit->colorCommitted = [this, path](const csdstudio::core::ColorRGBA& next) {
+                if (doc_ && doc_->session().setNodeColor(path, "EndColor", next, false)) {
+                    emit propertyEdited();
+                    scheduleInspectorRebuild();
+                }
+            };
+            pnForm->addRow(QStringLiteral("结束颜色 (End)"), endColorEdit);
+
+            auto* spAngle = makeFloatSpin(-360.0, 360.0, 5.0, 1, node.colorAngle, pnBox);
+            spAngle->setSuffix(QStringLiteral(" °"));
+            connect(spAngle, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
+                if (doc_ && doc_->session().setNodeAttr(
+                               path, "ColorAngle", QString::number(v, 'f', 4).toStdString(),
+                               "Change ColorAngle", "bg-angle")) {
+                    emit propertyEdited();
+                }
             });
-            pnForm->addRow(QStringLiteral("背景透明度"), spBgAlpha);
+            pnForm->addRow(QStringLiteral("渐变角度 (Angle)"), spAngle);
+        }
+
+        if (node.comboBoxIndex > 0) {
+            auto* bgOpRow = new QWidget(pnBox);
+            auto* bgOpH = new QHBoxLayout(bgOpRow);
+            bgOpH->setContentsMargins(0, 0, 0, 0);
+            bgOpH->setSpacing(6);
+            auto* bgAlphaSlider = makeOpacitySlider(node.backColorAlpha, bgOpRow);
+            bgAlphaSlider->setObjectName(QStringLiteral("slider_bg_opacity"));
+            auto* spBgAlpha = makeIntSpin(0, 255, node.backColorAlpha, bgOpRow);
+            spBgAlpha->setObjectName(QStringLiteral("spin_bg_opacity"));
+            spBgAlpha->setFixedWidth(58);
+            auto applyBgAlpha = [this, path](int v) {
+                if (doc_ && doc_->session().setNodeAttr(path, "BackColorAlpha", std::to_string(v), "", "bg-alpha")) {
+                    emit propertyEdited();
+                }
+            };
+            connect(bgAlphaSlider, &QSlider::valueChanged, this, [spBgAlpha, applyBgAlpha](int v) {
+                { const QSignalBlocker b(spBgAlpha); spBgAlpha->setValue(v); }
+                applyBgAlpha(v);
+            });
+            connect(spBgAlpha, &QSpinBox::valueChanged, this, [bgAlphaSlider, applyBgAlpha](int v) {
+                { const QSignalBlocker b(bgAlphaSlider); bgAlphaSlider->setValue(v); }
+                applyBgAlpha(v);
+            });
+            bgOpH->addWidget(bgAlphaSlider, 1);
+            bgOpH->addWidget(spBgAlpha);
+            pnForm->addRow(QStringLiteral("背景透明度 (Opacity)"), bgOpRow);
         }
 
         addResourcePickerRow(pnForm, QStringLiteral("背景图片"), "FileData", node.fileData, imgFilter, pnBox, true);
@@ -2449,7 +2998,8 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         QFormLayout* ptForm = nullptr;
         auto* ptBox = makeSectionBox(QStringLiteral("粒子特性 (Particle)"), ptForm, container);
         addResourcePickerRow(ptForm, QStringLiteral("数据来源 (.plist)"), "FileData",
-                             node.fileData, QStringLiteral("粒子文件 (*.plist)"), ptBox);
+                             node.fileData, QStringLiteral("粒子文件 (*.plist)"), ptBox, false, true);
+        addBlendFuncRows(ptForm, ptBox, node.blendSrc, node.blendDst);
         if (!node.fileData.path.empty() && assetCache_) {
             const auto* desc = assetCache_->getParticleSystem(node.fileData.path);
             auto* infoLabel = new QLabel(ptBox);
