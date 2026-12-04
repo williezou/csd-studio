@@ -13,6 +13,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -29,6 +30,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
@@ -41,6 +43,7 @@
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTimer>
+#include <QUrl>
 #include <QUuid>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -143,6 +146,7 @@ void MainWindow::setupCenterWorkspace() {
     docTabBar_->setMovable(false);
     docTabBar_->setExpanding(false);
     docTabBar_->setDocumentMode(true);
+    docTabBar_->setContextMenuPolicy(Qt::CustomContextMenu);
     vLayout->addWidget(docTabBar_);
 
     viewport_ = new SceneViewport(assetCache_, centerContainer);
@@ -152,6 +156,8 @@ void MainWindow::setupCenterWorkspace() {
 
     connect(docTabBar_, &QTabBar::currentChanged, this, &MainWindow::switchActiveTab);
     connect(docTabBar_, &QTabBar::tabCloseRequested, this, &MainWindow::closeTabAt);
+    connect(docTabBar_, &QTabBar::customContextMenuRequested, this,
+            &MainWindow::showDocumentTabContextMenu);
 
     connect(viewport_, &SceneViewport::nodePicked, this, [this](const std::vector<int>&) {
         hierarchyPanel_->syncSelectionFromDocument();
@@ -509,8 +515,8 @@ void MainWindow::setupMenusAndToolbar() {
     fileMenu->addSeparator();
     actSave_ = fileMenu->addAction(QStringLiteral("保存 CSD"), QKeySequence::Save,
                                    this, &MainWindow::onSaveCurrent);
-    fileMenu->addAction(QStringLiteral("全部保存"), QKeySequence(QStringLiteral("Ctrl+Alt+S")),
-                        this, &MainWindow::onSaveAll);
+    actSaveAll_ = fileMenu->addAction(QStringLiteral("全部保存"), QKeySequence(QStringLiteral("Ctrl+Shift+S")),
+                                      this, &MainWindow::onSaveAll);
     actExport_ = fileMenu->addAction(QStringLiteral("导出当前 CSB"), QKeySequence(QStringLiteral("Ctrl+E")),
                                      this, &MainWindow::onExportCurrentCsb);
     actExportAll_ = fileMenu->addAction(QStringLiteral("导出全部 CSB…"), QKeySequence(QStringLiteral("Ctrl+Shift+E")),
@@ -934,8 +940,10 @@ void MainWindow::switchActiveTab(int index) {
     syncAllViewsForActiveDocument(true, true);
 }
 
-void MainWindow::closeTabAt(int index) {
-    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return;
+void MainWindow::closeTabAt(int index) { closeDocumentTab(index); }
+
+bool MainWindow::closeDocumentTab(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return false;
     EditorDocument* doc = documents_[static_cast<size_t>(index)].get();
     if (doc->session().isDirty()) {
         const auto choice = QMessageBox::question(
@@ -944,12 +952,12 @@ void MainWindow::closeTabAt(int index) {
             QStringLiteral("文件 %1 有未保存的修改，是否在关闭前保存？").arg(doc->displayTitle()),
             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
             QMessageBox::Save);
-        if (choice == QMessageBox::Cancel) return;
+        if (choice == QMessageBox::Cancel) return false;
         if (choice == QMessageBox::Save) {
             QString err;
             if (!doc->save(&err)) {
                 QMessageBox::critical(this, QStringLiteral("保存失败"), err);
-                return;
+                return false;
             }
         }
     }
@@ -958,6 +966,84 @@ void MainWindow::closeTabAt(int index) {
     docTabBar_->removeTab(index);
     activeTabIndex_ = docTabBar_->currentIndex();
     syncAllViewsForActiveDocument(true, true);
+    return true;
+}
+
+void MainWindow::closeAllDocumentTabs(int keepIndex) {
+    for (;;) {
+        int target = -1;
+        for (int i = 0; i < static_cast<int>(documents_.size()); ++i) {
+            if (i == keepIndex) continue;
+            target = i;
+            break;
+        }
+        if (target < 0) return;
+        if (!closeDocumentTab(target)) return; // user cancelled / save failed
+        // Removing a tab before the kept one shifts its index left.
+        if (keepIndex >= 0 && target < keepIndex) --keepIndex;
+    }
+}
+
+void MainWindow::showDocumentTabContextMenu(const QPoint& pos) {
+    const int index = docTabBar_->tabAt(pos);
+    if (index < 0 || index >= static_cast<int>(documents_.size())) return;
+    EditorDocument* doc = documents_[static_cast<size_t>(index)].get();
+    const QFileInfo info(doc->filePath());
+    const QString title = info.fileName().isEmpty() ? doc->displayTitle() : info.fileName();
+    const auto shortcutText = [](const QKeySequence& sequence) {
+        return sequence.toString(QKeySequence::NativeText);
+    };
+
+    QMenu menu(this);
+    QAction* actClose = menu.addAction(QStringLiteral("关闭 %1").arg(title));
+    QAction* actCloseAll = menu.addAction(QStringLiteral("关闭所有"));
+    QAction* actCloseOthers = menu.addAction(QStringLiteral("除此之外全部关闭"));
+    menu.addSeparator();
+    QAction* actSave = menu.addAction(QStringLiteral("保存 %1\t%2")
+                                          .arg(title, shortcutText(actSave_->shortcut())));
+    QAction* actSaveAll = menu.addAction(QStringLiteral("全部保存\t%1")
+                                             .arg(shortcutText(actSaveAll_->shortcut())));
+    menu.addSeparator();
+    QAction* actReveal = menu.addAction(QStringLiteral("打开所在文件夹"));
+
+    actCloseOthers->setEnabled(documents_.size() > 1);
+    actReveal->setEnabled(info.exists());
+
+    connect(actClose, &QAction::triggered, this, [this, index]() { closeTabAt(index); });
+    connect(actCloseAll, &QAction::triggered, this, [this]() { closeAllDocumentTabs(-1); });
+    connect(actCloseOthers, &QAction::triggered, this,
+            [this, index]() { closeAllDocumentTabs(index); });
+    connect(actSave, &QAction::triggered, this, [this, index]() { saveDocumentAt(index); });
+    connect(actSaveAll, &QAction::triggered, this, [this]() { onSaveAll(); });
+    connect(actReveal, &QAction::triggered, this,
+            [this, index]() { revealDocumentInFolder(index); });
+
+    menu.exec(docTabBar_->mapToGlobal(pos));
+}
+
+void MainWindow::saveDocumentAt(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return;
+    EditorDocument* doc = documents_[static_cast<size_t>(index)].get();
+    QString err;
+    if (!doc->save(&err)) {
+        outputPanel_->appendLog(QStringLiteral("保存失败：%1").arg(err), true);
+        QMessageBox::critical(this, QStringLiteral("保存失败"), err);
+        return;
+    }
+    doc->runLint(csdLinter_);
+    docTabBar_->setTabText(index, doc->displayTitle());
+    outputPanel_->appendLog(QStringLiteral("已原位保存 CSD：%1").arg(doc->filePath()));
+    if (index == activeTabIndex_) {
+        outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(), doc->lintIssues());
+        updateWindowAndTabTitles();
+    }
+}
+
+void MainWindow::revealDocumentInFolder(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= documents_.size()) return;
+    const QFileInfo info(documents_[static_cast<size_t>(index)]->filePath());
+    if (!info.exists()) return;
+    QDesktopServices::openUrl(QUrl::fromLocalFile(info.absolutePath()));
 }
 
 void MainWindow::syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebuildInspector) {
@@ -2161,20 +2247,7 @@ void MainWindow::onPublishProject() {
                              5000);
 }
 
-void MainWindow::onSaveCurrent() {
-    EditorDocument* doc = activeDocument();
-    if (!doc) return;
-    QString err;
-    if (!doc->save(&err)) {
-        outputPanel_->appendLog(QStringLiteral("保存失败：%1").arg(err), true);
-        QMessageBox::critical(this, QStringLiteral("保存失败"), err);
-        return;
-    }
-    doc->runLint(csdLinter_);
-    outputPanel_->setLintIssues(QFileInfo(doc->filePath()).fileName(), doc->lintIssues());
-    outputPanel_->appendLog(QStringLiteral("已原位保存 CSD：%1").arg(doc->filePath()));
-    updateWindowAndTabTitles();
-}
+void MainWindow::onSaveCurrent() { saveDocumentAt(activeTabIndex_); }
 
 bool MainWindow::onSaveAll() {
     bool allSaved = true;

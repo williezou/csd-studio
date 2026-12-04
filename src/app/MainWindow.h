@@ -83,6 +83,14 @@ private:
     EditorDocument* activeDocument() const;
     void switchActiveTab(int index);
     void closeTabAt(int index);
+    // Same as closeTabAt but reports whether the tab was really closed (false when
+    // the user cancels at the unsaved-changes prompt or saving fails).
+    bool closeDocumentTab(int index);
+    // keepIndex < 0 closes every tab, otherwise closes all but that tab.
+    void closeAllDocumentTabs(int keepIndex);
+    void showDocumentTabContextMenu(const QPoint& pos);
+    void saveDocumentAt(int index);
+    void revealDocumentInFolder(int index);
     void syncAllViewsForActiveDocument(bool rebuildTree, bool forceRebuildInspector);
     void updateWindowAndTabTitles();
 
@@ -181,6 +189,7 @@ private:
 
     // Actions
     QAction* actSave_ = nullptr;
+    QAction* actSaveAll_ = nullptr;
     QAction* actExport_ = nullptr;
     QAction* actExportAll_ = nullptr;
     QAction* actExportDir_ = nullptr;
