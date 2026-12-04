@@ -377,11 +377,21 @@ target_link_libraries(test_hierarchy_panel PRIVATE csdstudio_core csd2csb_lib Qt
 add_test(NAME test_hierarchy_panel COMMAND test_hierarchy_panel)
 set_tests_properties(test_hierarchy_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_output_panel
+    tests/test_output_panel.cpp
+    src/app/panels/OutputPanel.cpp
+)
+target_include_directories(test_output_panel PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_output_panel PRIVATE csd2csb_lib Qt6::Widgets)
+add_test(NAME test_output_panel COMMAND test_output_panel)
+set_tests_properties(test_output_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # Every suite is assertion-based; keep asserts alive in all build types. Release would
 # otherwise compile them out (NDEBUG) and ctest would pass without running any check.
 set(CSDSTUDIO_TEST_TARGETS
     test_inspector_panel
     test_hierarchy_panel
+    test_output_panel
     test_csdstudio_core
     test_sprite_sheet_document
     test_atlas_packer
