@@ -5,12 +5,15 @@
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFileInfo>
+#include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPolygon>
+#include <QRawFont>
+#include <QTextLayout>
 #include <QTextOption>
 #include <QVector>
 #include <QWheelEvent>
@@ -87,6 +90,249 @@ QPainter::CompositionMode blendCompositionMode(int src, int dst) {
     if (src == kGL_ONE_MINUS_DST_ALPHA && dst == kGL_ONE_MINUS_SRC_ALPHA) return CM::CompositionMode_Xor;
 
     return CM::CompositionMode_SourceOver;
+}
+
+// Builds glyph outlines directly from a project .ttf/.otf QRawFont so faces
+// whose family name collides with a macOS system font (e.g. "PingFang SC" Heavy)
+// never go through QFontDatabase and never hijack system-font nodes. Characters
+// absent from the project font (e.g. CJK in Roboto Condensed) fall back to
+// `fallbackFont`.
+QPainterPath buildRawFontOutlinePath(const QString& text, const QRawFont& rawFont,
+                                     const QFont& fallbackFont, const QRectF& box,
+                                     int flags, bool wrap) {
+    QPainterPath path;
+    if (text.isEmpty() || !rawFont.isValid()) return path;
+
+    struct Glyph {
+        QPainterPath outline;
+        double advance = 0.0;
+        bool isSpace = false;
+    };
+    struct Line {
+        std::vector<Glyph> glyphs;
+        double width = 0.0;
+    };
+
+    const QFontMetricsF fallbackMetrics(fallbackFont);
+    QString normalized = text;
+    normalized.replace(QLatin1String("\r\n"), QStringLiteral("\n"));
+    const QStringList paragraphs = normalized.split(QLatin1Char('\n'));
+
+    const double maxWidth = std::max(1.0, box.width());
+    std::vector<Line> lines;
+    for (const QString& para : paragraphs) {
+        if (para.isEmpty()) {
+            lines.push_back(Line{});
+            continue;
+        }
+
+        const QList<uint> codepoints = para.toUcs4();
+        std::vector<Glyph> paraGlyphs;
+        paraGlyphs.reserve(static_cast<std::size_t>(codepoints.size()));
+        for (uint cp : codepoints) {
+            const char32_t c32 = static_cast<char32_t>(cp);
+            const QString ch = QString::fromUcs4(&c32, 1);
+            Glyph g;
+            g.isSpace = QChar::isSpace(cp);
+            const QList<quint32> gids = rawFont.glyphIndexesForString(ch);
+            if (!gids.isEmpty() && gids.first() != 0) {
+                const QList<QPointF> advs = rawFont.advancesForGlyphIndexes(gids);
+                g.advance = advs.isEmpty() ? 0.0 : advs.first().x();
+                g.outline = rawFont.pathForGlyph(gids.first());
+            } else {
+                g.advance = fallbackMetrics.horizontalAdvance(ch);
+                g.outline.addText(QPointF(0.0, 0.0), fallbackFont, ch);
+            }
+            paraGlyphs.push_back(std::move(g));
+        }
+
+        if (!wrap || box.width() <= 1.0) {
+            Line line;
+            for (const Glyph& g : paraGlyphs) line.width += g.advance;
+            line.glyphs = std::move(paraGlyphs);
+            lines.push_back(std::move(line));
+            continue;
+        }
+
+        Line cur;
+        for (std::size_t i = 0; i < paraGlyphs.size(); ++i) {
+            Glyph& g = paraGlyphs[i];
+            if (!cur.glyphs.empty() && cur.width + g.advance > maxWidth) {
+                // Prefer breaking after the last space on the line so Latin words
+                // stay intact when possible.
+                std::size_t breakAt = cur.glyphs.size();
+                for (std::size_t j = cur.glyphs.size(); j > 0; --j) {
+                    if (cur.glyphs[j - 1].isSpace) {
+                        breakAt = j;
+                        break;
+                    }
+                }
+                if (breakAt < cur.glyphs.size()) {
+                    Line next;
+                    for (std::size_t j = breakAt; j < cur.glyphs.size(); ++j) {
+                        next.width += cur.glyphs[j].advance;
+                        next.glyphs.push_back(std::move(cur.glyphs[j]));
+                    }
+                    cur.glyphs.resize(breakAt);
+                    while (!cur.glyphs.empty() && cur.glyphs.back().isSpace) {
+                        cur.glyphs.pop_back();
+                    }
+                    cur.width = 0.0;
+                    for (const Glyph& cg : cur.glyphs) cur.width += cg.advance;
+                    lines.push_back(std::move(cur));
+                    cur = std::move(next);
+                } else {
+                    lines.push_back(std::move(cur));
+                    cur = Line{};
+                }
+                if (g.isSpace && cur.glyphs.empty()) continue;
+            }
+            cur.width += g.advance;
+            cur.glyphs.push_back(std::move(g));
+        }
+        lines.push_back(std::move(cur));
+    }
+    if (lines.empty()) return path;
+
+    const double ascent = rawFont.ascent();
+    const double lineHeight =
+        std::max(1.0, ascent + rawFont.descent() + std::max(0.0, rawFont.leading()));
+    const double totalHeight = static_cast<double>(lines.size()) * lineHeight;
+
+    double yOffset = 0.0;
+    if (flags & Qt::AlignVCenter) yOffset = (box.height() - totalHeight) * 0.5;
+    else if (flags & Qt::AlignBottom) yOffset = box.height() - totalHeight;
+
+    for (std::size_t li = 0; li < lines.size(); ++li) {
+        const Line& line = lines[li];
+        if (line.glyphs.empty()) continue;
+        double x = box.left();
+        if (flags & Qt::AlignHCenter) x += (box.width() - line.width) * 0.5;
+        else if (flags & Qt::AlignRight) x += box.width() - line.width;
+
+        const double baselineY = box.top() + yOffset + static_cast<double>(li) * lineHeight + ascent;
+        for (const Glyph& g : line.glyphs) {
+            if (!g.outline.isEmpty()) {
+                path.addPath(g.outline.translated(x, baselineY));
+            }
+            x += g.advance;
+        }
+    }
+    return path;
+}
+
+// Lays text out exactly like QPainter::drawText(box, flags, text) but returns
+// the glyph outlines instead of pixels. Stroking this path gives the same round,
+// uniform outline the engine produces (cocos2d-x strokes the FreeType glyph
+// outlines); stamping offset copies of drawText only approximated it with a
+// spiky, uneven halo that looked nothing like the runtime.
+QPainterPath buildTextOutlinePath(const QString& text, const QFont& font,
+                                  const QRawFont& rawFont, const QRectF& box,
+                                  int flags, bool wrap) {
+    if (rawFont.isValid()) {
+        return buildRawFontOutlinePath(text, rawFont, font, box, flags, wrap);
+    }
+
+    QPainterPath path;
+    if (text.isEmpty()) return path;
+
+    // QTextLayout treats '\n' as whitespace rather than a line break; convert
+    // explicit newlines to U+2028 so multi-line LabelText (e.g. "&#10;") wraps
+    // at the same lines as cocos2d-x and QPainter::drawText.
+    QString layoutText = text;
+    layoutText.replace(QLatin1String("\r\n"), QString(QChar::LineSeparator));
+    layoutText.replace(QLatin1Char('\n'), QChar::LineSeparator);
+
+    QTextOption option;
+    option.setAlignment(Qt::AlignLeft);
+    option.setWrapMode(wrap ? QTextOption::WrapAtWordBoundaryOrAnywhere
+                            : QTextOption::NoWrap);
+    QTextLayout layout(layoutText, font);
+    layout.setTextOption(option);
+    layout.beginLayout();
+
+    struct Line {
+        double y = 0.0;
+        double baseline = 0.0;
+        double width = 0.0;
+        QString text;
+    };
+    std::vector<Line> lines;
+    double totalHeight = 0.0;
+    for (;;) {
+        QTextLine line = layout.createLine();
+        if (!line.isValid()) break;
+        line.setLineWidth(std::max(1.0, box.width()));
+        line.setPosition(QPointF(0.0, totalHeight));
+        QString lineStr = layoutText.mid(line.textStart(), line.textLength());
+        while (!lineStr.isEmpty() && lineStr.endsWith(QChar::LineSeparator)) {
+            lineStr.chop(1);
+        }
+        lines.push_back(
+            {totalHeight, line.ascent(), line.naturalTextWidth(), std::move(lineStr)});
+        totalHeight += line.height();
+    }
+    layout.endLayout();
+    if (lines.empty()) return path;
+
+    double yOffset = 0.0;
+    if (flags & Qt::AlignVCenter) yOffset = (box.height() - totalHeight) * 0.5;
+    else if (flags & Qt::AlignBottom) yOffset = box.height() - totalHeight;
+
+    for (const Line& line : lines) {
+        if (line.text.isEmpty()) continue;
+        double x = box.left();
+        if (flags & Qt::AlignHCenter) x += (box.width() - line.width) * 0.5;
+        else if (flags & Qt::AlignRight) x += box.width() - line.width;
+
+        QPainterPath linePath;
+        linePath.addText(QPointF(0.0, 0.0), font, line.text);
+        linePath.translate(x, box.top() + yOffset + line.y + line.baseline);
+        path.addPath(linePath);
+    }
+    return path;
+}
+
+// Paints text with the engine's stacking order: shadow, outline, then fill.
+// Falls back to QPainter::drawText when the font has no vector glyphs.
+void paintStyledText(QPainter& p, const QString& text, const QFont& font,
+                     const QRawFont& rawFont, const QRectF& box,
+                     int flags, bool wrap, const QColor& mainColor, bool shadowEnabled,
+                     const QPointF& shadowOffset, const QColor& shadowColor,
+                     bool outlineEnabled, int outlineSize, const QColor& outlineColor) {
+    p.setFont(font);
+    const QPainterPath textPath = buildTextOutlinePath(text, font, rawFont, box, flags, wrap);
+    if (!textPath.isEmpty()) {
+        if (shadowEnabled) {
+            p.fillPath(textPath.translated(shadowOffset), shadowColor);
+        }
+        if (outlineEnabled && outlineSize > 0) {
+            // A 2*size pen centered on the glyph contour leaves `size` pixels
+            // outside, matching cocos2d-x's FT_Stroker radius.
+            const QPen outlinePen(outlineColor, static_cast<double>(outlineSize) * 2.0,
+                                  Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            p.strokePath(textPath, outlinePen);
+        }
+        p.fillPath(textPath, mainColor);
+        return;
+    }
+
+    if (shadowEnabled) {
+        p.setPen(shadowColor);
+        p.drawText(box.translated(shadowOffset), flags, text);
+    }
+    if (outlineEnabled && outlineSize > 0) {
+        p.setPen(outlineColor);
+        const double o = outlineSize;
+        for (int ox = -1; ox <= 1; ++ox) {
+            for (int oy = -1; oy <= 1; ++oy) {
+                if (ox == 0 && oy == 0) continue;
+                p.drawText(box.translated(ox * o, oy * o), flags, text);
+            }
+        }
+    }
+    p.setPen(mainColor);
+    p.drawText(box, flags, text);
 }
 
 } // namespace
@@ -387,10 +633,17 @@ QPointF SceneViewport::worldToScreen(QPointF worldPt) const {
 }
 
 QSizeF SceneViewport::computeEffectiveNodeSize(const csdstudio::core::SceneNode& node) {
+    // In cocos2d-x a Sprite always renders at its texture's natural pixel size
+    // (scaled only by ScaleX/ScaleY), even if the CSD still carries an older <Size>
+    // from before the art asset was replaced on disk.
+    if (node.ctype == "SpriteObjectData") {
+        QImage img = assetCache_->getSpriteImage(node.fileData);
+        if (!img.isNull()) return QSizeF(img.width(), img.height());
+    }
     if (node.size.x > 0.0f || node.size.y > 0.0f) {
         return QSizeF(node.size.x, node.size.y);
     }
-    if (node.ctype == "SpriteObjectData" || node.ctype == "ImageViewObjectData") {
+    if (node.ctype == "ImageViewObjectData") {
         QImage img = assetCache_->getSpriteImage(node.fileData);
         if (!img.isNull()) return QSizeF(img.width(), img.height());
     } else if (node.ctype == "ButtonObjectData") {
@@ -983,9 +1236,10 @@ void SceneViewport::drawNodeVisual(QPainter& p,
                 // Apply the sprite's BlendFunc so the canvas previews the blend.
                 const int src = (anim && anim->hasBlendFunc) ? anim->blendSrc : node.blendSrc;
                 const int dst = (anim && anim->hasBlendFunc) ? anim->blendDst : node.blendDst;
+                const QSizeF spriteSz(img.width(), img.height());
                 p.save();
                 p.setCompositionMode(blendCompositionMode(src, dst));
-                drawSpriteOrNinePatch(p, img, sz, node, false);
+                drawSpriteOrNinePatch(p, img, spriteSz, node, false);
                 p.restore();
             } else {
                 drawSpriteOrNinePatch(p, img, sz, node, true);
@@ -1007,11 +1261,17 @@ void SceneViewport::drawNodeVisual(QPainter& p,
         }
         if (!node.buttonText.empty()) {
             QFont f = assetCache_->getFont(node.fontResource, node.fontName, node.fontSize);
-            p.setFont(f);
-            p.setPen(QColor(node.textColor.r, node.textColor.g, node.textColor.b));
-            p.drawText(QRectF(0, 0, sz.width(), sz.height()),
-                       Qt::AlignCenter,
-                       QString::fromStdString(node.buttonText));
+            QRawFont rf = assetCache_->getRawFont(node.fontResource, node.fontName, node.fontSize);
+            paintStyledText(p, QString::fromStdString(node.buttonText), f, rf,
+                            QRectF(0, 0, sz.width(), sz.height()), Qt::AlignCenter, false,
+                            QColor(node.textColor.r, node.textColor.g, node.textColor.b),
+                            node.shadowEnabled,
+                            QPointF(node.shadowOffset.x, -node.shadowOffset.y),
+                            QColor(node.shadowColor.r, node.shadowColor.g, node.shadowColor.b,
+                                   node.shadowColor.a),
+                            node.outlineEnabled, node.outlineSize,
+                            QColor(node.outlineColor.r, node.outlineColor.g, node.outlineColor.b,
+                                   node.outlineColor.a));
         }
     }
     // 4. LoadingBar
@@ -1075,6 +1335,7 @@ void SceneViewport::drawNodeVisual(QPainter& p,
                                            : node.labelText;
         if (!displayStr.empty()) {
             QFont f = assetCache_->getFont(node.fontResource, node.fontName, node.fontSize);
+            QRawFont rf = assetCache_->getRawFont(node.fontResource, node.fontName, node.fontSize);
             p.setFont(f);
 
             int flags = 0;
@@ -1093,24 +1354,14 @@ void SceneViewport::drawNodeVisual(QPainter& p,
                                    ? QRectF(0, 0, sz.width(), sz.height())
                                    : QRectF(-500, -200, 1000, 400);
 
-            const QColor mainCol(tintColor.r, tintColor.g, tintColor.b);
-            if (node.shadowEnabled) {
-                p.setPen(QColor(node.shadowColor.r, node.shadowColor.g, node.shadowColor.b, node.shadowColor.a));
-                p.drawText(box.translated(node.shadowOffset.x, -node.shadowOffset.y), flags, qtext);
-            }
-            if (node.outlineEnabled && node.outlineSize > 0) {
-                const QColor outCol(node.outlineColor.r, node.outlineColor.g, node.outlineColor.b, node.outlineColor.a);
-                p.setPen(outCol);
-                const double o = node.outlineSize;
-                for (int ox = -1; ox <= 1; ++ox) {
-                    for (int oy = -1; oy <= 1; ++oy) {
-                        if (ox == 0 && oy == 0) continue;
-                        p.drawText(box.translated(ox * o, oy * o), flags, qtext);
-                    }
-                }
-            }
-            p.setPen(mainCol);
-            p.drawText(box, flags, qtext);
+            paintStyledText(p, qtext, f, rf, box, flags, node.isCustomSize,
+                            QColor(tintColor.r, tintColor.g, tintColor.b), node.shadowEnabled,
+                            QPointF(node.shadowOffset.x, -node.shadowOffset.y),
+                            QColor(node.shadowColor.r, node.shadowColor.g, node.shadowColor.b,
+                                   node.shadowColor.a),
+                            node.outlineEnabled, node.outlineSize,
+                            QColor(node.outlineColor.r, node.outlineColor.g, node.outlineColor.b,
+                                   node.outlineColor.a));
         }
     }
     // 7.5 Project node / Particle emitter

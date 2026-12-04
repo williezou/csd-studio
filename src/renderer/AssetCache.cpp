@@ -6,7 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QFontDatabase>
+#include <QRawFont>
 #include <QRegularExpression>
 #include <QTextStream>
 #include <filesystem>
@@ -51,7 +51,7 @@ void AssetCache::clear() {
     particleCache_.clear();
     particleSnapshotCache_.clear();
     spineCache_.clear();
-    fontFamilyCache_.clear();
+    rawFontCache_.clear();
     plistParseCount_ = 0;
 }
 
@@ -182,42 +182,46 @@ QFont AssetCache::getFont(const csdstudio::core::ResourceSpec& fontRes,
                           int pixelSize) {
     QString family;
     const std::string fontPath = !fontRes.path.empty() ? fontRes.path : fontName;
-    if (!fontPath.empty()) {
-        const auto resolved = paths_.resolveAsset(fontPath);
-        const bool hasFile = !resolved.empty();
-        const qint64 stamp = hasFile ? fileStamp(resolved) : -1;
-        auto it = fontFamilyCache_.find(fontPath);
-        if (it != fontFamilyCache_.end() && it->second.stamp == stamp) {
-            family = it->second.family;
-        } else {
-            // Unregister the previous copy so a regenerated font file is re-read
-            // instead of silently keeping its old glyph outlines.
-            if (it != fontFamilyCache_.end() && it->second.id >= 0) {
-                QFontDatabase::removeApplicationFont(it->second.id);
-            }
-            CachedFont entry;
-            entry.stamp = stamp;
-            if (hasFile) {
-                const int id = QFontDatabase::addApplicationFont(
-                    pathToQString(resolved));
-                entry.id = id;
-                if (id >= 0) {
-                    const QStringList families = QFontDatabase::applicationFontFamilies(id);
-                    if (!families.isEmpty()) {
-                        entry.family = families.first();
-                    }
-                }
-            } else if (fontPath.find('.') == std::string::npos) {
-                entry.family = QString::fromStdString(fontPath);
-            }
-            family = entry.family;
-            fontFamilyCache_[fontPath] = entry;
-        }
+    if (!fontPath.empty() && fontPath.find('.') == std::string::npos) {
+        family = QString::fromStdString(fontPath);
     }
-
     QFont font = family.isEmpty() ? QFont(QStringLiteral("PingFang SC")) : QFont(family);
     font.setPixelSize(std::max(1, pixelSize));
     return font;
+}
+
+QRawFont AssetCache::getRawFont(const csdstudio::core::ResourceSpec& fontRes,
+                                const std::string& fontName,
+                                int pixelSize) {
+    const std::string fontPath = !fontRes.path.empty() ? fontRes.path : fontName;
+    if (fontPath.empty()) return {};
+
+    const auto resolved = paths_.resolveAsset(fontPath);
+    if (resolved.empty()) return {};
+
+    const qint64 stamp = fileStamp(resolved);
+    auto it = rawFontCache_.find(fontPath);
+    if (it == rawFontCache_.end() || it->second.stamp != stamp) {
+        CachedFontData entry;
+        entry.stamp = stamp;
+        QFile file(pathToQString(resolved));
+        if (file.open(QIODevice::ReadOnly)) {
+            entry.data = file.readAll();
+        }
+        auto [ins, _] = rawFontCache_.insert_or_assign(fontPath, std::move(entry));
+        it = ins;
+    }
+
+    if (it->second.data.isEmpty()) return {};
+
+    const int sz = std::max(1, pixelSize);
+    auto sit = it->second.sized.find(sz);
+    if (sit != it->second.sized.end()) {
+        return sit->second;
+    }
+    QRawFont raw(it->second.data, static_cast<qreal>(sz), QFont::PreferDefaultHinting);
+    it->second.sized.emplace(sz, raw);
+    return raw;
 }
 
 const BmFontAtlas* AssetCache::getBmFont(const csdstudio::core::ResourceSpec& fntRes) {

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <QByteArray>
 #include <QFont>
 #include <QImage>
+#include <QRawFont>
 #include <QSize>
 #include <QString>
 #include <cstddef>
@@ -55,10 +57,17 @@ public:
     // Returns RGB-modulated QImage (cached when color != 255,255,255).
     QImage getTintedImage(const csdstudio::core::ResourceSpec& res, csdstudio::core::ColorRGBA rgb);
 
-    // Loads/registers a project .ttf/.otf font and returns a configured QFont.
+    // Returns a fallback QFont (never pollutes QFontDatabase with project .ttf files).
     QFont getFont(const csdstudio::core::ResourceSpec& fontRes,
                   const std::string& fontName,
                   int pixelSize);
+
+    // Loads a project .ttf/.otf directly into a QRawFont so faces whose family
+    // name collides with a macOS system font (e.g. "PingFang SC" Heavy) render
+    // their exact glyphs without hijacking the global system font family.
+    QRawFont getRawFont(const csdstudio::core::ResourceSpec& fontRes,
+                        const std::string& fontName,
+                        int pixelSize);
 
     // Loads and parses an AngelCode .fnt bitmap font + its page PNG.
     const BmFontAtlas* getBmFont(const csdstudio::core::ResourceSpec& fntRes);
@@ -104,10 +113,10 @@ private:
         qint64 stamp = -1; // fnt + page texture stamp
         QString pagePath;
     };
-    struct CachedFont {
-        QString family;
-        int id = -1; // QFontDatabase registration, -1 when not a file
+    struct CachedFontData {
+        QByteArray data;
         qint64 stamp = -1;
+        std::unordered_map<int, QRawFont> sized; // pixelSize -> QRawFont
     };
     struct CachedSubCsd {
         std::unique_ptr<csdstudio::core::CsdEditorSession> session;
@@ -139,7 +148,7 @@ private:
     std::unordered_map<std::string, QImage> tintedCache_;
     std::unordered_map<std::string, ParsedPlist> plistCache_;
     std::size_t plistParseCount_ = 0;
-    std::unordered_map<std::string, CachedFont> fontFamilyCache_;
+    std::unordered_map<std::string, CachedFontData> rawFontCache_;
     std::unordered_map<std::string, CachedBmFont> bmFontCache_;
     std::unordered_map<std::string, CachedSubCsd> subCsdCache_;
     std::unordered_map<std::string, CachedParticle> particleCache_;

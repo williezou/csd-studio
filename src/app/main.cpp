@@ -104,6 +104,7 @@ int main(int argc, char* argv[]) {
     double smokeSkewY = 0.0;
     int smokeAtlasClickRow = -1;
     QString smokeImageViewer;  // --smoke-image-viewer <path>: open an image and verify
+    double smokeZoomPercent = 0.0; // --smoke-zoom <percent>: fixed canvas zoom for screenshots
     bool openedFromCommandLine = false;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -145,6 +146,8 @@ int main(int argc, char* argv[]) {
             smokeAtlasClickRow = QString::fromLocal8Bit(argv[++i]).toInt();
         } else if (arg == QLatin1String("--smoke-image-viewer") && i + 1 < argc) {
             smokeImageViewer = QString::fromLocal8Bit(argv[++i]);
+        } else if (arg == QLatin1String("--smoke-zoom") && i + 1 < argc) {
+            smokeZoomPercent = QString::fromLocal8Bit(argv[++i]).toDouble();
         } else if (arg == QLatin1String("--smoke-context-menu")) {
             smokeContextMenu = true;
         } else if (arg == QLatin1String("--smoke-help-menu")) {
@@ -183,9 +186,15 @@ int main(int argc, char* argv[]) {
     if (smokeTimeline) {
         win.showTimelineForSmoke();
     }
+    if (smokeZoomPercent > 0.0) {
+        if (auto* viewport = win.findChild<csdstudio::app::SceneViewport*>()) {
+            viewport->setZoomLevel(smokeZoomPercent / 100.0);
+        }
+    }
     // Automated runs must not overwrite the user's remembered window layout.
     if (!smokeScreenshotPath.isEmpty() || smokeContextMenu || smokeHelpMenu ||
         smokeTimeline || !smokeLayout.isEmpty() || !smokeSelectName.isEmpty() ||
+        smokeZoomPercent > 0.0 ||
         !smokeCreates.isEmpty() ||
         !smokeCheckboxText.isEmpty() || smokeSkewSet || !smokeDropCtype.isEmpty() ||
         !smokeAtlasPlist.isEmpty() || smokeAtlasClickRow >= 0 || !smokeImageViewer.isEmpty() ||
