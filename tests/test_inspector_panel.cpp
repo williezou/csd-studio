@@ -146,6 +146,10 @@ static void testExtendedWidgetInspectors(const core::WorkspacePaths& paths) {
         <AbstractNodeData Name="Box" ActionTag="13" ctype="PanelObjectData" ComboBoxIndex="1" BackColorAlpha="102">
           <Size X="200" Y="200" />
         </AbstractNodeData>
+        <AbstractNodeData Name="Label" ActionTag="14" ctype="TextObjectData" FontSize="20" LabelText="Hello" ShadowEnabled="True" ShadowOffsetX="2" ShadowOffsetY="-2">
+          <Size X="100" Y="30" />
+          <ShadowColor A="255" R="0" G="0" B="0" />
+        </AbstractNodeData>
       </Children>
     </ObjectData>
   </Content></Content>
@@ -205,6 +209,19 @@ static void testExtendedWidgetInspectors(const core::WorkspacePaths& paths) {
     assert(bgSlider && bgSpin && bgSlider->value() == 102 && bgSpin->value() == 102);
     bgSlider->setValue(180);
     assert(bgSpin->value() == 180 && doc.selectedNode()->backColorAlpha == 180);
+
+    // Text: shadow X/Y pixel offset spinboxes read and write the CSD attributes.
+    doc.setSelection({4});
+    panel.refreshInspector(true);
+    auto* shX = panel.findChild<QDoubleSpinBox*>(QStringLiteral("spin_shadow_offset_x"));
+    auto* shY = panel.findChild<QDoubleSpinBox*>(QStringLiteral("spin_shadow_offset_y"));
+    assert(shX && shY);
+    assert(std::fabs(shX->value() - 2.0) < 0.001);
+    assert(std::fabs(shY->value() + 2.0) < 0.001);
+    shX->setValue(6.5);
+    shY->setValue(-4.0);
+    assert(std::fabs(doc.selectedNode()->shadowOffset.x - 6.5f) < 0.001f);
+    assert(std::fabs(doc.selectedNode()->shadowOffset.y + 4.0f) < 0.001f);
 }
 
 static QByteArray atlasPlist(const QString& frameKey) {

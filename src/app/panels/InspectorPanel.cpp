@@ -2544,6 +2544,38 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
         shh->addWidget(shadowColorEdit, 1);
         txForm->addRow(QStringLiteral("阴影样式"), shRow);
 
+        auto* shOffRow = new QWidget(txBox);
+        auto* shOffLayout = new QHBoxLayout(shOffRow);
+        shOffLayout->setContentsMargins(0, 0, 0, 0);
+        shOffLayout->setSpacing(4);
+        auto* spShOffX = makeFloatSpin(-9999.0, 9999.0, 1.0, 2, node.shadowOffset.x, shOffRow);
+        spShOffX->setObjectName(QStringLiteral("spin_shadow_offset_x"));
+        spShOffX->setToolTip(QStringLiteral("阴影水平偏移（像素）"));
+        auto* spShOffY = makeFloatSpin(-9999.0, 9999.0, 1.0, 2, node.shadowOffset.y, shOffRow);
+        spShOffY->setObjectName(QStringLiteral("spin_shadow_offset_y"));
+        spShOffY->setToolTip(QStringLiteral("阴影垂直偏移（像素，向上为正）"));
+        connect(spShOffX, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
+            if (doc_ && doc_->session().setNodeAttr(
+                           path, "ShadowOffsetX",
+                           csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)),
+                           "Change ShadowOffsetX", "shadow-off-x")) {
+                emit propertyEdited();
+            }
+        });
+        connect(spShOffY, &QDoubleSpinBox::valueChanged, this, [this, path](double v) {
+            if (doc_ && doc_->session().setNodeAttr(
+                           path, "ShadowOffsetY",
+                           csdstudio::core::CsdEditorSession::formatFloat4(static_cast<float>(v)),
+                           "Change ShadowOffsetY", "shadow-off-y")) {
+                emit propertyEdited();
+            }
+        });
+        shOffLayout->addWidget(new QLabel(QStringLiteral("X"), shOffRow));
+        shOffLayout->addWidget(spShOffX, 1);
+        shOffLayout->addWidget(new QLabel(QStringLiteral("Y"), shOffRow));
+        shOffLayout->addWidget(spShOffY, 1);
+        txForm->addRow(QStringLiteral("阴影偏移 (像素)"), shOffRow);
+
         mainLayout->addWidget(txBox);
     } else if (ct == "TextBMFontObjectData") {
         QFormLayout* bmForm = nullptr;
