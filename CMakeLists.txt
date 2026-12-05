@@ -370,6 +370,20 @@ target_link_libraries(test_inspector_panel PRIVATE csdstudio_core csd2csb_lib Qt
 add_test(NAME test_inspector_panel COMMAND test_inspector_panel)
 set_tests_properties(test_inspector_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_scene_viewport
+    tests/test_scene_viewport.cpp
+    src/app/EditorDocument.cpp
+    src/app/viewport/SceneViewport.cpp
+    src/renderer/AssetCache.cpp
+    src/renderer/PlistAtlas.cpp
+    src/renderer/ParticleSystem.cpp
+    src/renderer/SpineSystem.cpp
+)
+target_include_directories(test_scene_viewport PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_scene_viewport PRIVATE csdstudio_core csd2csb_lib Qt6::Widgets ZLIB::ZLIB)
+add_test(NAME test_scene_viewport COMMAND test_scene_viewport)
+set_tests_properties(test_scene_viewport PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(test_hierarchy_panel
     tests/test_hierarchy_panel.cpp
     src/app/EditorDocument.cpp
@@ -393,6 +407,7 @@ set_tests_properties(test_output_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=o
 # otherwise compile them out (NDEBUG) and ctest would pass without running any check.
 set(CSDSTUDIO_TEST_TARGETS
     test_inspector_panel
+    test_scene_viewport
     test_hierarchy_panel
     test_output_panel
     test_csdstudio_core

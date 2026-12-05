@@ -41,6 +41,11 @@ signals:
                                  QSize sourceSize,
                                  const std::vector<int>& parentScenePath,
                                  int insertIndex);
+    // A plain image file dragged from the resource tree (or Finder); create a
+    // Sprite showing it.
+    void imageDropRequested(const QString& imageFilePath,
+                            const std::vector<int>& parentScenePath,
+                            int insertIndex);
     void deleteNodeRequested(const std::vector<int>& scenePath);
     void duplicateNodeRequested(const std::vector<int>& scenePath);
     void renameNodeRequested(const std::vector<int>& scenePath, const QString& newName);

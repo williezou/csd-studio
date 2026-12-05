@@ -35,12 +35,27 @@ QString csdPathFromMime(const QMimeData* mime) {
     return QFileInfo(path).isFile() ? path : QString();
 }
 
-// One external resource drag: either a .csd (ProjectNode) or an atlas frame
-// (Sprite). `frameName` is empty for the .csd case.
+// A plain image dragged from the resource tree (or Finder). Atlas frames arrive
+// through kAtlasFrameMimeType instead, so this only handles loose files.
+QString imagePathFromMime(const QMimeData* mime) {
+    const QString path = localResourcePathFromMime(mime);
+    if (path.isEmpty()) return {};
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != QLatin1String("png") && suffix != QLatin1String("jpg") &&
+        suffix != QLatin1String("jpeg")) {
+        return {};
+    }
+    return QFileInfo(path).isFile() ? path : QString();
+}
+
+// One external resource drag: a .csd (ProjectNode), an atlas frame (Sprite) or a
+// plain image (Sprite). `frameName` is empty for the .csd / image cases; `isImage`
+// distinguishes the two Sprite sources.
 struct ResourceDropPayload {
     QString path;
     QString frameName;
     QSize sourceSize;
+    bool isImage = false;
 };
 
 bool resourceDropFromMime(const QMimeData* mime, ResourceDropPayload* payload) {
@@ -49,13 +64,23 @@ bool resourceDropFromMime(const QMimeData* mime, ResourceDropPayload* payload) {
         payload->path = frame.plistPath;
         payload->frameName = frame.frameName;
         payload->sourceSize = frame.sourceSize;
+        payload->isImage = false;
         return true;
     }
     const QString csdPath = csdPathFromMime(mime);
-    if (csdPath.isEmpty()) return false;
-    payload->path = csdPath;
+    if (!csdPath.isEmpty()) {
+        payload->path = csdPath;
+        payload->frameName.clear();
+        payload->sourceSize = QSize();
+        payload->isImage = false;
+        return true;
+    }
+    const QString imagePath = imagePathFromMime(mime);
+    if (imagePath.isEmpty()) return false;
+    payload->path = imagePath;
     payload->frameName.clear();
     payload->sourceSize = QSize();
+    payload->isImage = true;
     return true;
 }
 
@@ -296,7 +321,9 @@ HierarchyPanel::HierarchyPanel(QWidget* parent) : QWidget(parent) {
                               (position == HierarchyTree::DropPos::BelowItem ? 1 : 0);
             }
         }
-        if (payload.frameName.isEmpty()) {
+        if (payload.isImage) {
+            emit imageDropRequested(payload.path, parentPath, insertIndex);
+        } else if (payload.frameName.isEmpty()) {
             emit projectNodeDropRequested(payload.path, parentPath, insertIndex);
         } else {
             emit atlasFrameDropRequested(payload.path, payload.frameName,

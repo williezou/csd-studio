@@ -167,6 +167,14 @@ private:
                                     bool hasPosition,
                                     QPointF position,
                                     int insertIndex = -1);
+    // Creates a Sprite showing a plain image file dragged from the resource tree
+    // (or Finder). The reference is written as MarkedSubImage when a `.csi` packs
+    // the image into an atlas, otherwise as a loose Normal path.
+    bool createSpriteFromImage(const QString& imageFilePath,
+                               const std::vector<int>& parentScenePath,
+                               bool hasPosition,
+                               QPointF position,
+                               int insertIndex = -1);
     void deleteSelectedNode();
     void duplicateSelectedNode();
     bool createCustomWidgetUnder(const std::vector<int>& parentScenePath,

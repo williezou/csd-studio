@@ -6,6 +6,7 @@
 #include <QDropEvent>
 #include <QFileInfo>
 #include <QFontMetricsF>
+#include <QImageReader>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -2550,6 +2551,19 @@ QString csdResourcePathFromMime(const QMimeData* mime) {
     return QFileInfo(path).isFile() ? path : QString();
 }
 
+// A plain image dragged from the resource tree (or Finder). Atlas frames arrive
+// through kAtlasFrameMimeType instead, so this only handles loose files.
+QString imageResourcePathFromMime(const QMimeData* mime) {
+    const QString path = localResourcePathFromMime(mime);
+    if (path.isEmpty()) return {};
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != QLatin1String("png") && suffix != QLatin1String("jpg") &&
+        suffix != QLatin1String("jpeg")) {
+        return {};
+    }
+    return QFileInfo(path).isFile() ? path : QString();
+}
+
 } // namespace
 
 std::vector<int> SceneViewport::dropParentPathFor(QPointF screenPt) const {
@@ -2625,6 +2639,27 @@ void SceneViewport::updateAtlasFrameDropPreview(const QString& frameName, QSize 
     dropPreviewLocalPos_ = parentLocalPoint(dropPreviewParent_, screenPt);
     if (sourceSize.isValid() && !sourceSize.isEmpty()) {
         dropPreviewSize_ = QSizeF(sourceSize);
+    } else {
+        const auto defaultSize = csdstudio::core::CsdEditorSession::defaultSizeForCtype(
+            "SpriteObjectData");
+        dropPreviewSize_ = QSizeF(defaultSize.x, defaultSize.y);
+    }
+    dropPreviewActive_ = true;
+    update();
+}
+
+void SceneViewport::updateImageDropPreview(const QString& imageFilePath, QPointF screenPt) {
+    if (!doc_ || imageFilePath.isEmpty()) {
+        clearDropPreview();
+        return;
+    }
+    dropPreviewCtype_ = QStringLiteral("SpriteObjectData");
+    dropPreviewParent_ = dropParentPathFor(screenPt);
+    dropPreviewLocalPos_ = parentLocalPoint(dropPreviewParent_, screenPt);
+    // Read the natural size so the dashed outline is the Sprite's actual footprint.
+    const QSize imageSize = QImageReader(imageFilePath).size();
+    if (imageSize.isValid() && !imageSize.isEmpty()) {
+        dropPreviewSize_ = QSizeF(imageSize);
     } else {
         const auto defaultSize = csdstudio::core::CsdEditorSession::defaultSizeForCtype(
             "SpriteObjectData");
@@ -2718,6 +2753,13 @@ void SceneViewport::dragEnterEvent(QDragEnterEvent* event) {
         updateProjectNodeDropPreview(csdPath, event->position());
         return;
     }
+    const QString imagePath = imageResourcePathFromMime(event->mimeData());
+    if (!imagePath.isEmpty()) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        updateImageDropPreview(imagePath, event->position());
+        return;
+    }
     const QString ctype = widgetCtypeFromMime(event->mimeData());
     if (ctype.isEmpty()) {
         event->ignore();
@@ -2746,6 +2788,13 @@ void SceneViewport::dragMoveEvent(QDragMoveEvent* event) {
         event->setDropAction(Qt::CopyAction);
         event->accept();
         updateProjectNodeDropPreview(csdPath, event->position());
+        return;
+    }
+    const QString imagePath = imageResourcePathFromMime(event->mimeData());
+    if (!imagePath.isEmpty()) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        updateImageDropPreview(imagePath, event->position());
         return;
     }
     const QString ctype = widgetCtypeFromMime(event->mimeData());
@@ -2789,6 +2838,17 @@ void SceneViewport::dropEvent(QDropEvent* event) {
         event->setDropAction(Qt::CopyAction);
         event->accept();
         emit projectNodeDropRequested(csdPath, parentPath, localPos);
+        return;
+    }
+    const QString imagePath = imageResourcePathFromMime(event->mimeData());
+    if (!imagePath.isEmpty()) {
+        const QPointF dropPt = event->position();
+        const std::vector<int> parentPath = dropParentPathFor(dropPt);
+        const QPointF localPos = parentLocalPoint(parentPath, dropPt);
+        clearDropPreview();
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+        emit imageDropRequested(imagePath, parentPath, localPos);
         return;
     }
     const QString ctype = widgetCtypeFromMime(event->mimeData());

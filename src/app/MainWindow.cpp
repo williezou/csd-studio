@@ -6,6 +6,7 @@
 #include "app/WidgetTypes.h"
 #include "app/ResourceAudit.h"
 #include "app/atlas/AtlasBatch.h"
+#include "app/atlas/AtlasSourceIndex.h"
 #include "app/atlas/SpriteSheetEditorDialog.h"
 
 #include <QActionGroup>
@@ -183,6 +184,11 @@ void MainWindow::setupCenterWorkspace() {
                 createSpriteFromAtlasFrame(plistPath, frameName, sourceSize, parentPath,
                                            true, localPos);
             });
+    connect(viewport_, &SceneViewport::imageDropRequested, this,
+            [this](const QString& imagePath, const std::vector<int>& parentPath,
+                   QPointF localPos) {
+                createSpriteFromImage(imagePath, parentPath, true, localPos);
+            });
     connect(viewport_, &SceneViewport::zoomChanged, this, [this](double z) {
         if (zoomStatusLabel_) {
             zoomStatusLabel_->setText(QStringLiteral("缩放: %1%").arg(static_cast<int>(std::round(z * 100.0))));
@@ -310,6 +316,11 @@ void MainWindow::setupDockPanels() {
                    const std::vector<int>& parentPath, int insertIndex) {
                 createSpriteFromAtlasFrame(plistPath, frameName, sourceSize, parentPath,
                                            false, QPointF(), insertIndex);
+            });
+    connect(hierarchyPanel_, &HierarchyPanel::imageDropRequested, this,
+            [this](const QString& imagePath, const std::vector<int>& parentPath,
+                   int insertIndex) {
+                createSpriteFromImage(imagePath, parentPath, false, QPointF(), insertIndex);
             });
     connect(hierarchyPanel_, &HierarchyPanel::deleteNodeRequested, this,
             [this](const std::vector<int>&) { deleteSelectedNode(); });
@@ -1396,6 +1407,98 @@ bool MainWindow::createSpriteFromAtlasFrame(const QString& plistPath,
     refreshAfterStructuralChange(newPath);
     outputPanel_->appendLog(
         QStringLiteral("已从图集拖入精灵：%1 → %2").arg(frameName, relative));
+    return true;
+}
+
+bool MainWindow::createSpriteFromImage(const QString& imageFilePath,
+                                       const std::vector<int>& parentScenePath,
+                                       bool hasPosition,
+                                       QPointF position,
+                                       int insertIndex) {
+    auto* doc = activeDocument();
+    if (!doc) {
+        outputPanel_->appendLog(
+            QStringLiteral("请先打开一个 .csd 文件，再拖入图片创建 Sprite"), true);
+        return false;
+    }
+
+    const QFileInfo imageInfo(imageFilePath);
+    if (!imageInfo.isFile()) {
+        outputPanel_->appendLog(
+            QStringLiteral("拖入的图片不存在：%1").arg(imageFilePath), true);
+        return false;
+    }
+
+    // Builds the FileData reference: MarkedSubImage (+plist) when a `.csi` packs the
+    // image, otherwise a loose Normal path relative to the mounted roots.
+    csdstudio::core::ResourceSpec spec;
+    if (!resourceSpecForImageFile(paths_, imageFilePath, QString(), &spec)) {
+        outputPanel_->appendLog(
+            QStringLiteral("只能拖入工程内的 png / jpg 图片：%1").arg(imageFilePath), true);
+        return false;
+    }
+
+    const auto* parent = doc->session().nodeAt(parentScenePath);
+    QString baseName = imageInfo.completeBaseName();
+    if (baseName.isEmpty()) baseName = QStringLiteral("Sprite");
+    std::string nodeName = baseName.toStdString();
+    if (parent) {
+        auto nameTaken = [parent](const std::string& candidate) {
+            for (const auto& child : parent->children) {
+                if (child && child->name == candidate) return true;
+            }
+            return false;
+        };
+        if (nameTaken(nodeName)) {
+            for (int i = 1;; ++i) {
+                const std::string candidate = nodeName + "_" + std::to_string(i);
+                if (!nameTaken(candidate)) {
+                    nodeName = candidate;
+                    break;
+                }
+            }
+        }
+    }
+
+    csdstudio::core::CsdEditorSession::AddNodeOptions options;
+    options.name = nodeName;
+    options.hasPosition = hasPosition;
+    if (hasPosition) {
+        options.position = {static_cast<float>(position.x()),
+                            static_cast<float>(position.y())};
+    }
+    options.insertIndex = insertIndex;
+    // Adopt the image's natural size so the Sprite matches the picture on drop.
+    const QImage texture = assetCache_->getSpriteImage(spec);
+    if (!texture.isNull() && texture.width() > 0 && texture.height() > 0) {
+        options.hasSize = true;
+        options.size = {static_cast<float>(texture.width()),
+                        static_cast<float>(texture.height())};
+    }
+
+    std::vector<int> newPath;
+    if (!doc->session().addNode(parentScenePath, "SpriteObjectData", options, &newPath)) {
+        outputPanel_->appendLog(
+            QStringLiteral("从图片创建 Sprite 失败：%1").arg(imageFilePath), true);
+        return false;
+    }
+
+    if (!doc->session().setNodeResource(newPath, "FileData", spec)) {
+        outputPanel_->appendLog(
+            QStringLiteral("Sprite 已创建，但写入图片引用失败：%1").arg(imageFilePath), true);
+    }
+
+    refreshAfterStructuralChange(newPath);
+    const QString reference = QString::fromStdString(spec.path);
+    if (spec.type == "MarkedSubImage") {
+        outputPanel_->appendLog(
+            QStringLiteral("已拖入图片创建精灵：%1 → %2（图集 %3）")
+                .arg(imageInfo.fileName(), reference, QString::fromStdString(spec.plist)));
+    } else {
+        outputPanel_->appendLog(
+            QStringLiteral("已拖入图片创建精灵：%1 → %2")
+                .arg(imageInfo.fileName(), reference));
+    }
     return true;
 }
 

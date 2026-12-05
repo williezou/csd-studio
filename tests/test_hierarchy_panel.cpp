@@ -1,12 +1,18 @@
 #include <QAction>
 #include <QApplication>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QElapsedTimer>
+#include <QImage>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMimeData>
+#include <QTemporaryDir>
 #include <QTreeWidget>
 #include <cassert>
 
+#include "app/DragDrop.h"
 #include "app/EditorDocument.h"
 #include "app/panels/HierarchyPanel.h"
 
@@ -192,6 +198,60 @@ void testCollapseParentCollapsesDescendants() {
     assert(!child->isExpanded());
 }
 
+// Dropping a plain image from the resource tree onto a container node must request
+// a Sprite under it (MainWindow performs the actual creation).
+void testImageDropRequestsSprite() {
+    QTemporaryDir dir;
+    assert(dir.isValid());
+    const QString imagePath = dir.filePath(QStringLiteral("hero.png"));
+    QImage image(64, 48, QImage::Format_ARGB32);
+    image.fill(Qt::green);
+    assert(image.save(imagePath));
+
+    app::EditorDocument doc;
+    app::HierarchyPanel panel;
+    QTreeWidget* tree = preparePanel(panel, doc);
+    tree->resize(300, 300);
+
+    bool emitted = false;
+    QString receivedPath;
+    std::vector<int> receivedParent{9};
+    int receivedIndex = 9;
+    QObject::connect(&panel, &app::HierarchyPanel::imageDropRequested, &panel,
+                     [&](const QString& path, const std::vector<int>& parent, int index) {
+                         emitted = true;
+                         receivedPath = path;
+                         receivedParent = parent;
+                         receivedIndex = index;
+                     });
+
+    // Drop on the root row: it accepts children, so the new Sprite becomes its child.
+    QTreeWidgetItem* root = tree->topLevelItem(0);
+    assert(root);
+    tree->expandAll();
+    QApplication::processEvents();
+    const QRect rootRect = tree->visualItemRect(root);
+    assert(rootRect.isValid());
+    const QPointF dropPos(rootRect.center());
+
+    QMimeData mime;
+    mime.setData(QString::fromLatin1(app::kResourcePathMimeType), imagePath.toUtf8());
+    // Item views receive drag/drop through the scroll area's viewport.
+    QWidget* viewport = tree->viewport();
+    // Qt only delivers a Drop to a widget that accepted the preceding DragEnter.
+    QDragEnterEvent enter(dropPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(viewport, &enter);
+    assert(enter.isAccepted());
+    QDropEvent drop(dropPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(viewport, &drop);
+    assert(drop.isAccepted());
+
+    assert(emitted);
+    assert(receivedPath == imagePath);
+    assert(receivedParent.empty()); // scene root
+    assert(receivedIndex == -1);    // appended
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -200,5 +260,6 @@ int main(int argc, char** argv) {
     testInlineRenameFromContextMenu();
     testRootRenameFromContextMenu();
     testCollapseParentCollapsesDescendants();
+    testImageDropRequestsSprite();
     return 0;
 }

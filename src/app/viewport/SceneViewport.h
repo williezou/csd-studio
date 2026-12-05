@@ -122,6 +122,11 @@ signals:
                                  QSize sourceSize,
                                  const std::vector<int>& parentScenePath,
                                  QPointF parentLocalPos);
+    // A plain image file was dragged from the resource tree (or Finder); create a
+    // Sprite showing it at the drop point.
+    void imageDropRequested(const QString& imageFilePath,
+                            const std::vector<int>& parentScenePath,
+                            QPointF parentLocalPos);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -235,6 +240,9 @@ private:
     void updateProjectNodeDropPreview(const QString& csdFilePath, QPointF screenPt);
     void updateAtlasFrameDropPreview(const QString& frameName, QSize sourceSize,
                                      QPointF screenPt);
+    // Image-file drop: sizes the preview from the image itself so the outline
+    // matches the Sprite that will be created.
+    void updateImageDropPreview(const QString& imageFilePath, QPointF screenPt);
     void clearDropPreview();
     void drawDropPreview(QPainter& p);
 
