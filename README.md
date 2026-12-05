@@ -8,6 +8,8 @@
 - **原生性能**：画布基于 `QWidget` + `QPainter` 按需重绘，静止时不占 CPU/GPU。
 - **与引擎一致的导出**：内置 `csd2csb`，输出与 Cocos 引擎一致的 FlatBuffers `.csb`。
 
+![工作台总览](docs/images/workbench.png)
+
 ## 功能
 
 ### 工作台与画布
@@ -20,6 +22,10 @@
 - **适配预览**：按多种设备分辨率预览，按引擎固定高度策略与 LayoutComponent 规则重排节点。
 - 从「控件」库拖控件到画布即新建节点，落点所在容器自动成为父节点。
 
+**适配预览**：按目标设备重排布局，标尺与设计分辨率参考框随预览切换。
+
+![适配预览](docs/images/preview.png)
+
 ### 节点与属性
 
 - **对象结构**：节点树、类型徽标、显隐、锁定、过滤、⌘ / Shift 多选、拖拽重排与跨父移动；右键新建 / 重命名 / 复制 / 删除，⌘C / ⌘V 支持多节点及跨文档粘贴，自动处理重名与 `Tag` / `ActionTag`。
@@ -28,9 +34,15 @@
 - 图片 / 字体 / 子 CSD / 图集字段可从资源树或 Finder 拖入；「图集」按钮打开子图选择器。图片字段在输入、浏览或拖入源图时，会自动识别是否被 `.csi` 图集打包，已打包则写成 `MarkedSubImage`（子图名 + plist），不会被当成散图。
 - **Spine 节点**：选择 3.x 骨架 `.json`（同目录需有同名 `.atlas` 与贴图），切换动画、皮肤、循环 / 单播并重播，只读列出插槽、骨骼、附件与事件；「事件写入时间轴」按 60 fps 写成 `FrameEvent` 轨道（导出为 CSB `EventFrame`）。以 `CustomClassName="Spine"` 与 `SpineAnimation` / `SpineSkin` / `SpineLoop` 写入 CSD。
 
+**图集子图选择器**：从 `.plist` 图集里挑子图，带缩略图、原始尺寸与图集区域信息。
+
+![图集子图选择器](docs/images/picker.png)
+
 ### 动画时间轴
 
 交互参考 Spine，所有编辑按字节级补丁写回，每次操作是一个撤销步骤。
+
+![时间轴](docs/images/timeline.png)
 
 - **关键帧**：选中节点按 `K` 写入；双击轨道插入；拖动、删除、复制粘贴，多选拖动覆盖冲突帧。
 - **运动曲线**：缓动预设与自定义贝塞尔，可批量应用；可直接编辑关键帧数值。
@@ -144,7 +156,7 @@ COCOS_ENGINE_ROOT=<engine> COCOS_STUDIO_ROOT=<cocosstudio> COCOS_RES_ROOT=<res> 
 | `src/app/` | 主窗口、多标签文档、画布、图集编辑器、停靠面板与对话框 |
 | `tests/` | 核心层、图集、资源、时间轴等单元测试与真实工程扫描测试 |
 | `third_party/cocos2d-x/` | cocos2d-x 头文件子集与 tinyxml2 / flatbuffers（含许可证） |
-| `docs/` | [调研与架构方案](docs/research-and-plan.md)、[csd2csb 验证报告](docs/csd2csb-verification.md) |
+| `docs/` | [调研与架构方案](docs/research-and-plan.md)、[csd2csb 验证报告](docs/csd2csb-verification.md)、[界面截图](docs/images/) |
 
 核心库已在真实工程全量 `.csd` 语料上做过解析与无损往返回归验证，设置 `COCOS_STUDIO_ROOT` 即可对任意工作区复跑。
 
