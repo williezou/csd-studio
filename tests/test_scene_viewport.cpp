@@ -55,8 +55,10 @@ void testImageDropRequestsSprite(const QString& imagePath) {
     QMimeData mime;
     mime.setData(QString::fromLatin1(app::kResourcePathMimeType), imagePath.toUtf8());
     // Qt only delivers a Drop to a widget that accepted the preceding DragEnter.
-    QDragEnterEvent enter(QPointF(20, 20), Qt::CopyAction, &mime, Qt::LeftButton,
-                          Qt::NoModifier);
+    // QPoint is used because the QPointF overload only exists since Qt 6.16.
+    QT_IGNORE_DEPRECATIONS(
+        QDragEnterEvent enter(QPoint(20, 20), Qt::CopyAction, &mime, Qt::LeftButton,
+                              Qt::NoModifier);)
     QCoreApplication::sendEvent(&viewport, &enter);
     assert(enter.isAccepted());
     QDropEvent drop(QPointF(20, 20), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
@@ -86,8 +88,9 @@ void testNonImageDropIgnored(const QString& textPath) {
 
     QMimeData mime;
     mime.setData(QString::fromLatin1(app::kResourcePathMimeType), textPath.toUtf8());
-    QDragEnterEvent enter(QPointF(20, 20), Qt::CopyAction, &mime, Qt::LeftButton,
-                          Qt::NoModifier);
+    QT_IGNORE_DEPRECATIONS(
+        QDragEnterEvent enter(QPoint(20, 20), Qt::CopyAction, &mime, Qt::LeftButton,
+                              Qt::NoModifier);)
     QCoreApplication::sendEvent(&viewport, &enter);
     assert(!enter.isAccepted());
     QDropEvent drop(QPointF(20, 20), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);

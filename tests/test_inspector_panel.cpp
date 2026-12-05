@@ -322,8 +322,10 @@ static void testAtlasSourceAutoDetection() {
         mime.setData(QString::fromLatin1(app::kResourcePathMimeType),
                      (csdRoot + QLatin1Char('/') + frameKey).toUtf8());
         // Qt only delivers a Drop to a widget that accepted the preceding DragEnter.
-        QDragEnterEvent enter(QPointF(2, 2), Qt::CopyAction, &mime, Qt::LeftButton,
-                              Qt::NoModifier);
+        // QPoint is used because the QPointF overload only exists since Qt 6.16.
+        QT_IGNORE_DEPRECATIONS(
+            QDragEnterEvent enter(QPoint(2, 2), Qt::CopyAction, &mime, Qt::LeftButton,
+                                  Qt::NoModifier);)
         QCoreApplication::sendEvent(edit, &enter);
         assert(enter.isAccepted());
         QDropEvent drop(QPointF(2, 2), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
@@ -352,8 +354,9 @@ static void testAtlasSourceAutoDetection() {
         QMimeData mime;
         mime.setData(QString::fromLatin1(app::kAtlasFrameMimeType),
                      app::encodeAtlasFrameDragPayload(payload));
-        QDragEnterEvent enter(QPointF(2, 2), Qt::CopyAction, &mime, Qt::LeftButton,
-                              Qt::NoModifier);
+        QT_IGNORE_DEPRECATIONS(
+            QDragEnterEvent enter(QPoint(2, 2), Qt::CopyAction, &mime, Qt::LeftButton,
+                                  Qt::NoModifier);)
         QCoreApplication::sendEvent(edit, &enter);
         assert(enter.isAccepted());
         QDropEvent drop(QPointF(2, 2), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);

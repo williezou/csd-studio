@@ -232,14 +232,17 @@ void testImageDropRequestsSprite() {
     QApplication::processEvents();
     const QRect rootRect = tree->visualItemRect(root);
     assert(rootRect.isValid());
-    const QPointF dropPos(rootRect.center());
+    // QPoint keeps this compiling against Qt < 6.16, whose QDragEnterEvent only
+    // takes QPoint (the QPointF overload was added in 6.16).
+    const QPoint dropPos(rootRect.center());
 
     QMimeData mime;
     mime.setData(QString::fromLatin1(app::kResourcePathMimeType), imagePath.toUtf8());
     // Item views receive drag/drop through the scroll area's viewport.
     QWidget* viewport = tree->viewport();
     // Qt only delivers a Drop to a widget that accepted the preceding DragEnter.
-    QDragEnterEvent enter(dropPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QT_IGNORE_DEPRECATIONS(
+        QDragEnterEvent enter(dropPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);)
     QCoreApplication::sendEvent(viewport, &enter);
     assert(enter.isAccepted());
     QDropEvent drop(dropPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
