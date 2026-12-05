@@ -21,5 +21,9 @@ out/
 tmp/
 .tmp/
 
+# Python bytecode (scripts/)
+__pycache__/
+*.pyc
+
 # clangd index cache
 .cache/
