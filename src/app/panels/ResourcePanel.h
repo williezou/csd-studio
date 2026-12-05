@@ -86,8 +86,17 @@ private:
     // Rebuilds the file-system model from scratch. QFileSystemModel relies on its
     // watcher to refresh folders and has no public "rescan" API, so re-creating it is
     // the only reliable way to pick up changes the watcher missed.
-    void rebuildModel();
+    // `preserveScroll` re-applies the viewport position afterwards, so a manual
+    // refresh does not snap the tree back to the top.
+    void rebuildModel(bool preserveScroll = true);
     void restoreViewState(const QStringList& expandedPaths, const QString& currentPath);
+    // Saves the viewport's top row (path + pixel offset) before the models are torn
+    // down. A path survives the rebuild; a raw scrollbar value does not.
+    void captureScrollState();
+    // Re-applies the captured position once the re-created model has rows. Returns
+    // false while the target row is not resolvable yet so callers can retry as the
+    // scrollbar's range grows.
+    bool applyPendingScroll(bool force = false);
     QString selectedFilePath() const;
     QStringList expandedFilePaths() const;
 
@@ -133,6 +142,22 @@ private:
     bool hasBuiltTree_ = false;
     // Set while a first-mount expansion is still waiting for the model to load.
     bool pendingInitialExpand_ = false;
+    // Viewport position captured across a model rebuild: the top-most visible row's
+    // file path and its pixel offset from the viewport top.
+    struct ScrollAnchor {
+        QString path;
+        QString frameName; // set when the top row is an atlas frame
+        int offset = 0;
+        int value = 0;
+        bool valid = false;
+    };
+    ScrollAnchor pendingScroll_;
+    // True while applyPendingScroll moves the scrollbar, so that motion is not
+    // mistaken for a user scroll (which cancels the pending restore).
+    bool applyingScroll_ = false;
+    // True while rebuildModel tears down and re-creates the models; the scrollbar
+    // reset it causes must not cancel the position saved just before it.
+    bool rebuildingModel_ = false;
     // Guards the recursive collapse so programmatic collapses do not re-enter it.
     bool collapsingDescendants_ = false;
     QLabel* rootLabel_ = nullptr;

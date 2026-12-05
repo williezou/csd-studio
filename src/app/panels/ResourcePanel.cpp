@@ -1052,7 +1052,19 @@ ResourcePanel::ResourcePanel(QWidget* parent)
     treeView_->viewport()->setMouseTracking(true);
     treeView_->viewport()->installEventFilter(this);
     connect(treeView_->verticalScrollBar(), &QScrollBar::valueChanged, this,
-            [this](int) { hideHoverPreview(); });
+            [this](int) {
+                hideHoverPreview();
+                // A scroll the user started means the saved position is obsolete. The
+                // model rebuild itself also resets the scrollbar, so ignore that too.
+                if (!applyingScroll_ && !rebuildingModel_) pendingScroll_ = ScrollAnchor{};
+            });
+    // A rebuilt model fills its rows asynchronously; re-apply the saved viewport
+    // position whenever the scrollbar range grows so the tree does not sit at the
+    // top until the deferred fallback fires.
+    connect(treeView_->verticalScrollBar(), &QScrollBar::rangeChanged, this,
+            [this](int, int) {
+                if (pendingScroll_.valid) applyPendingScroll();
+            });
 
     // Compact asset preview bar at bottom (shows image dimensions/thumbnail or CSD path)
     auto* previewBox = new QWidget(this);
@@ -1441,7 +1453,76 @@ void ResourcePanel::restoreViewState(const QStringList& expandedPaths,
     treeView_->scrollTo(modelIdx);
 }
 
-void ResourcePanel::rebuildModel() {
+void ResourcePanel::captureScrollState() {
+    pendingScroll_ = ScrollAnchor{};
+    if (!treeView_ || !treeModel_) return;
+    const QScrollBar* bar = treeView_->verticalScrollBar();
+    if (!bar) return;
+    pendingScroll_.value = bar->value();
+    // The top-most visible row can start a few pixels above the viewport (partially
+    // scrolled), so indexAt(0, 0) may miss it; probe a little further down.
+    QModelIndex top;
+    for (int y = 0; y <= 4 && !top.isValid(); ++y) {
+        top = treeView_->indexAt(QPoint(0, y));
+    }
+    if (!top.isValid()) return;
+    pendingScroll_.path = treeModel_->filePathForIndex(top);
+    if (pendingScroll_.path.isEmpty()) return;
+    if (treeModel_->isAtlasFrameIndex(top)) {
+        // Frame rows share their plist's path; keep the frame name to find the row.
+        pendingScroll_.frameName = treeModel_->data(top).toString();
+    }
+    pendingScroll_.offset = treeView_->visualRect(top).top();
+    pendingScroll_.valid = true;
+}
+
+bool ResourcePanel::applyPendingScroll(bool force) {
+    if (!pendingScroll_.valid || applyingScroll_ || !treeView_ || !treeModel_) return false;
+    QModelIndex idx;
+    if (!pendingScroll_.frameName.isEmpty()) {
+        const QModelIndex plistIdx = viewIndexForPath(pendingScroll_.path);
+        if (plistIdx.isValid()) {
+            treeView_->expand(plistIdx);
+            if (treeModel_->canFetchMore(plistIdx)) treeModel_->fetchMore(plistIdx);
+            for (int row = 0; row < treeModel_->rowCount(plistIdx); ++row) {
+                const QModelIndex child = treeModel_->index(row, 0, plistIdx);
+                if (treeModel_->data(child).toString() == pendingScroll_.frameName) {
+                    idx = child;
+                    break;
+                }
+            }
+        }
+    } else {
+        idx = viewIndexForPath(pendingScroll_.path);
+    }
+    if (!idx.isValid()) {
+        if (!force) return false;
+        // The anchored row is gone (deleted/renamed); fall back to the raw offset so
+        // the list still lands near where the user left it.
+        if (QScrollBar* bar = treeView_->verticalScrollBar()) {
+            bar->setValue(pendingScroll_.value);
+        }
+        pendingScroll_ = ScrollAnchor{};
+        return true;
+    }
+    applyingScroll_ = true;
+    treeView_->scrollTo(idx, QAbstractItemView::PositionAtTop);
+    // Keep the anchored row at the same pixel offset it had before the rebuild, so
+    // a half-scrolled top row does not visibly jump.
+    const int delta = treeView_->visualRect(idx).top() - pendingScroll_.offset;
+    if (delta != 0) {
+        if (QScrollBar* bar = treeView_->verticalScrollBar()) {
+            bar->setValue(bar->value() + delta);
+        }
+    }
+    applyingScroll_ = false;
+    // While rows above the anchor are still loading they push it down, so the anchor
+    // stays set until the rebuild's deferred (force) pass settles the position.
+    if (force) pendingScroll_ = ScrollAnchor{};
+    return true;
+}
+
+void ResourcePanel::rebuildModel(bool preserveScroll) {
     hideHoverPreview();
     hoverPreviewCache_.clear();
     if (rootPath_.isEmpty()) return;
@@ -1456,6 +1537,14 @@ void ResourcePanel::rebuildModel() {
         fsModel_ = nullptr;
         return;
     }
+    // Remember where the user was looking before the models are torn down; the
+    // scrollbar itself is reset by setModel(nullptr).
+    if (preserveScroll) {
+        captureScrollState();
+    } else {
+        pendingScroll_ = ScrollAnchor{};
+    }
+    rebuildingModel_ = true;
     const QString currentPath = selectedFilePath();
     const QStringList expandedPaths = expandedFilePaths();
     // First mount reveals the workspace contents; later reloads restore what the
@@ -1478,6 +1567,15 @@ void ResourcePanel::rebuildModel() {
     fsModel_->setRootPath(rootPath_);
     syncTreeRootIndex();
     restoreViewState(expandedPaths, currentPath);
+    // restoreViewState scrolls to the restored selection; put the viewport back on
+    // the row the user was actually looking at. The fresh model may not have that
+    // row yet, so retry as the scrollbar range grows and force the raw offset later.
+    applyPendingScroll();
+    if (pendingScroll_.valid) {
+        QTimer::singleShot(300, this, [this]() {
+            if (pendingScroll_.valid) applyPendingScroll(/*force=*/true);
+        });
+    }
     if (initialBuild) expandWorkspaceRootRow();
     // setRootPath's delayed sort emits layoutChanged, which drops the header's
     // hidden sections; restore the single-column look after the dust settles.
@@ -1496,10 +1594,12 @@ void ResourcePanel::rebuildModel() {
                               }
                               disconnect(*connection);
                               restoreViewState(expandedPaths, currentPath);
+                              if (pendingScroll_.valid) applyPendingScroll();
                               if (pendingInitialExpand_) expandWorkspaceRootRow();
                           });
 
     hasBuiltTree_ = true;
+    rebuildingModel_ = false;
     refreshAtlasMarkers();
 }
 
@@ -1936,13 +2036,15 @@ void ResourcePanel::setRootPath(const QString& rootDir) {
     QDir dir(rootDir);
     if (!dir.exists()) {
         rootLabel_->setText(QStringLiteral("未找到目录: %1").arg(rootDir));
-        rebuildModel();
+        rebuildModel(/*preserveScroll=*/false);
         return;
     }
     rootLabel_->setText(dir.dirName() + QStringLiteral(" (") + rootDir + QStringLiteral(")"));
     rootLabel_->setToolTip(rootDir);
 
-    rebuildModel();
+    // A different workspace starts at the top; only same-root refreshes keep the
+    // viewport position.
+    rebuildModel(/*preserveScroll=*/false);
 }
 
 void ResourcePanel::updatePreviewForFrame(const QString& plistPath,

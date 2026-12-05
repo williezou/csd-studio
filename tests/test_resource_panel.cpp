@@ -17,10 +17,12 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTreeView>
 #include <QUrl>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 
@@ -705,6 +707,62 @@ int main(int argc, char* argv[]) {
                           "atlas frame payload carries sourceSize");
                     delete mime;
                 }
+            }
+        }
+    }
+
+    // A manual refresh rebuilds the models from scratch. The viewport must stay on
+    // the row the user was looking at instead of snapping back to the top.
+    QTemporaryDir scrollDir;
+    check(scrollDir.isValid(), "scroll temp dir");
+    if (scrollDir.isValid()) {
+        const QDir sRoot(scrollDir.path());
+        for (int i = 0; i < 60; ++i) {
+            const QString name = QStringLiteral("file_%1.png").arg(i, 2, 10, QLatin1Char('0'));
+            check(writeFile(sRoot.filePath(name)), "write scroll fixture file");
+        }
+
+        csdstudio::app::ResourcePanel scrollPanel;
+        scrollPanel.resize(280, 200);
+        scrollPanel.show();
+        scrollPanel.setRootPath(scrollDir.path());
+        QTreeView* scrollView = scrollPanel.findChild<QTreeView*>();
+        check(scrollView != nullptr, "scroll tree view exists");
+        if (scrollView) {
+            const QString scrollRootName = QFileInfo(scrollDir.path()).fileName();
+            auto scrollRoot = [&]() { return workspaceRootRow(scrollView, scrollRootName); };
+            check(waitFor([&]() {
+                QAbstractItemModel* m = scrollView->model();
+                return m && scrollRoot().isValid() && m->rowCount(scrollRoot()) == 60;
+            }), "scroll fixture is fully listed");
+            QAbstractItemModel* before = scrollView->model();
+            const QModelIndex rootBefore = scrollRoot();
+            QScrollBar* bar = scrollView->verticalScrollBar();
+            check(bar && bar->maximum() > 0, "scroll fixture overflows the viewport");
+            if (bar && bar->maximum() > 0) {
+                // Scroll a few rows down and remember the top visible row.
+                bar->setValue(bar->maximum() / 2);
+                QCoreApplication::processEvents();
+                const QModelIndex topBefore = scrollView->indexAt(QPoint(2, 2));
+                check(topBefore.isValid(), "scrolled tree has a top visible row");
+                const QString topName = before->data(topBefore).toString();
+                const int valueBefore = bar->value();
+
+                scrollPanel.refresh();
+                // The rebuilt model loads asynchronously; the position is restored as
+                // the rows arrive (plus a deferred fallback).
+                check(waitFor([&]() {
+                    QAbstractItemModel* m = scrollView->model();
+                    if (!m || m == before) return false;
+                    const QModelIndex rootNow = workspaceRootRow(scrollView, scrollRootName);
+                    if (!rootNow.isValid() || m->rowCount(rootNow) != 60) return false;
+                    QCoreApplication::processEvents();
+                    const QModelIndex topNow = scrollView->indexAt(QPoint(2, 2));
+                    return topNow.isValid() && m->data(topNow).toString() == topName;
+                }), "refresh keeps the top visible row");
+                check(std::abs(scrollView->verticalScrollBar()->value() - valueBefore) <=
+                          scrollView->verticalScrollBar()->singleStep() * 2,
+                      "refresh keeps the scrollbar near its previous position");
             }
         }
     }
