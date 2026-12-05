@@ -2,8 +2,12 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QImage>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
@@ -13,8 +17,10 @@
 #include <cassert>
 #include <cmath>
 
+#include "app/DragDrop.h"
 #include "app/EditorDocument.h"
 #include "app/PathUtils.h"
+#include "app/atlas/AtlasSourceIndex.h"
 #include "app/panels/InspectorPanel.h"
 #include "core/workspace/WorkspacePaths.h"
 #include "renderer/AssetCache.h"
@@ -201,6 +207,245 @@ static void testExtendedWidgetInspectors(const core::WorkspacePaths& paths) {
     assert(bgSpin->value() == 180 && doc.selectedNode()->backColorAlpha == 180);
 }
 
+static QByteArray atlasPlist(const QString& frameKey) {
+    return QByteArray(
+               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               "<plist version=\"1.0\"><dict>\n"
+               "<key>frames</key><dict>\n"
+               "  <key>") +
+        frameKey.toUtf8() +
+        "</key><dict>\n"
+        "    <key>frame</key><string>{{0,0},{80,30}}</string>\n"
+        "    <key>offset</key><string>{0,0}</string>\n"
+        "    <key>rotated</key><false/>\n"
+        "    <key>sourceSize</key><string>{80,30}</string>\n"
+        "  </dict>\n"
+        "</dict>\n"
+        "<key>metadata</key><dict>\n"
+        "  <key>format</key><integer>2</integer>\n"
+        "  <key>textureFileName</key><string>images.png</string>\n"
+        "</dict>\n</dict></plist>\n";
+}
+
+static bool writeTextFile(const QString& path, const QByteArray& content) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    return file.write(content) == content.size();
+}
+
+static QLineEdit* resourceEditFor(app::InspectorPanel& panel, const QString& text) {
+    for (auto* edit : panel.findChildren<QLineEdit*>()) {
+        if (edit->text() == text) return edit;
+    }
+    return nullptr;
+}
+
+// A file packed by a `.csi` must be written as a MarkedSubImage reference, both when
+// typed into the path field and when dropped/browsed, instead of a loose Normal path.
+static void testAtlasSourceAutoDetection() {
+    QTemporaryDir root;
+    assert(root.isValid());
+    const QString csdRoot = root.filePath(QStringLiteral("cocosstudio"));
+    const QString resRoot = root.filePath(QStringLiteral("res"));
+    const QString frameKey = QStringLiteral("atlas/images/frame_a.png");
+
+    QImage source(80, 30, QImage::Format_ARGB32);
+    source.fill(Qt::blue);
+    assert(QDir().mkpath(csdRoot + QStringLiteral("/atlas/images")));
+    assert(source.save(csdRoot + QLatin1Char('/') + frameKey));
+    assert(writeTextFile(resRoot + QStringLiteral("/atlas/images.plist"), atlasPlist(frameKey)));
+    assert(writeTextFile(
+        csdRoot + QStringLiteral("/atlas/images.csi"),
+        QByteArray("<PlistInfoProjectFile>\n"
+                   "  <Content>\n"
+                   "    <ImageFiles>\n"
+                   "      <FilePathData Path=\"") +
+            frameKey.toUtf8() +
+            "\" />\n"
+            "    </ImageFiles>\n"
+            "  </Content>\n"
+            "</PlistInfoProjectFile>\n"));
+
+    // Loose image that is not packed by any .csi stays a Normal reference.
+    assert(source.save(csdRoot + QStringLiteral("/loose.png")));
+
+    const core::WorkspacePaths paths(pathFromQString(root.path()));
+    assert(!paths.csdRoot().empty() && !paths.csbRoot().empty());
+
+    auto loadSpriteDoc = [](app::EditorDocument& doc) {
+        assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children><AbstractNodeData Name="Sprite" ActionTag="1" ctype="SpriteObjectData">
+        <Size X="100" Y="100" />
+        <FileData Type="Normal" Path="old.png" Plist="" />
+      </AbstractNodeData></Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+        doc.session().setNodeSize({0}, 100, 100);
+        doc.setSelection({0});
+    };
+
+    renderer::AssetCache cache(paths);
+
+    // 1. Typing the packed image's path upgrades the reference to MarkedSubImage.
+    {
+        app::EditorDocument doc;
+        loadSpriteDoc(doc);
+        app::InspectorPanel panel(paths, &cache);
+        panel.setDocument(&doc);
+        QLineEdit* edit = resourceEditFor(panel, QStringLiteral("old.png"));
+        assert(edit);
+        edit->setText(frameKey);
+        assert(QMetaObject::invokeMethod(edit, "editingFinished", Qt::DirectConnection));
+        QApplication::processEvents();
+        const auto* node = doc.selectedNode();
+        assert(node);
+        assert(node->fileData.type == "MarkedSubImage");
+        assert(node->fileData.path == frameKey.toStdString());
+        assert(node->fileData.plist == "atlas/images.plist");
+        // The sub-image's source size is adopted like a loose texture.
+        assert(node->size.x == 80 && node->size.y == 30);
+    }
+
+    // 2. Dropping the packed image's file writes the same atlas reference.
+    {
+        app::EditorDocument doc;
+        loadSpriteDoc(doc);
+        app::InspectorPanel panel(paths, &cache);
+        panel.setDocument(&doc);
+        QLineEdit* edit = resourceEditFor(panel, QStringLiteral("old.png"));
+        assert(edit);
+        QMimeData mime;
+        mime.setData(QString::fromLatin1(app::kResourcePathMimeType),
+                     (csdRoot + QLatin1Char('/') + frameKey).toUtf8());
+        // Qt only delivers a Drop to a widget that accepted the preceding DragEnter.
+        QDragEnterEvent enter(QPointF(2, 2), Qt::CopyAction, &mime, Qt::LeftButton,
+                              Qt::NoModifier);
+        QCoreApplication::sendEvent(edit, &enter);
+        assert(enter.isAccepted());
+        QDropEvent drop(QPointF(2, 2), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(edit, &drop);
+        QApplication::processEvents();
+        const auto* node = doc.selectedNode();
+        assert(node);
+        assert(node->fileData.type == "MarkedSubImage");
+        assert(node->fileData.path == frameKey.toStdString());
+        assert(node->fileData.plist == "atlas/images.plist");
+        assert(node->size.x == 80 && node->size.y == 30);
+    }
+
+    // 2b. Dragging a frame out of an expanded .plist writes that frame reference.
+    {
+        app::EditorDocument doc;
+        loadSpriteDoc(doc);
+        app::InspectorPanel panel(paths, &cache);
+        panel.setDocument(&doc);
+        QLineEdit* edit = resourceEditFor(panel, QStringLiteral("old.png"));
+        assert(edit);
+        app::AtlasFrameDragPayload payload;
+        payload.plistPath = QStringLiteral("atlas/images.plist");
+        payload.frameName = frameKey;
+        payload.sourceSize = QSize(80, 30);
+        QMimeData mime;
+        mime.setData(QString::fromLatin1(app::kAtlasFrameMimeType),
+                     app::encodeAtlasFrameDragPayload(payload));
+        QDragEnterEvent enter(QPointF(2, 2), Qt::CopyAction, &mime, Qt::LeftButton,
+                              Qt::NoModifier);
+        QCoreApplication::sendEvent(edit, &enter);
+        assert(enter.isAccepted());
+        QDropEvent drop(QPointF(2, 2), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(edit, &drop);
+        QApplication::processEvents();
+        const auto* node = doc.selectedNode();
+        assert(node);
+        assert(node->fileData.type == "MarkedSubImage");
+        assert(node->fileData.path == frameKey.toStdString());
+        assert(node->fileData.plist == "atlas/images.plist");
+    }
+
+    // 3. A loose image typed into an atlas-backed node downgrades to Normal.
+    {
+        app::EditorDocument doc;
+        assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children><AbstractNodeData Name="Sprite" ActionTag="1" ctype="SpriteObjectData">
+        <Size X="100" Y="100" />
+        <FileData Type="MarkedSubImage" Path="atlas/images/frame_a.png" Plist="atlas/images.plist" />
+      </AbstractNodeData></Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+        doc.setSelection({0});
+        app::InspectorPanel panel(paths, &cache);
+        panel.setDocument(&doc);
+        QLineEdit* edit = resourceEditFor(panel, QStringLiteral("atlas/images/frame_a.png"));
+        assert(edit);
+        edit->setText(QStringLiteral("loose.png"));
+        assert(QMetaObject::invokeMethod(edit, "editingFinished", Qt::DirectConnection));
+        QApplication::processEvents();
+        const auto* node = doc.selectedNode();
+        assert(node);
+        assert(node->fileData.type == "Normal");
+        assert(node->fileData.path == "loose.png");
+        assert(node->fileData.plist.empty());
+    }
+
+    // 4. Plain focus-out on an unchanged atlas frame keeps the reference intact.
+    {
+        app::EditorDocument doc;
+        assert(doc.session().loadFromString(R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Children><AbstractNodeData Name="Sprite" ActionTag="1" ctype="SpriteObjectData">
+        <Size X="80" Y="30" />
+        <FileData Type="MarkedSubImage" Path="atlas/images/frame_a.png" Plist="atlas/images.plist" />
+      </AbstractNodeData></Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)"));
+        doc.setSelection({0});
+        app::InspectorPanel panel(paths, &cache);
+        panel.setDocument(&doc);
+        QLineEdit* edit = resourceEditFor(panel, QStringLiteral("atlas/images/frame_a.png"));
+        assert(edit);
+        assert(QMetaObject::invokeMethod(edit, "editingFinished", Qt::DirectConnection));
+        QApplication::processEvents();
+        const auto* node = doc.selectedNode();
+        assert(node);
+        assert(node->fileData.type == "MarkedSubImage");
+        assert(node->fileData.path == "atlas/images/frame_a.png");
+        assert(node->fileData.plist == "atlas/images.plist");
+    }
+
+    // 5. Dropping the image file on the canvas uses the same atlas detection: the
+    //    Sprite's FileData must be a sub-image reference, not a loose path.
+    {
+        core::ResourceSpec packed;
+        assert(app::resourceSpecForImageFile(paths, csdRoot + QLatin1Char('/') + frameKey,
+                                             QString(), &packed));
+        assert(packed.type == "MarkedSubImage");
+        assert(packed.path == frameKey.toStdString());
+        assert(packed.plist == "atlas/images.plist");
+
+        core::ResourceSpec loose;
+        assert(app::resourceSpecForImageFile(paths, csdRoot + QStringLiteral("/loose.png"),
+                                             QString(), &loose));
+        assert(loose.type == "Normal");
+        assert(loose.path == "loose.png");
+        assert(loose.plist.empty());
+
+        // A non-image file is rejected.
+        core::ResourceSpec text;
+        assert(writeTextFile(csdRoot + QStringLiteral("/notes.txt"), "hello"));
+        assert(!app::resourceSpecForImageFile(paths, csdRoot + QStringLiteral("/notes.txt"),
+                                              QString(), &text));
+    }
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QTemporaryDir workspace;
@@ -217,5 +462,6 @@ int main(int argc, char** argv) {
     replaceImage(paths, outside.filePath("external.png"), 100, 100);
     testImageViewResetAndScaleAndOpacity(paths);
     testExtendedWidgetInspectors(paths);
+    testAtlasSourceAutoDetection();
     return 0;
 }

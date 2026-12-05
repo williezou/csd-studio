@@ -48,6 +48,7 @@
 
 #include "app/DragDrop.h"
 #include "app/Scale9EditorDialog.h"
+#include "app/atlas/AtlasSourceIndex.h"
 #include "app/atlas/PlistFramePickerDialog.h"
 #include "core/scene/BlendFactors.h"
 #include "renderer/AssetCache.h"
@@ -215,8 +216,17 @@ bool resourceFilterAccepts(const QString& filter, const QString& path) {
     return !constrained;
 }
 
+// Only image files can be packed into an atlas; fonts, CSDs and particle plists
+// share the same resource row helper but must never be rewritten to sub-images.
+bool isImageResourcePath(const std::string& path) {
+    const QString suffix = QFileInfo(QString::fromStdString(path)).suffix().toLower();
+    return suffix == QLatin1String("png") || suffix == QLatin1String("jpg") ||
+           suffix == QLatin1String("jpeg");
+}
+
 // QLineEdit subclass that accepts a local file dragged from the resource tree (or Finder)
-// and maps it to the resource reference field it belongs to.
+// and maps it to the resource reference field it belongs to. A frame dragged out of an
+// expanded atlas `.plist` arrives as a ready-made sub-image reference.
 class ResourceDropLineEdit : public QLineEdit {
 public:
     explicit ResourceDropLineEdit(QWidget* parent = nullptr) : QLineEdit(parent) {
@@ -225,9 +235,15 @@ public:
 
     std::function<bool(const QString&)> acceptsPath;
     std::function<void(const QString&)> applyPath;
+    // Set only for image fields that can hold atlas sub-images.
+    std::function<void(const AtlasFrameDragPayload&)> applyAtlasFrame;
 
 protected:
     bool canAccept(const QMimeData* mime) const {
+        if (applyAtlasFrame) {
+            AtlasFrameDragPayload payload;
+            if (decodeAtlasFrameDragPayload(mime, &payload)) return true;
+        }
         const QString path = localResourcePathFromMime(mime);
         return !path.isEmpty() && acceptsPath && acceptsPath(path);
     }
@@ -251,7 +267,18 @@ protected:
     }
 
     void dropEvent(QDropEvent* event) override {
-        if (!canAccept(event->mimeData()) || !applyPath) {
+        if (!canAccept(event->mimeData())) {
+            event->ignore();
+            return;
+        }
+        AtlasFrameDragPayload payload;
+        if (applyAtlasFrame && decodeAtlasFrameDragPayload(event->mimeData(), &payload)) {
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+            applyAtlasFrame(payload);
+            return;
+        }
+        if (!applyPath) {
             event->ignore();
             return;
         }
@@ -1662,12 +1689,36 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
                               ? QString::fromStdString(spec.path)
                               : QStringLiteral("Path: %1\nPlist: %2")
                                     .arg(QString::fromStdString(spec.path), QString::fromStdString(spec.plist))) +
-                         QStringLiteral("\n可直接从左侧资源目录拖入文件"));
+                         QStringLiteral("\n可直接从左侧资源目录拖入文件")
+                         + (allowAtlasPicker
+                                ? QStringLiteral("\n被图集引用的源图会自动写成 MarkedSubImage")
+                                : QString()));
         connect(edit, &QLineEdit::editingFinished, this, [this, path, xmlTag, spec, edit]() {
             if (!doc_) return;
+            const QString typed = edit->text().trimmed();
             csdstudio::core::ResourceSpec next = spec;
-            next.path = edit->text().trimmed().toStdString();
+            next.path = typed.toStdString();
             if (next.type == "Default" && !next.path.empty()) next.type = "Normal";
+            // Typing the path of an image that is packed into an atlas upgrades a loose
+            // reference to a sub-image one, so it is exported with the atlas like a
+            // dropped/browsed file. Replacing an atlas frame with an unpacked image
+            // downgrades it back to a loose reference. Only runs when the text actually
+            // changed, so plain focus-out keeps the node's existing type/plist.
+            const bool pathTextChanged = typed != QString::fromStdString(spec.path);
+            if (pathTextChanged && !typed.isEmpty() && isImageResourcePath(next.path)) {
+                AtlasSourceMatch match;
+                if (findAtlasSourceMatch(paths_, typed, QString::fromStdString(spec.plist),
+                                         &match)) {
+                    next.type = (spec.type == "PlistSubImage") ? "PlistSubImage"
+                                                               : "MarkedSubImage";
+                    next.path = match.frameKey.toStdString();
+                    next.plist = match.plistRelative.toStdString();
+                } else if (!spec.plist.empty() && spec.type != "PlistSubImage" &&
+                           !paths_.resolveAsset(next.path).empty()) {
+                    next.type = "Normal";
+                    next.plist.clear();
+                }
+            }
             const bool pathEdited = next.path != spec.path || next.type != spec.type;
             const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
             // Only adopt the texture size when the user actually edited the path;
@@ -1686,6 +1737,18 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             next.path = paths_.toRelativeAssetPath(pathFromQString(chosen));
             next.type = "Normal";
             next.plist.clear();
+            // A file that a `.csi` packs into an atlas must stay a sub-image reference;
+            // writing a loose path here makes the runtime (and the CSB exporter) look for
+            // an unpacked copy that is not published.
+            AtlasSourceMatch match;
+            if (isImageResourcePath(next.path) &&
+                findAtlasSourceMatch(paths_, chosen, QString::fromStdString(spec.plist),
+                                     &match)) {
+                next.type = (spec.type == "PlistSubImage") ? "PlistSubImage"
+                                                           : "MarkedSubImage";
+                next.path = match.frameKey.toStdString();
+                next.plist = match.plistRelative.toStdString();
+            }
             const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
             const bool resized = syncNodeSizeToTexture(path, xmlTag, next);
             edit->setText(QString::fromStdString(next.path));
@@ -1701,6 +1764,26 @@ void InspectorPanel::rebuildForm(const csdstudio::core::SceneNode& node) {
             return resourceFilterAccepts(fileFilter, filePath);
         };
         edit->applyPath = applyChosenResource;
+        if (allowAtlasPicker) {
+            // A frame dragged from an expanded atlas .plist already names the plist and
+            // the exact frame key, so it needs no source-file lookup.
+            edit->applyAtlasFrame = [this, path, xmlTag, spec, edit](
+                                        const AtlasFrameDragPayload& payload) {
+                if (!doc_ || payload.frameName.isEmpty() || payload.plistPath.isEmpty()) return;
+                csdstudio::core::ResourceSpec next = spec;
+                next.type = (spec.type == "PlistSubImage") ? "PlistSubImage"
+                                                           : "MarkedSubImage";
+                next.path = payload.frameName.toStdString();
+                next.plist = payload.plistPath.toStdString();
+                const bool changed = doc_->session().setNodeResource(path, xmlTag, next);
+                const bool resized = syncNodeSizeToTexture(path, xmlTag, next);
+                edit->setText(payload.frameName);
+                emit propertyEdited();
+                if (changed || resized) {
+                    scheduleInspectorRebuild();
+                }
+            };
+        }
 
         auto* btnBrowse = new QPushButton(QStringLiteral("…"), row);
         btnBrowse->setFixedWidth(26);

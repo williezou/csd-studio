@@ -108,6 +108,8 @@ add_executable(CSDStudio
     src/app/atlas/AtlasImage.cpp
     src/app/atlas/AtlasExporter.h
     src/app/atlas/AtlasExporter.cpp
+    src/app/atlas/AtlasSourceIndex.h
+    src/app/atlas/AtlasSourceIndex.cpp
     src/app/atlas/AtlasBatch.h
     src/app/atlas/AtlasBatch.cpp
     src/app/atlas/AtlasPreviewWidget.h
@@ -356,6 +358,7 @@ add_executable(test_inspector_panel
     src/app/EditorDocument.cpp
     src/app/panels/InspectorPanel.cpp
     src/app/Scale9EditorDialog.cpp
+    src/app/atlas/AtlasSourceIndex.cpp
     src/app/atlas/PlistFramePickerDialog.cpp
     src/renderer/AssetCache.cpp
     src/renderer/PlistAtlas.cpp
