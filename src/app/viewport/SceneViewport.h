@@ -378,6 +378,14 @@ private:
     // Click on a child of the selected parent moves the parent. A press that
     // does not drag selects that child instead.
     std::vector<int> pendingChildPick_;
+    // Single selected path as of the last canvas press/release (empty for none or
+    // multi), so the next press can tell a selection made in the hierarchy or
+    // inspector from one the canvas just made.
+    std::vector<int> lastCanvasSelection_;
+    // One-shot grant for a Node selected outside the canvas: the next canvas
+    // press on its visible 52×52 frame drags it even when another node covers
+    // that spot. Cleared by that press.
+    std::vector<int> armedNodeFramePath_;
     QTransform dragParentWorldInv_;
     bool hasSnapGuideX_ = false;
     bool hasSnapGuideY_ = false;

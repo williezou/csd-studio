@@ -231,9 +231,24 @@ QCursor SceneViewport::hoverCursorForSelection(QPointF screenPt) const {
     }
 
     if (activeTool_ == ViewportTool::ResizeOnly) return Qt::ArrowCursor;
+    // Mirror mousePressEvent: a SingleNode selected outside the canvas gets one
+    // frame drag even when covered; afterwards only the node on top counts.
+    const std::vector<int> canvasSelection =
+        doc_->selectionPaths().size() == 1 ? doc_->selectedPath() : std::vector<int>{};
+    const bool frameGrantPending =
+        !canvasSelection.empty() && canvasSelection != lastCanvasSelection_;
     for (const auto& path : doc_->selectionPaths()) {
         if (const RenderedItem* item = renderedItemFor(path)) {
-            if (screenPointInNode(screenPt, *item)) return Qt::SizeAllCursor;
+            if (!screenPointInNode(screenPt, *item)) continue;
+            const auto* node = doc_->session().nodeAt(path);
+            if (node && node->ctype == "SingleNodeObjectData") {
+                const bool granted = frameGrantPending && path == canvasSelection;
+                if (!granted) {
+                    const auto top = pickTopmostNode(screenPt);
+                    if (top && *top != path) continue;
+                }
+            }
+            return Qt::SizeAllCursor;
         }
     }
     return Qt::ArrowCursor;
@@ -416,6 +431,25 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
     }
 
     // 2. Pick node under cursor (unless ResizeOnly mode)
+    // A selection made outside the canvas (hierarchy / inspector) grants one
+    // drag on the selected Node's visible 52×52 frame, even when another node
+    // covers it. The grant is consumed by this press, so later canvas drags
+    // always move the node under the cursor.
+    const std::vector<int> canvasSelection =
+        doc_->selectionPaths().size() == 1 ? doc_->selectedPath() : std::vector<int>{};
+    if (canvasSelection != lastCanvasSelection_) {
+        armedNodeFramePath_.clear();
+        if (!canvasSelection.empty()) armedNodeFramePath_ = canvasSelection;
+        lastCanvasSelection_ = canvasSelection;
+    }
+    const bool armedNodeFrame =
+        !armedNodeFramePath_.empty() && canvasSelection == armedNodeFramePath_;
+    armedNodeFramePath_.clear();
+    // From here this press is a canvas interaction; record the selection the
+    // canvas starts from so a selection it makes itself is never mistaken for
+    // an external one on the next press.
+    lastCanvasSelection_ = canvasSelection;
+
     auto picked = pickTopmostNode(spt);
     pendingChildPick_.clear();
     if (picked && !additive && doc_->selectionPaths().size() == 1 &&
@@ -436,15 +470,44 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
             return;
         }
     }
+    // 2b. A Node selected from the hierarchy/inspector can be dragged by its
+    // visible 52×52 selection frame even when another node is drawn on top of
+    // it: e.g. a root anchor Node underneath a full-screen Panel. Only the drawn
+    // frame counts and only on the first press after that selection, so the
+    // previously selected Node never hijacks later drags aimed at other nodes.
+    // A plain click still falls through via pendingChildPick_.
+    if (armedNodeFrame && !additive && activeTool_ != ViewportTool::ResizeOnly) {
+        const auto* selectedNode = doc_->selectedNode();
+        const auto& selected = doc_->selectedPath();
+        if (selectedNode && selectedNode->ctype == "SingleNodeObjectData" &&
+            !selectedNode->isSceneRoot && !doc_->isNodeLocked(selected)) {
+            if (const RenderedItem* item = renderedItemFor(selected)) {
+                if (screenPointInNode(spt, *item)) {
+                    if (picked && *picked != selected) pendingChildPick_ = *picked;
+                    bool invertible = false;
+                    const QTransform inv = parentWorldFor(selected).inverted(&invertible);
+                    dragNodes_.clear();
+                    dragNodes_.push_back({selected, selectedNode->position, invertible ? inv : QTransform()});
+                    dragMode_ = DragMode::MoveNode;
+                    dragWorldStart_ = screenToWorld(spt);
+                    update();
+                    return;
+                }
+            }
+        }
+    }
     if (picked) {
         if (additive) {
             doc_->toggleSelected(*picked);
+            lastCanvasSelection_.clear();
+            if (doc_->selectionPaths().size() == 1) lastCanvasSelection_ = doc_->selectedPath();
             emit nodePicked(doc_->selectedPath());
             update();
             return;
         }
         if (!doc_->isSelected(*picked)) {
             doc_->setSelection(*picked);
+            lastCanvasSelection_ = *picked;
             emit nodePicked(*picked);
         }
 
@@ -468,6 +531,7 @@ void SceneViewport::mousePressEvent(QMouseEvent* event) {
     // 3. Empty canvas: begin rubber-band marquee selection.
     if (!additive) {
         doc_->clearSelection();
+        lastCanvasSelection_.clear();
         emit nodePicked({});
     }
     marqueeActive_ = true;
@@ -811,6 +875,10 @@ void SceneViewport::mouseReleaseEvent(QMouseEvent* event) {
     if (hadMarquee) {
         finishMarqueeSelection();
         marqueeActive_ = false;
+        if (doc_) {
+            lastCanvasSelection_.clear();
+            if (doc_->selectionPaths().size() == 1) lastCanvasSelection_ = doc_->selectedPath();
+        }
     }
     const bool selectChildInstead =
         dragMode_ == DragMode::MoveNode && !pendingChildPick_.empty() &&
@@ -836,6 +904,7 @@ void SceneViewport::mouseReleaseEvent(QMouseEvent* event) {
     }
     if (!childPick.empty() && doc_) {
         doc_->setSelection(childPick);
+        lastCanvasSelection_ = childPick;
         emit nodePicked(childPick);
         update();
     }
