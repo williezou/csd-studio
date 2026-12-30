@@ -161,8 +161,12 @@ ProjectSettings loadProjectSettings(const csdstudio::core::WorkspacePaths& paths
     } else if (fmt.compare(QStringLiteral("csb"), Qt::CaseInsensitive) == 0) {
         settings.exportFormat = ExportFormat::Csb;
     }
-    settings.copyChangedResourcesOnJsonExport =
-        stored.value(base + QStringLiteral("/copyChangedResourcesOnJsonExport"), false).toBool();
+    // The setting was previously named copyChangedResourcesOnJsonExport (JSON only).
+    // Every old save wrote it, defaulting to false, so a stored false cannot be told
+    // apart from an untouched default. Ignore the legacy key and default to on now
+    // that both formats sync; saveProjectSettings removes the old key.
+    settings.syncReferencedAssetsOnExport =
+        stored.value(base + QStringLiteral("/syncReferencedAssetsOnExport"), true).toBool();
     return settings;
 }
 
@@ -179,8 +183,9 @@ bool saveProjectSettings(const csdstudio::core::WorkspacePaths& paths,
     stored.setValue(base + QStringLiteral("/exportFormat"),
                     settings.exportFormat == ExportFormat::Json ? QStringLiteral("json")
                                                                 : QStringLiteral("csb"));
-    stored.setValue(base + QStringLiteral("/copyChangedResourcesOnJsonExport"),
-                    settings.copyChangedResourcesOnJsonExport);
+    stored.setValue(base + QStringLiteral("/syncReferencedAssetsOnExport"),
+                    settings.syncReferencedAssetsOnExport);
+    stored.remove(base + QStringLiteral("/copyChangedResourcesOnJsonExport"));
     stored.setValue(base + QStringLiteral("/updatedAt"),
                     QDateTime::currentDateTime().toString(Qt::ISODate));
 

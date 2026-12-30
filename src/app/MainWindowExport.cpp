@@ -135,27 +135,27 @@ void MainWindow::onExportCurrentCsb() {
     ensureReferencedAtlases(
         collectDocumentAtlasPlists(paths_, pathToQString(csdFile)));
 
-    // JSON copies changed referenced assets only when the project setting is on.
-    // CSB still copies into a custom export directory so that tree stays runnable.
-    QString resourceRoot;
-    if (exportJson && copyChangedResourcesOnJsonExport_) {
-        resourceRoot = exportCsbDir_.isEmpty() ? pathToQString(paths_.csbRoot()) : exportCsbDir_;
-    } else if (!exportJson && !exportCsbDir_.isEmpty()) {
-        resourceRoot = exportCsbDir_;
-    }
-    if (!resourceRoot.isEmpty()) {
-        const QStringList assets =
-            collectDocumentAssets(paths_, pathToQString(csdFile));
-        const AssetCopyResult copy = copyAssetsToDirectory(paths_, assets, resourceRoot);
-        outputPanel_->appendLog(
-            QStringLiteral("✓ 已同步 CSD 引用资源：更新 %1，跳过 %2，失败 %3 → %4")
-                .arg(copy.copied)
-                .arg(copy.skipped)
-                .arg(copy.errors.size())
-                .arg(QDir::toNativeSeparators(resourceRoot)),
-            !copy.errors.isEmpty());
-        for (int i = 0; i < copy.errors.size() && i < 20; ++i) {
-            outputPanel_->appendLog(QStringLiteral("  · %1").arg(copy.errors[i]), true);
+    // Both CSB and JSON exports bring the referenced loose images / fonts / atlases
+    // along so the exported tree stays runnable where it lands: a custom export
+    // directory when set, otherwise the project res root. Assets already present
+    // and unchanged are skipped.
+    if (syncReferencedAssetsOnExport_) {
+        const QString resourceRoot =
+            exportCsbDir_.isEmpty() ? pathToQString(paths_.csbRoot()) : exportCsbDir_;
+        if (!resourceRoot.isEmpty()) {
+            const QStringList assets =
+                collectDocumentAssets(paths_, pathToQString(csdFile));
+            const AssetCopyResult copy = copyAssetsToDirectory(paths_, assets, resourceRoot);
+            outputPanel_->appendLog(
+                QStringLiteral("✓ 已同步 CSD 引用资源：更新 %1，跳过 %2，失败 %3 → %4")
+                    .arg(copy.copied)
+                    .arg(copy.skipped)
+                    .arg(copy.errors.size())
+                    .arg(QDir::toNativeSeparators(resourceRoot)),
+                !copy.errors.isEmpty());
+            for (int i = 0; i < copy.errors.size() && i < 20; ++i) {
+                outputPanel_->appendLog(QStringLiteral("  · %1").arg(copy.errors[i]), true);
+            }
         }
     }
 
@@ -225,7 +225,7 @@ bool MainWindow::exportAgentDocument(const QString& docId, const QString& format
     // copying referenced assets. None of this invalidates the exported file itself.
     ensureReferencedAtlases(
         collectDocumentAtlasPlists(paths_, pathToQString(csdFile)));
-    if (!outRoot.empty()) {
+    if (syncReferencedAssetsOnExport_ && !outRoot.empty()) {
         const QStringList assets =
             collectDocumentAssets(paths_, pathToQString(csdFile));
         const AssetCopyResult copy =
@@ -295,13 +295,10 @@ void MainWindow::onExportAllCsb() {
             .arg(summary.failed)
             .arg(summary.issueCount)
             .arg(pathToQString(outRoot)));
-    QString resourceRoot;
-    if (exportJson && copyChangedResourcesOnJsonExport_ && !outRoot.empty()) {
-        resourceRoot = pathToQString(outRoot);
-    } else if (!exportJson && !exportCsbDir_.isEmpty()) {
-        resourceRoot = exportCsbDir_;
-    }
-    if (!resourceRoot.isEmpty()) {
+    // Both formats sync referenced loose images / fonts / atlases into the export
+    // root (custom directory when set, otherwise the project res tree).
+    if (syncReferencedAssetsOnExport_) {
+        const QString resourceRoot = pathToQString(outRoot);
         const AssetCopyResult copy = copyAssetsToDirectory(
             paths_, collectReferencedAssets(paths_), resourceRoot);
         outputPanel_->appendLog(

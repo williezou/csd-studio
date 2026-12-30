@@ -638,8 +638,10 @@ AssetCopyResult copyAssetsToDirectory(const core::WorkspacePaths& paths,
             ++result.skipped;
             return;
         }
-        if (dstInfo.exists() && dstInfo.size() == srcInfo.size() &&
-            dstInfo.lastModified() >= srcInfo.lastModified()) {
+        // Never overwrite a destination that is newer than the source, regardless of
+        // size: the res tree may have been published from a newer build and a stale
+        // source must not clobber it.
+        if (dstInfo.exists() && dstInfo.lastModified() >= srcInfo.lastModified()) {
             ++result.skipped;
             return;
         }

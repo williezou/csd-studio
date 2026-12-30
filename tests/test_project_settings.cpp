@@ -7,11 +7,13 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSettings>
 #include <QString>
 
+#include "app/PathUtils.h"
 #include "app/ProjectSettings.h"
 #include "core/workspace/WorkspacePaths.h"
 
@@ -176,14 +178,32 @@ int main(int argc, char** argv) {
     assert(reloaded.designResolution == QSize(1920, 1080));
     assert(reloaded.publishDirectory == QStringLiteral("build/res/"));
     assert(reloaded.exportFormat == ExportFormat::Csb);
-    assert(!reloaded.copyChangedResourcesOnJsonExport);
-    loaded.copyChangedResourcesOnJsonExport = true;
+    assert(reloaded.syncReferencedAssetsOnExport);
+    loaded.syncReferencedAssetsOnExport = false;
     assert(saveProjectSettings(paths, loaded, true, &error));
-    assert(loadProjectSettings(paths).copyChangedResourcesOnJsonExport);
-    assert(readFile(cfgB).find("copyChangedResources") == std::string::npos);
-    loaded.copyChangedResourcesOnJsonExport = false;
+    assert(!loadProjectSettings(paths).syncReferencedAssetsOnExport);
+    assert(readFile(cfgB).find("syncReferencedAssets") == std::string::npos);
+    loaded.syncReferencedAssetsOnExport = true;
     assert(saveProjectSettings(paths, loaded, false, &error));
-    assert(!loadProjectSettings(paths).copyChangedResourcesOnJsonExport);
+    assert(loadProjectSettings(paths).syncReferencedAssetsOnExport);
+
+    // Legacy JSON-only key is ignored (its false was also the old default) and
+    // removed when settings are saved under the new key.
+    const QString legacyBase =
+        QStringLiteral("project/") +
+        QString::fromLatin1(QDir::cleanPath(csdstudio::pathToQString(paths.csdRoot()))
+                                .toUtf8()
+                                .toBase64(QByteArray::Base64UrlEncoding |
+                                          QByteArray::OmitTrailingEquals));
+    {
+        QSettings legacy;
+        legacy.remove(legacyBase + QStringLiteral("/syncReferencedAssetsOnExport"));
+        legacy.setValue(legacyBase + QStringLiteral("/copyChangedResourcesOnJsonExport"), false);
+    }
+    assert(loadProjectSettings(paths).syncReferencedAssetsOnExport);
+    assert(saveProjectSettings(paths, loaded, false, &error));
+    assert(!QSettings().contains(legacyBase +
+                                 QStringLiteral("/copyChangedResourcesOnJsonExport")));
     assert(resolvePublishDirectory(paths, reloaded) ==
            QString::fromStdString(fs::weakly_canonical(root / "build" / "res").generic_u8string()));
 

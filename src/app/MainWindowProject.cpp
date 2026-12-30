@@ -144,7 +144,7 @@ void MainWindow::loadProjectSettings() {
     projectPublishDir_ = settings.publishDirectory;
     projectCfgPath_ = settings.cfgPath;
     projectExportFormat_ = settings.exportFormat;
-    copyChangedResourcesOnJsonExport_ = settings.copyChangedResourcesOnJsonExport;
+    syncReferencedAssetsOnExport_ = settings.syncReferencedAssetsOnExport;
     applyDesignResolution(projectDesignResolution_);
     updateExportDirUi();
 
@@ -224,11 +224,12 @@ void MainWindow::onProjectSettings() {
     form->addRow(QStringLiteral("导出内容"), exportFormatCombo);
 
     auto* copyResourcesCheck = new QCheckBox(
-        QStringLiteral("导出 JSON 时，引用资源有变化则拷贝到对应目录"), &dialog);
-    copyResourcesCheck->setChecked(settings.copyChangedResourcesOnJsonExport);
+        QStringLiteral("导出时同步引用资源（散图 / 字体 / 图集）"), &dialog);
+    copyResourcesCheck->setChecked(settings.syncReferencedAssetsOnExport);
     copyResourcesCheck->setToolTip(
-        QStringLiteral("勾选后，导出 JSON 会把该文件引用的图片、字体和图集同步到导出根目录，"
-                       "并保持 CSD 中的相对路径。大小相同且不比源文件旧的目标会跳过。"));
+        QStringLiteral("导出 CSB / JSON 时，把该文件引用的图片、字体和图集同步到导出目录（默认 res），"
+                       "并保持 CSD 中的相对路径；目标文件不比源文件旧时跳过。"
+                       "关闭后不再拷贝散图/字体，但缺失的图集仍会按需生成。"));
     form->addRow(copyResourcesCheck);
 
     if (!cfgFiles.isEmpty()) {
@@ -279,7 +280,7 @@ void MainWindow::onProjectSettings() {
     next.designResolution = QSize(widthSpin->value(), heightSpin->value());
     if (!cfgFiles.isEmpty()) next.cfgPath = cfgCombo->currentData().toString();
     next.exportFormat = static_cast<ExportFormat>(exportFormatCombo->currentData().toInt());
-    next.copyChangedResourcesOnJsonExport = copyResourcesCheck->isChecked();
+    next.syncReferencedAssetsOnExport = copyResourcesCheck->isChecked();
     const QString chosen = QDir::cleanPath(publishEdit->text().trimmed());
     const QString projectRoot =
         pathToQString(paths_.csdRoot().parent_path());
@@ -298,7 +299,7 @@ void MainWindow::onProjectSettings() {
     projectPublishDir_ = next.publishDirectory;
     projectCfgPath_ = next.cfgPath;
     projectExportFormat_ = next.exportFormat;
-    copyChangedResourcesOnJsonExport_ = next.copyChangedResourcesOnJsonExport;
+    syncReferencedAssetsOnExport_ = next.syncReferencedAssetsOnExport;
     applyDesignResolution(projectDesignResolution_);
     updateExportDirUi();
 
@@ -356,8 +357,8 @@ void MainWindow::onProjectSettings() {
             .arg(next.designResolution.height())
             .arg(next.publishDirectory, fmtLabel,
                  writeCfg->isChecked() ? QStringLiteral("（已写入 .cfg）") : QString(),
-                 next.copyChangedResourcesOnJsonExport
-                     ? QStringLiteral("，导出 JSON 时同步变更资源")
+                 next.syncReferencedAssetsOnExport
+                     ? QStringLiteral("，导出时同步引用资源")
                      : QString()));
 }
 

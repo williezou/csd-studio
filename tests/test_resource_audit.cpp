@@ -250,6 +250,26 @@ int main() {
     CHECK(secondCopy.copied == 0);
     CHECK(secondCopy.skipped == 3);
 
+    // A newer destination is kept even when its size differs from the source: the
+    // res tree may come from a newer build and must not be clobbered by a stale source.
+    const QString newerDst = outDir + QStringLiteral("/img/a.png");
+    CHECK(writeFile(newerDst, QByteArray("newer-published-content")));
+    {
+        QFile newerFile(newerDst);
+        CHECK(newerFile.open(QIODevice::ReadWrite));
+        CHECK(newerFile.setFileTime(QDateTime::currentDateTime().addSecs(60),
+                                    QFileDevice::FileModificationTime));
+    }
+    const AssetCopyResult newerCopy = copyAssetsToDirectory(paths, docAssets, outDir);
+    CHECK(newerCopy.ok());
+    CHECK(newerCopy.copied == 0);
+    CHECK(newerCopy.skipped == 3);
+    {
+        QFile newerFile(newerDst);
+        CHECK(newerFile.open(QIODevice::ReadOnly));
+        CHECK(newerFile.readAll() == QByteArray("newer-published-content"));
+    }
+
     // BMFont references bring their page texture along.
     CHECK(writeFile(csdRoot + QStringLiteral("/fonts/f.fnt"),
                     QByteArray("info face=\"f\"\npage id=0 file=\"f.png\"\n")));
