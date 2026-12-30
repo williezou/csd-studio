@@ -328,7 +328,7 @@ private:
     QString projectPublishDir_;
     QString projectCfgPath_;
     ExportFormat projectExportFormat_ = ExportFormat::Csb;
-    bool copyChangedResourcesOnJsonExport_ = false;
+    bool syncReferencedAssetsOnExport_ = true;
 
     // Center Workspace
     QTabBar* docTabBar_ = nullptr;
