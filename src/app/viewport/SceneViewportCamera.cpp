@@ -37,6 +37,9 @@ void SceneViewport::setDocument(EditorDocument* doc) {
     doc_ = doc;
     editController_.setDocument(doc);
     dragMode_ = DragMode::None;
+    lastCanvasSelection_.clear();
+    if (doc && doc->selectionPaths().size() == 1) lastCanvasSelection_ = doc->selectedPath();
+    armedNodeFramePath_.clear();
     spinePlayback_.clear();
     ensureCameraInitialized();
     emit zoomChanged(zoom());

@@ -1094,13 +1094,132 @@ void testSingleNodeSizeDoesNotShadowContent(const QString& root) {
     click(QPointF(300, 200));
     assert(doc.selectedPath() == (std::vector<int>{1}));
 
-    // Dragging Content through the area Overlay's <Size> covers still moves Content.
+    // With Overlay selected, pressing Content still drags Content: the selected
+    // Node's <Size> box must not steal presses from nodes underneath it.
     send(QEvent::MouseButtonPress, QPointF(100, 300));
     send(QEvent::MouseMove, QPointF(140, 300));
     send(QEvent::MouseButtonRelease, QPointF(140, 300));
     assert(doc.selectedPath() == (std::vector<int>{0}));
     assert(std::fabs(doc.session().nodeAt({0})->position.x - 40.0f) < 1e-3f);
     assert(std::fabs(doc.session().nodeAt({1})->position.x - 300.0f) < 1e-3f);
+
+    // Re-select Overlay: its <Size> box is NOT a drag surface, so pressing an
+    // empty spot inside it falls through to the empty canvas (clears selection)
+    // instead of hijacking whatever lies there.
+    click(QPointF(300, 200));
+    assert(doc.selectedPath() == (std::vector<int>{1}));
+    send(QEvent::MouseButtonPress, QPointF(450, 200));
+    send(QEvent::MouseMove, QPointF(490, 200));
+    send(QEvent::MouseButtonRelease, QPointF(490, 200));
+    assert(doc.selectedPath().empty());
+    assert(std::fabs(doc.session().nodeAt({1})->position.x - 300.0f) < 1e-3f);
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 40.0f) < 1e-3f);
+
+    // Dragging Overlay by its drawn 52×52 selection frame moves Overlay.
+    click(QPointF(300, 200));
+    assert(doc.selectedPath() == (std::vector<int>{1}));
+    send(QEvent::MouseButtonPress, QPointF(300, 200));
+    send(QEvent::MouseMove, QPointF(340, 200));
+    send(QEvent::MouseButtonRelease, QPointF(340, 200));
+    assert(doc.selectedPath() == (std::vector<int>{1}));
+    assert(std::fabs(doc.session().nodeAt({1})->position.x - 340.0f) < 1e-3f);
+}
+
+// A root anchor Node (52×52 marker, zero size) sits underneath a full-size Panel.
+// Selecting the Node in the hierarchy lets it be dragged by its visible 52×52
+// frame even though the Panel covers it; pressing the Panel anywhere else still
+// drags the Panel, and an uncovered Node is picked and dragged normally.
+constexpr const char* kMarkerUnderPanelXml = R"(<GameProjectFile>
+  <Content ctype="GameProjectContent"><Content>
+    <ObjectData Name="Root" ctype="GameNodeObjectData">
+      <Size X="600" Y="400" />
+      <Children>
+        <AbstractNodeData Name="Marker" Tag="1" IconVisible="True" ctype="SingleNodeObjectData">
+          <Size X="0" Y="0" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <Position X="200" Y="200" />
+        </AbstractNodeData>
+        <AbstractNodeData Name="FreeMarker" Tag="3" IconVisible="True" ctype="SingleNodeObjectData">
+          <Size X="0" Y="0" />
+          <AnchorPoint ScaleX="0.5" ScaleY="0.5" />
+          <Position X="500" Y="200" />
+        </AbstractNodeData>
+        <AbstractNodeData Name="Cover" Tag="2" ZOrder="1" ctype="PanelObjectData">
+          <Size X="400" Y="400" />
+          <AnchorPoint ScaleX="0" ScaleY="0" />
+          <Position X="0" Y="0" />
+          <Children />
+        </AbstractNodeData>
+      </Children>
+    </ObjectData>
+  </Content></Content>
+</GameProjectFile>)";
+
+void testSelectedMarkerNodeDragsByVisibleFrame(const QString& root) {
+    app::EditorDocument doc;
+    assert(doc.session().loadFromString(kMarkerUnderPanelXml));
+    core::WorkspacePaths paths(pathFromQString(root));
+    app::SceneViewport viewport(std::make_shared<renderer::AssetCache>(paths));
+    viewport.resize(600, 400);
+    viewport.setDocument(&doc);
+    viewport.setSnapToEdges(false);
+    viewport.show();
+    QApplication::processEvents();
+    doc.setZoom(1);
+    doc.setPanOffset({0, 400});
+    viewport.grab();
+
+    auto send = [&](QEvent::Type type, QPointF pt) {
+        QMouseEvent event(type, pt, viewport.mapToGlobal(pt),
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(&viewport, &event);
+    };
+
+    // Marker {0} selected in the hierarchy; its 52×52 frame is under Cover. The
+    // first canvas press after that selection may drag the Marker by its frame.
+    doc.setSelection({0});
+    send(QEvent::MouseButtonPress, QPointF(200, 200));
+    send(QEvent::MouseMove, QPointF(240, 200));
+    send(QEvent::MouseButtonRelease, QPointF(240, 200));
+    assert(doc.selectedPath() == (std::vector<int>{0}));
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 240.0f) < 1e-3f);
+    assert(std::fabs(doc.session().nodeAt({2})->position.x) < 1e-3f);
+
+    // The grant is one-shot: pressing the same spot again hits Cover on top, so
+    // Cover is dragged and the Marker stays put.
+    send(QEvent::MouseButtonPress, QPointF(240, 200));
+    send(QEvent::MouseMove, QPointF(260, 200));
+    send(QEvent::MouseButtonRelease, QPointF(260, 200));
+    assert(doc.selectedPath() == (std::vector<int>{2}));
+    assert(std::fabs(doc.session().nodeAt({2})->position.x - 20.0f) < 1e-3f);
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 240.0f) < 1e-3f);
+
+    // Re-selecting Marker {0} re-arms; a plain click on its frame still falls
+    // through to the Panel drawn on top.
+    doc.setSelection({0});
+    send(QEvent::MouseButtonPress, QPointF(240, 200));
+    send(QEvent::MouseButtonRelease, QPointF(240, 200));
+    assert(doc.selectedPath() == (std::vector<int>{2}));
+
+    // Re-armed again, but pressing Cover outside the Marker's frame drags Cover.
+    doc.setSelection({0});
+    send(QEvent::MouseButtonPress, QPointF(350, 200));
+    send(QEvent::MouseMove, QPointF(390, 200));
+    send(QEvent::MouseButtonRelease, QPointF(390, 200));
+    assert(doc.selectedPath() == (std::vector<int>{2}));
+    assert(std::fabs(doc.session().nodeAt({2})->position.x - 60.0f) < 1e-3f);
+    assert(std::fabs(doc.session().nodeAt({0})->position.x - 240.0f) < 1e-3f);
+
+    // FreeMarker {1} has nothing on top: selecting it and dragging its frame
+    // moves it normally.
+    doc.setSelection({1});
+    send(QEvent::MouseButtonPress, QPointF(500, 200));
+    send(QEvent::MouseMove, QPointF(540, 200));
+    send(QEvent::MouseButtonRelease, QPointF(540, 200));
+    assert(doc.selectedPath() == (std::vector<int>{1}));
+    assert(std::fabs(doc.session().nodeAt({1})->position.x - 540.0f) < 1e-3f);
 }
 
 } // namespace
@@ -1140,6 +1259,7 @@ int main(int argc, char** argv) {
     testSiblingPickNotShadowedByChildBounds(dir.path());
     testContainerSizeBoxKeepsOwnSize(dir.path());
     testSingleNodeSizeDoesNotShadowContent(dir.path());
+    testSelectedMarkerNodeDragsByVisibleFrame(dir.path());
     testFlipReflectsThroughAnchor();
     testButtonDisabledDisplayUsesDisabledTexture(dir.path());
     return 0;
